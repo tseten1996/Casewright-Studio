@@ -201,3 +201,31 @@ test('projects survive reload and rollback creates a reviewable revision without
   await projects.click();
   await expect(page.locator('#content')).toContainText('No projects yet');
 });
+
+test('a stale tab can keep its edits as a separate project', async ({ page, context }) => {
+  const other = await context.newPage();
+  await page.goto('/');
+  await page.locator('#name').fill('Original');
+  async function save(tab) {
+    await tab.locator('#save-revision').click();
+    await tab.locator('#submit').click();
+  }
+  await save(page);
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  await other.goto('/');
+  await other.locator('#projects').click();
+  await expect(other.locator('#submit')).toHaveText('Open project');
+  await other.locator('#submit').click();
+  await page.locator('#name').fill('Latest');
+  await save(page);
+  await expect(page.locator('#project-status')).toContainText('v2 · Saved');
+  await other.locator('#name').fill('My copy');
+  await save(other);
+  await expect(other.locator('#error')).toContainText('Project changed');
+  await other.locator('#save-copy').check();
+  await other.locator('#submit').click();
+  await expect(other.locator('#project-status')).toContainText('My copy · v1 · Saved');
+  await other.locator('#projects').click();
+  await expect(other.locator('#project-list option')).toHaveCount(2);
+  await expect(other.locator('#project-list')).toContainText('Latest');
+});

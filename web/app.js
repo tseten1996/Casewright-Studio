@@ -491,7 +491,7 @@ $('connection').onclick = () =>
           escapeHTML(info.provider.model) +
           ' at ' +
           escapeHTML(info.provider.origin) +
-          '. Only the Draft with AI action can send a request after your review.</p>',
+          '. Drafting and assertion suggestions each require your consent before sending.</p>',
       )
     : model();
 function snapshot() {

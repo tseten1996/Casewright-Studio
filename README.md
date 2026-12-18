@@ -32,6 +32,15 @@ With a [configured model](docs/model.md), when both builds pass you can choose *
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
+## Save a project and roll back
+
+1. Start with the sample or any valid plan. Click **Save revision** and **Create project**. Each local project holds one scenario. You can save a draft before approval.
+2. Change the requirement or steps, then save another revision. Choose **Save as a separate project** to keep a copy with its own history.
+3. Open **Projects**, choose a project and inspect the revisions. The latest shows changes since its predecessor. Choose an older version to preview what restoring it will change.
+4. Click **Restore as new revision**. Restoring v1 when v2 is current creates v3 and keeps both earlier revisions. Opening or restoring always returns to Draft. Review again before export or execution.
+
+Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downloads one portable JSON snapshot. The local database at `~/.casewright/projects.sqlite` stores plaintext test data. Use synthetic inputs only. See [local projects](docs/projects.md) for storage, conflicts, backups and deletion.
+
 ## Create your own test
 
 - **Record a flow.** With Studio running, open a second terminal and run `npm run record -- http://127.0.0.1:4317/demo`. The Playwright Inspector opens on your desktop. Close it when finished, then import the file from `recordings/`. See the [recording guide](docs/recording.md) for supported actions and assertions.

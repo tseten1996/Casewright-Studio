@@ -20,6 +20,7 @@ Follow the [local setup](README.md#start-locally). Run `npm start` for manual ch
 | Desktop recorder and TypeScript import | `src/record.js`, `src/importer.js` |
 | Plan validation and TypeScript generation | `src/plan.js`, [plan format](docs/plan.md) |
 | Optional model requests and response validation | `src/planner.js`, [model setup](docs/model.md) |
+| Local revisions and rollback | `src/projects.js`, `web/projects.js`, [project storage](docs/projects.md) |
 | Local HTTP API, approval and demo execution | `src/server.js`, `src/runner.js` |
 
 For a new action or assertion, update validation and compilation first. Add coverage for a valid plan and a rejected input. Check the editor, importer, model instructions and documentation for matching changes. If a recording cannot be represented faithfully, report the unsupported line or surface the conversion for review.

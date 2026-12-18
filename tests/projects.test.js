@@ -76,3 +76,44 @@ test('rejects corrupt stored plans and refuses future schemas without overwritin
   assert.equal(newer.prepare('PRAGMA user_version').get().user_version, 2);
   newer.close();
 });
+
+test('a server restart preserves the project but drops approval and raw run data', async t => {
+  const { makeServer } = await import('../src/server.js');
+  const { once } = await import('node:events');
+  const file = database(t);
+  async function start() {
+    const server = makeServer(file).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    return {
+      close: () => new Promise(resolve => server.close(resolve)),
+      async post(path, body, status = 200) {
+        const response = await fetch(origin + '/api/' + path, {
+          method: 'POST',
+          headers: { origin, 'Content-Type': 'application/json', 'X-Casewright': 'studio' },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, status);
+        return response.json();
+      },
+    };
+  }
+  const first = await start();
+  let token, saved;
+  try {
+    ({ token } = await first.post('approve', { plan, reviewed: true }));
+    saved = await first.post('projects/save', { ...initial, token, report: 'private log' });
+  } finally {
+    await first.close();
+  }
+  const second = await start();
+  try {
+    const opened = await second.post('projects/read', { id: saved.id, revision: 1 });
+    assert.deepEqual(opened.plan, plan);
+    assert.equal(opened.review, 'Approved');
+    assert.ok(!('token' in opened || 'report' in opened));
+    await second.post('run', { plan, token }, 403);
+  } finally {
+    await second.close();
+  }
+});
