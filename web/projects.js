@@ -1,0 +1,156 @@
+// Compare data, never executable code. Include the full value of each changed field.
+function difference(before, after) {
+  const lines = [];
+  function field(label, a, b) {
+    if (JSON.stringify(a) === JSON.stringify(b)) return;
+    lines.push(label);
+    if (a !== undefined) lines.push('− ' + JSON.stringify(a));
+    if (b !== undefined) lines.push('+ ' + JSON.stringify(b));
+  }
+  field('Name', before.plan.title, after.plan.title);
+  field('URL', before.plan.url, after.plan.url);
+  field('Requirement', before.requirement, after.requirement);
+  field('Notes', before.notes, after.notes);
+  const a = before.plan.steps, b = after.plan.steps;
+  for (let i = 0; i < Math.max(a.length, b.length); i++)
+    field('Step ' + (i + 1), a[i], b[i]);
+  return lines.join('\n') || 'No scenario changes.';
+}
+
+export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval }) {
+  const request = (action, body = {}) => api('/api/projects/' + action, body);
+  let active;
+  function changed() {
+    const dirty = active && active.content !== JSON.stringify(snapshot());
+    $('project-status').textContent = active
+      ? active.title + ' · v' + active.revision + (dirty ? ' · Unsaved changes' : ' · Saved')
+      : 'Unsaved scenario';
+  }
+  function detach() {
+    active = null;
+    changed();
+  }
+  function attach({ id, revision, plan }) {
+    active = { id, revision, title: plan.title, content: JSON.stringify(snapshot()) };
+    changed();
+  }
+
+  $('save-revision').onclick = () => {
+    dialog(
+      active ? 'Save a revision' : 'Create a local project',
+      '<p>Save the plan, requirement, notes and current review status on this computer. Use synthetic data only.</p>' +
+        (active ? '<label class="inline"><input type="checkbox" id="save-copy"> Save as a separate project</label>' : ''),
+      active ? 'Save revision' : 'Create project',
+      async () => {
+        const target = active && !$('save-copy').checked ? { id: active.id, base: active.revision } : {};
+        const saved = await request('save', { ...target, ...snapshot(), token: approval() });
+        attach(saved);
+        toast('Saved revision ' + saved.revision + ' locally.');
+      },
+    );
+  };
+
+  $('projects').onclick = async () => {
+    dialog('Local projects', '<p>Loading projects…</p>');
+    const container = $('content');
+    const marker = container.firstChild;
+    let projects;
+    try {
+      ({ projects } = await request('list'));
+    } catch (error) {
+      if (marker.isConnected) marker.textContent = error.message;
+      return;
+    }
+    if (!marker.isConnected) return;
+    if (!projects.length) {
+      marker.textContent = 'No projects yet. Choose Save revision to keep this scenario on this computer.';
+      return;
+    }
+
+    let selected, head, pending = 0;
+    dialog(
+      'Local projects',
+      '<label>Project<select id="project-list"></select></label>' +
+      '<label>Revision<select id="revision-list"></select></label>' +
+      '<p id="project-info"></p><code id="project-preview"></code>' +
+      '<p>Opening or restoring replaces this tab’s work and resets approval. Save unsaved changes first.</p>' +
+      '<button type="button" class="link small" id="project-delete">Delete project…</button>',
+      'Open project',
+      async () => {
+        if (!selected) throw new Error('Choose a revision first.');
+        const { id, revision } = selected;
+        const saved = revision === head.revision
+          ? selected
+          : await request('restore', { id, revision, base: head.revision });
+        load(saved.plan, saved.requirement, saved.notes ? [saved.notes] : []);
+        attach(saved);
+        toast('Opened v' + saved.revision + ' as a draft.');
+      },
+    );
+    const list = $('project-list'), history = $('revision-list');
+    for (const p of projects)
+      list.add(new Option(p.title + ' · ' + p.id.slice(0, 6), p.id));
+    if (projects.some(p => p.id === active?.id)) list.value = active.id;
+
+    // Ignore late responses after a selection change or a closed dialog.
+    async function refresh(projectChanged) {
+      const ticket = ++pending;
+      const current = () => list.isConnected && ticket === pending;
+      selected = null;
+      $('submit').disabled = true;
+      $('error').textContent = '';
+      $('project-info').textContent = 'Loading…';
+      $('project-preview').textContent = '';
+      const id = list.value;
+      try {
+        if (projectChanged) {
+          history.replaceChildren();
+          const { revisions } = await request('history', { id });
+          if (!current()) return;
+          if (!revisions.length) throw new Error('Project removed. Reopen Projects.');
+          head = revisions[0];
+          for (const r of revisions) {
+            const label = 'v' + r.revision + (r.restoredFrom ? ' from v' + r.restoredFrom : '') +
+              ' · ' + new Date(r.saved).toLocaleString() + ' · ' + r.review;
+            history.add(new Option(label, r.revision));
+          }
+        }
+        const revision = Number(history.value);
+        const restore = revision !== head.revision;
+        const read = revision => request('read', { id, revision });
+        const [target, before] = await Promise.all([
+          read(revision), restore ? read(head.revision) : revision > 1 ? read(revision - 1) : null,
+        ]);
+        if (!current()) return;
+        selected = target;
+        $('project-info').textContent = restore
+          ? 'Changes from v' + head.revision + ' to v' + revision + '. Restoring creates v' + (head.revision + 1) + '.'
+          : (before ? 'Changes since v' + before.revision : 'First revision') + ' · ' + target.review;
+        $('project-preview').textContent = before ? difference(before, target)
+          : JSON.stringify({ requirement: target.requirement, plan: target.plan, notes: target.notes }, null, 2);
+        $('submit').textContent = restore ? 'Restore as new revision' : 'Open project';
+        $('submit').disabled = false;
+      } catch (error) {
+        if (current()) $('project-info').textContent = error.message;
+      }
+    }
+    list.onchange = () => refresh(true);
+    history.onchange = () => refresh(false);
+    $('project-delete').onclick = () => {
+      const project = projects.find(p => p.id === list.value);
+      dialog(
+        'Delete local project?',
+        '<p id="delete-name"></p><label class="inline"><input type="checkbox" required> Permanently delete all revisions</label>',
+        'Delete project',
+        async () => {
+          await request('delete', { id: project.id, base: project.revision });
+          if (active?.id === project.id) detach();
+          toast('Project deleted. The editor contents are unchanged.');
+        },
+      );
+      $('delete-name').textContent = project.title + ' · ' + project.revision + ' revisions';
+    };
+    await refresh(true);
+  };
+  return { changed, detach };
+}

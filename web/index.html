@@ -42,6 +42,16 @@
           ><button id="new" class="primary" data-icon="plus">New test</button>
         </div>
       </div>
+      <section class="card row between project-bar" aria-label="Local project">
+        <div>
+          <div class="eyebrow">LOCAL PROJECT</div>
+          <strong id="project-status" role="status">Unsaved scenario</strong>
+        </div>
+        <div class="row">
+          <button id="projects" data-icon="book">Projects</button>
+          <button id="save-revision" data-icon="plus" disabled>Save revision</button>
+        </div>
+      </section>
       <div class="layout">
         <div class="stack">
           <section class="card setup">
@@ -138,7 +148,7 @@
       </div>
       <footer>
         Casewright Studio &nbsp;·&nbsp; 0.1.0
-        <span>Work stays in this tab. Save a plan before closing.</span>
+        <span>Save a local revision or download a plan before closing.</span>
       </footer>
     </main>
     <dialog id="dialog" aria-labelledby="dialog-title">

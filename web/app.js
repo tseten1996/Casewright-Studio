@@ -1,3 +1,5 @@
+import { projectLibrary } from './projects.js';
+
 const $ = (id) => document.getElementById(id);
 const icons = {
   book: 'M12 6c-3-2-6-2-10-1v14q5-2 10 0 5-2 10 0V5q-6-2-10 1v13',
@@ -89,6 +91,7 @@ function dialog(title, content, submitText, fn) {
   $('dialog-title').textContent = title;
   $('content').innerHTML = content;
   $('error').textContent = '';
+  $('submit').disabled = false;
   $('submit').textContent = submitText || 'Done';
   $('cancel').hidden = !fn;
   applyDialog = fn;
@@ -178,6 +181,8 @@ function sync() {
   $('approve').disabled = !code;
   $('export').hidden = !approved;
   $('save').disabled = !code;
+  $('save-revision').disabled = !code || busy;
+  $('projects').disabled = busy;
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
   $('badge').classList.toggle('ok', approved);
@@ -192,6 +197,7 @@ function sync() {
 }
 function changed() {
   const current = ++version;
+  library.changed();
   code = '';
   token = '';
   $('report').replaceChildren();
@@ -266,7 +272,8 @@ function renderSteps() {
   $('add').disabled = steps.length >= 80;
   changed();
 }
-function load(data, requirement = '', notes = []) {
+function load(data, requirement = '', notes = [], keepProject = false) {
+  if (!keepProject) library.detach();
   $('name').value = data.title;
   $('target').value = data.url;
   $('goal').value = requirement;
@@ -461,6 +468,7 @@ function model(observation) {
           draft.plan,
           input.requirement,
           [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
+          true,
         );
         toast('Draft ready. Verify all targets and expected results.');
       } finally {
@@ -486,13 +494,16 @@ $('connection').onclick = () =>
           '. Only the Draft with AI action can send a request after your review.</p>',
       )
     : model();
-$('save').onclick = () => {
-  const saved = {
-    format: 'casewright/v1',
+function snapshot() {
+  return {
     plan: plan(),
     requirement: $('goal').value,
     notes: $('notes').textContent,
   };
+}
+const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token });
+$('save').onclick = () => {
+  const saved = { format: 'casewright/v1', ...snapshot() };
   const source = JSON.stringify(saved, null, 2) + '\n';
   if (new Blob([source]).size > 250000 || saved.notes.length > 24000)
     return toast('Plan too large to reopen. Split it into smaller scenarios.');

@@ -11,6 +11,7 @@ import { runDemo } from './runner.js';
 
 const files = new Map([
   ['/', ['index.html', 'text/html']],
+  ['/projects.js', ['projects.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
   ['/sample.json', ['../examples/sample.json', 'application/json']],
