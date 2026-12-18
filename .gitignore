@@ -9,3 +9,6 @@ playwright/.auth/
 !.env.example
 *.log
 .DS_Store
+
+*.sqlite
+*.sqlite-*

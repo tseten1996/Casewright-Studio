@@ -17,7 +17,7 @@ async function workspace(t) {
     assert.equal(outbound.mock.callCount(), 0);
   });
 
-  const server = makeServer().listen(0, '127.0.0.1');
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -145,4 +145,25 @@ test('comparison and revision require the exact approved demo and real compariso
   const external = { ...plan, url: 'https://example.org/' };
   const approval = await post('/api/approve', { plan: external, reviewed: true });
   await post('/api/compare', { plan: external, token: approval.token }, 403);
+});
+
+test('project snapshots keep review metadata without persisting authority or arbitrary input', async t => {
+  const { post, get } = await workspace(t);
+  const plan = { title: 'Demo', url: '/demo', steps: [
+    { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
+  ] };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const save = { plan, notes: '', requirement: 'List', token, report: 'private data' };
+  await post('/api/projects/save', save, 403, { origin: null });
+  await get('/api/projects/list', 404);
+  const saved = await post('/api/projects/save', save);
+  assert.equal(saved.review, 'Approved');
+  const read = await post('/api/projects/read', { id: saved.id, revision: 1 });
+  assert.deepEqual(read, saved);
+  assert.ok(!('token' in read || 'report' in read));
+  await post('/api/run', read, 403);
+  const edited = await post('/api/projects/save', {
+    ...save, id: saved.id, base: 1, plan: { ...plan, title: 'Edited' }, review: 'Approved',
+  });
+  assert.equal(edited.review, 'Draft');
 });

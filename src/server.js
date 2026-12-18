@@ -1,4 +1,5 @@
 import { compareBuilds } from './harness.js';
+import { openProjects } from './projects.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -39,7 +40,8 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer() {
+export function makeServer(projectFile) {
+  let projects;
   const approvals = new Map();
   let running = false;
   let planning = false;
@@ -84,6 +86,17 @@ export function makeServer() {
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path.startsWith('/api/projects/')) {
+        const action = path.slice('/api/projects/'.length);
+        let review = 'Draft';
+        if (action === 'save') {
+          const approval = approvals.get(data.token);
+          if (approval && approval.digest === hash(validatePlan(data.plan)))
+            review = approval.result || 'Approved';
+        }
+        projects ??= openProjects(projectFile);
+        return send(projects.request(action, data, review));
+      }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
       if (path === '/api/import') {
         if (typeof data.source !== 'string') fail('Choose a TypeScript recording.');
@@ -132,9 +145,14 @@ export function makeServer() {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base);
           approval.missed = comparison.outcome === 'missed';
+          approval.result = 'Approved · Comparison: ' + comparison.outcome;
           return send(comparison);
         }
-        return send(await runDemo(plan, base, data.faulty === true));
+        const faulty = data.faulty === true;
+        const result = await runDemo(plan, base, faulty);
+        approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
+          (result.passed ? ' passed' : ' failed');
+        return send(result);
       } finally {
         running = false;
       }
@@ -151,12 +169,13 @@ export function makeServer() {
       );
     }
   });
+  server.once('close', () => projects?.close());
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 4317);
-  const server = makeServer();
+  const server = makeServer(process.env.CASEWRIGHT_DB || undefined);
   server.on('error', (err) => {
     console.error(
       err.code === 'EADDRINUSE'

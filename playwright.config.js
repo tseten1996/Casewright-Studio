@@ -15,7 +15,7 @@ export default defineConfig({
   webServer: {
     command: 'node src/server.js',
     url: baseURL,
-    env: { PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
+    env: { CASEWRIGHT_DB: ':memory:', PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
     reuseExistingServer: false,
   },
 });
