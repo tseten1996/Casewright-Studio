@@ -1,4 +1,5 @@
 // Optional provider adapter. No network calls occur until draftPlan is requested.
+import { missed } from './harness.js';
 import { roles, validatePlan, validateStep, validateUrl } from './plan.js';
 import { sensitive } from './importer.js';
 
@@ -133,12 +134,13 @@ function parseDraft(content, url, prefix, key) {
   return { plan, questions: notes(draft.questions), warnings: notes(draft.warnings) };
 }
 
-export async function draftPlan(input) {
+export async function draftPlan(input, revision = false) {
   const config = configuration();
   if (!config)
     throw new Error('Planner disabled. Configure MODEL_BASE_URL and MODEL_NAME on the server.');
   const { endpoint, model, key } = config;
   const { url, prompt } = prepare(input, key);
+  if (revision) prompt.observation = missed;
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let content;
   try {
@@ -152,7 +154,9 @@ export async function draftPlan(input) {
         stream: false,
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: INSTRUCTIONS },
+          { role: 'system', content: revision
+            ? INSTRUCTIONS + ' Based on the observation, append only assertions for missing requirements. Never weaken the existing checks.'
+            : INSTRUCTIONS },
           { role: 'user', content: JSON.stringify(prompt) },
         ],
       }),
@@ -166,7 +170,14 @@ export async function draftPlan(input) {
     );
   }
   try {
-    return parseDraft(content, url, prompt.steps, key);
+    const draft = parseDraft(content, url, prompt.steps, key);
+    if (revision) {
+      const added = draft.plan.steps.slice(prompt.steps.length);
+      if (!added.length || added.some(step => !['visible', 'checked', 'count', 'text', 'value'].includes(step.action)))
+        throw new Error();
+      draft.plan.title = input.title;
+    }
+    return draft;
   } catch {
     throw new Error(
       'The model returned an invalid draft. Specify a final expected outcome and try again.',

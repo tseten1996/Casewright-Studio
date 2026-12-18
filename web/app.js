@@ -188,7 +188,7 @@ function sync() {
       ? 'Run both builds. The example should pass on healthy and fail on faulty.'
       : 'Approve the test to run it against both versions of the sample form.'
     : 'For your own app, export the approved test and run it in your Playwright project. Studio runs only the bundled sample.';
-  $('good').disabled = $('bad').disabled = !approved || busy;
+  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
 }
 function changed() {
   const current = ++version;
@@ -430,7 +430,7 @@ $('guide').onclick = () =>
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and rerun the faulty build. The test can now miss the defect.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
-function model() {
+function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
     return dialog(
@@ -439,6 +439,7 @@ function model() {
         '<code>export MODEL_BASE_URL=http://127.0.0.1:11434/v1\nexport MODEL_NAME=your-installed-model\nnpm start</code>' +
         '<p>See docs/model.md for credentials and data handling. Manual editing, importing and running the sample work without a model.</p>',
     );
+  const current = version;
   const input = { requirement: $('goal').value, url: plan().url, steps, consent: true };
   dialog(
     'Review model request',
@@ -452,7 +453,10 @@ function model() {
     async () => {
       $('submit').textContent = 'Drafting…';
       try {
-        const draft = await api('/api/draft', input);
+        const draft = observation
+          ? await api('/api/revise', { plan: plan(), token, requirement: input.requirement, consent: true })
+          : await api('/api/draft', input);
+        if (current !== version) return;
         load(
           draft.plan,
           input.requirement,
@@ -465,12 +469,12 @@ function model() {
     },
   );
   $('payload').textContent = JSON.stringify(
-    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps },
+    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps, observation },
     null,
     2,
   );
 }
-$('ai').onclick = model;
+$('ai').onclick = () => model();
 $('connection').onclick = () =>
   info.provider.enabled
     ? dialog(
@@ -519,11 +523,39 @@ $('approve').onclick = () =>
       toast('Approved. Your Playwright test is ready to export.');
     },
   );
-async function run(faulty) {
+function showComparison(result, data) {
+  const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') + ' · ' + run.message;
+  result.textContent = [
+    describe('Healthy', data.healthy),
+    describe('Faulty', data.faulty),
+    data.advice,
+  ].join('\n');
+  function offer(label, action) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = action;
+    result.append(document.createElement('br'), button);
+  }
+  if (data.suggestion) {
+    offer('Review missing check', () => dialog(
+      'Check the driver list',
+      '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',
+      'Add to draft',
+      () => {
+        steps.push(data.suggestion);
+        renderSteps();
+      },
+    ));
+  }
+  if (data.outcome === 'missed' && info.provider.enabled)
+    offer('Suggest assertions with AI', () => model(data.advice));
+}
+
+async function run(faulty, compare = false) {
   if (!token || busy) return;
   const current = version,
-    target = faulty ? 'Faulty' : 'Healthy',
-    button = $(faulty ? 'bad' : 'good'),
+    target = compare ? 'Both builds' : faulty ? 'Faulty' : 'Healthy',
+    button = $(compare ? 'compare' : faulty ? 'bad' : 'good'),
     original = button.innerHTML;
   busy = true;
   sync();
@@ -531,10 +563,12 @@ async function run(faulty) {
   const result = document.createElement('div');
   result.className = 'result';
   result.textContent = target + ' · Launching Chromium…';
+  if (compare) $('report').replaceChildren();
   $('report').append(result);
   try {
-    const data = await api('/api/run', { plan: plan(), token, faulty });
+    const data = await api(compare ? '/api/compare' : '/api/run', { plan: plan(), token, faulty });
     if (current !== version) return;
+    if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =
       target +
@@ -553,6 +587,7 @@ async function run(faulty) {
     sync();
   }
 }
+$('compare').onclick = () => run(false, true);
 $('bad').onclick = () => run(true);
 $('good').onclick = () => run(false);
 try {

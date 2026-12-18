@@ -174,3 +174,19 @@ test('rejects oversized, truncated, unavailable or malformed provider responses 
   await assert.rejects(draftPlan(input), /timed out/);
   assert.equal(timer.mock.calls[0].arguments[0], 45_000);
 });
+
+test('revision shares a fixed observation and accepts only additional assertions', async (t) => {
+  const stub = provider(t);
+  const plan = { ...input, title: 'Original', url: '/demo', steps: [click, check], token: 'private' };
+  const draft = await draftPlan(plan, true);
+  assert.equal(draft.plan.title, plan.title);
+  assert.deepEqual(draft.plan.steps, [click, check, check]);
+  const payload = JSON.parse(stub.mock.calls[0].arguments[1].body);
+  const prompt = JSON.parse(payload.messages[1].content);
+  assert.match(prompt.observation, /Both demo builds passed/);
+  assert.deepEqual(Object.keys(prompt).sort(), ['observation', 'path', 'requirement', 'steps']);
+  for (const append of [[], [click, check]]) {
+    stub.mock.mockImplementation(() => chat({ ...answer, append }));
+    await assert.rejects(draftPlan(plan, true), /invalid draft/);
+  }
+});

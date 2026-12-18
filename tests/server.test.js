@@ -132,3 +132,17 @@ test('invalid request bodies and unlisted paths fail without exposing source fil
   await post('/api/import', { source: 'x'.repeat(256 * 1024) }, 413);
   await get('/api/info');
 });
+
+test('comparison and revision require the exact approved demo and real comparison evidence', async (t) => {
+  const { post } = await workspace(t);
+  const plan = { title: 'Demo', url: '/demo', steps: [
+    { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
+  ] };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/compare', { plan }, 403);
+  await post('/api/compare', { plan: { ...plan, title: 'Edit' }, token }, 403);
+  await post('/api/revise', { plan, token, consent: true, missed: true }, 403);
+  const external = { ...plan, url: 'https://example.org/' };
+  const approval = await post('/api/approve', { plan: external, reviewed: true });
+  await post('/api/compare', { plan: external, token: approval.token }, 403);
+});

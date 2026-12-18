@@ -1,3 +1,4 @@
+import { compareBuilds } from './harness.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -98,7 +99,7 @@ export function makeServer() {
           planning = false;
         }
       }
-      if (!['/api/preview', '/api/approve', '/api/run'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/preview', '/api/approve', '/api/run', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -106,15 +107,33 @@ export function makeServer() {
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
-        approvals.set(token, hash(plan));
+        approvals.set(token, { digest: hash(plan), missed: false });
         return send({ token, code });
       }
       if (plan.url !== '/demo')
         fail('Only the bundled form runs here. Export other tests to your project.', 403);
-      if (approvals.get(data.token) !== hash(plan)) fail('Review and approve this version first.', 403);
+      const approval = approvals.get(data.token);
+      if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/revise') {
+        if (!approval.missed || data.consent !== true)
+          fail('Compare both builds and review the model request first.', 403);
+        if (planning) fail('Another model request is in progress.', 409);
+        planning = true;
+        try {
+          return send(await draftPlan({ ...plan, requirement: data.requirement }, true));
+        } finally {
+          planning = false;
+        }
+      }
       if (running) fail('A test is already running.', 409);
       running = true;
       try {
+        if (path === '/api/compare') {
+          approval.missed = false;
+          const comparison = await compareBuilds(plan, base);
+          approval.missed = comparison.outcome === 'missed';
+          return send(comparison);
+        }
         return send(await runDemo(plan, base, data.faulty === true));
       } finally {
         running = false;

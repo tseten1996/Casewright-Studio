@@ -122,3 +122,25 @@ test('mobile users can start fresh and review model data before a request', asyn
   await expect(page.locator('#badge')).toHaveText('Draft');
   expect(count).toBe(1);
 });
+
+test('compare, repair missed coverage offline, review again and detect the regression', async ({ page }) => {
+  test.setTimeout(120000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  const compare = page.locator('#compare');
+  await expect(compare).toBeDisabled();
+  await approve(page);
+  await compare.click();
+  const report = page.locator('#report');
+  await expect(report).toContainText('Both demo builds passed', { timeout: 55000 });
+  await page.getByText('Review missing check').click();
+  await page.getByText('Add to draft', { exact: true }).click();
+  await expect(report).toBeEmpty();
+  await expect(compare).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await approve(page);
+  await compare.click();
+  await expect(report).toContainText('Only the faulty build failed', { timeout: 55000 });
+  await expect(report).toContainText('Expected 0 matching elements, received 1.');
+});
