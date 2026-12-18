@@ -1,0 +1,49 @@
+# Turn a recording into a reviewed test
+
+Use a disposable test account and synthetic data. Playwright writes the original recording to disk before Studio can mask anything. Avoid recording sign-in, customer records or live transactions.
+
+## Try the bundled example
+
+1. Start Studio with `npm start`. In a second terminal on the same desktop, run the command below. If you changed the Studio port, use that port here.
+2. In the browser Playwright opens, leave **License number** empty and click **Add driver**. In the Inspector toolbar, choose the text assertion and select the validation message. Close the recorder.
+3. Import the generated TypeScript file from `recordings/`. To try the review flow without opening the recorder, import [recording.txt](../examples/recording.txt).
+4. Check the target, expected message and exact names. Use `/demo` for the bundled runner. Add a count assertion for the role `listitem` with an empty name and expected count `0`. This checks that the rejected driver was never added.
+5. Approve the reviewed plan. Try the healthy and faulty builds. Both show the same alert. The count check detects the extra row on the faulty build.
+6. Delete raw captures when you finish. Keep only reviewed tests and synthetic fixtures in source control.
+
+```sh
+npm run record -- http://127.0.0.1:4317/demo
+```
+
+The command opens the [Playwright test generator](https://playwright.dev/docs/codegen) on the desktop running the command. Studio imports source after recording ends. You can also import the raw action lines printed by [Playwright CLI](https://playwright.dev/agent-cli/commands/codegen). Remove the CLI headings and add a title and starting URL in Studio if missing.
+
+## Accepted recording format
+
+The importer reads the TypeScript syntax tree without loading imports or running recording code. Supply one test as shown below, or just the awaited lines inside the callback. Comments are ignored. Other executable statements produce an error with a line number.
+
+```ts
+import { test, expect } from '@playwright/test';
+
+test('Reject a driver without a license number', async ({ page }) => {
+  await page.goto('/demo');
+  await page.getByRole('button', { name: 'Add driver', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Enter a license number');
+  await expect(page.getByRole('listitem')).toHaveCount(0);
+});
+```
+
+| Part | Accepted input |
+| --- | --- |
+| Navigation | One optional initial `page.goto` with an absolute HTTP(S) URL or `/demo`. Review the starting page after query and fragment removal. |
+| Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. |
+| Actions | `click()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
+| Checks | `toBeVisible()`, `toBeChecked()`, `toHaveText(string)`, `toHaveValue(string)`, `toHaveCount(integer)`. Studio converts `toContainText` to a full text check and warns you to review the expected string. |
+| Limits | Up to 80 steps, a 160-character title and 512 characters per string. The importer caps source at 200,000 characters. The server also limits the JSON request to 256 KiB. |
+
+An action-only recording is a draft. Add an assertion after the last action before approval. Avoid inferring the expected outcome from a recording that might demonstrate a bug.
+
+## When import stops
+
+Check the indicated line. Split multiple tests into separate recordings. For chained locators, CSS, XPath, regular expressions, dynamic inputs, negative assertions, custom helpers, popups, frames or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
+
+URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.

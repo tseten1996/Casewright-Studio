@@ -1,0 +1,140 @@
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+import { compilePlan } from './plan.js';
+
+const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
+const runs = fileURLToPath(new URL('../.casewright-runs/', import.meta.url));
+const installHint =
+  'Chromium could not launch. Run npx playwright install chromium or set CHROMIUM_PATH to a local Chromium executable.';
+
+function config(baseURL, faulty) {
+  return {
+    testDir: '.',
+    testMatch: 'demo.spec.ts',
+    outputDir: 'results',
+    preserveOutput: 'never',
+    reporter: [['json', { outputFile: 'report.json' }]],
+    workers: 1,
+    retries: 0,
+    timeout: 12_000,
+    globalTimeout: 20_000,
+    expect: { timeout: 2_000 },
+    use: {
+      baseURL,
+      browserName: 'chromium',
+      headless: true,
+      actionTimeout: 4_000,
+      navigationTimeout: 5_000,
+      serviceWorkers: 'block',
+      launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
+      extraHTTPHeaders: faulty ? { 'X-Casewright-Fixture': 'faulty' } : {},
+      trace: 'off',
+      screenshot: 'off',
+      video: 'off',
+    },
+  };
+}
+
+function execute(cwd) {
+  // Keep browser profiles and Playwright's TypeScript cache inside this run.
+  const env = { TMPDIR: cwd, TMP: cwd, TEMP: cwd };
+  for (const key of [
+    'PATH',
+    'HOME',
+    'USERPROFILE',
+    'LOCALAPPDATA',
+    'SystemRoot',
+    'XDG_CACHE_HOME',
+    'PLAYWRIGHT_BROWSERS_PATH',
+  ]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, 'test', '--config', 'playwright.config.cjs'], {
+      cwd,
+      env,
+      shell: false,
+      stdio: 'ignore',
+      timeout: 25_000,
+      killSignal: 'SIGKILL',
+    });
+    child.once('error', () =>
+      reject(new Error('Could not start the Playwright CLI. Run npm ci and try again.')),
+    );
+    child.once('close', (code, signal) => {
+      if (signal) reject(new Error('The demo run exceeded its time limit or was interrupted.'));
+      else resolve(code);
+    });
+  });
+}
+
+// Never return snippets, paths, locators or text copied from the reporter.
+function describeFailure(result) {
+  const message = stripVTControlCharacters(result.error?.message ?? '');
+  // A locator or expected value in the call log can itself contain error names.
+  const [heading] = message.split('\n', 1);
+  if (heading.startsWith('Error: browserType.launch:')) throw new Error(installHint);
+  if (heading.includes('strict mode violation'))
+    return 'The locator matched multiple elements. Choose a more specific target.';
+  if (heading.includes('toHaveCount')) {
+    const counts = /^Expected(?: count)?: +(\d+)\r?\nReceived(?: count)?: +(\d+)$/m.exec(message);
+    if (counts) return `Expected ${counts[1]} matching elements, received ${counts[2]}.`;
+    return 'The number of matching elements differed from the expected count.';
+  }
+  if (heading.includes('toHaveText')) return 'The element did not match the expected text.';
+  if (heading.includes('toHaveValue')) return 'The field did not match the expected value.';
+  if (heading.includes('toBeVisible')) return 'The expected element was not visible.';
+  if (heading.includes('toBeChecked')) return 'The expected control was not checked.';
+  if (heading.includes('page.goto')) return 'Chromium could not open the local demo.';
+  if (result.status === 'timedOut' || heading.includes('Timeout'))
+    return 'A step timed out. Check the locator and whether the control is ready.';
+  return 'The demo test failed. Check the actions and expected results.';
+}
+
+function summarize(report, code, source) {
+  const result = report.suites[0]?.specs[0]?.tests[0]?.results[0];
+  if (!result || report.errors.length)
+    throw new Error('Playwright could not complete the demo. Check the installation and time limit.');
+  if (code === 0 && result.status === 'passed' && report.stats.expected === 1) {
+    return { passed: true, message: 'All demo steps passed in Chromium.' };
+  }
+  // The compiler emits a single await per step, preceded by page.goto.
+  const lines = source
+    .split('\n')
+    .flatMap((line, i) => (/^  await (?:expect|page\.getBy)/.test(line) ? [i + 1] : []));
+  const step = lines.indexOf(result.error?.location?.line) + 1;
+  const prefix = step ? `Step ${step} failed. ` : '';
+  return { passed: false, message: prefix + describeFailure(result) };
+}
+
+export async function runDemo(plan, baseURL, faulty = false) {
+  if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
+  const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
+  if (!port || Number(port) > 65535)
+    throw new Error('The demo requires a numeric loopback origin and port.');
+  if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
+  const source = compilePlan(plan);
+  const start = performance.now();
+  await mkdir(runs, { recursive: true, mode: 0o700 });
+  const cwd = await mkdtemp(join(runs, 'run-'));
+  try {
+    await writeFile(join(cwd, 'demo.spec.ts'), source);
+    await writeFile(
+      join(cwd, 'playwright.config.cjs'),
+      'module.exports = ' + JSON.stringify(config(baseURL, faulty)),
+    );
+    const code = await execute(cwd);
+    let report;
+    try {
+      report = JSON.parse(await readFile(join(cwd, 'report.json'), 'utf8'));
+    } catch {
+      throw new Error('Playwright did not produce a readable report. Check the local installation.');
+    }
+    return { ...summarize(report, code, source), durationMs: Math.round(performance.now() - start) };
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}

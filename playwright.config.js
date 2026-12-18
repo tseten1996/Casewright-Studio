@@ -1,0 +1,21 @@
+import { defineConfig } from '@playwright/test';
+
+const port = 4387;
+const baseURL = 'http://127.0.0.1:' + port;
+export default defineConfig({
+  testDir: './e2e',
+  retries: 0,
+  workers: 1,
+  timeout: 60_000,
+  use: {
+    baseURL,
+    browserName: 'chromium',
+    launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
+  },
+  webServer: {
+    command: 'node src/server.js',
+    url: baseURL,
+    env: { PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
+    reuseExistingServer: false,
+  },
+});

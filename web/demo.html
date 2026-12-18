@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Driver entry · Synthetic test fixture</title>
+  <style>
+    body {
+      max-width: 32rem;
+      margin: 12vh auto;
+      padding: 1rem;
+      font: 1rem/1.6 system-ui;
+      color: #132c37;
+    }
+    small {
+      color: #49616e;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+    }
+    input,
+    button {
+      font: inherit;
+      border-radius: 0.4rem;
+      border: 1px solid #a4b8c2;
+      padding: 0.48rem 0.8rem;
+    }
+    input {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0.35rem 0 0.8rem;
+    }
+    button {
+      background: #00675d;
+      color: white;
+      border-color: transparent;
+      cursor: pointer;
+    }
+    [role='alert'] {
+      color: #a32311;
+      min-height: 1.6rem;
+    }
+    h2 {
+      border-top: 1px solid #d4dfe3;
+      padding-top: 1rem;
+    }
+    ul {
+      min-height: 1.6rem;
+    }
+  </style>
+  <main>
+    <small>Synthetic fixture · <span id="build"></span></small>
+    <h1>Add a driver</h1>
+    <form>
+      <label>License number<input name="license" autocomplete="off" /></label>
+      <button>Add driver</button>
+      <p role="alert"></p>
+    </form>
+    <h2 id="heading">Drivers</h2>
+    <ul aria-labelledby="heading"></ul>
+  </main>
+  <script>
+    const faulty = 'BUILD_VARIANT' === 'faulty';
+    document.querySelector('#build').textContent = faulty ? 'Faulty build' : 'Healthy build';
+    document.querySelector('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const license = document.querySelector('input').value.trim();
+      document.querySelector('[role=alert]').textContent = license ? '' : 'Enter a license number';
+      // The faulty variant deliberately falls through and adds an invalid row.
+      if (!license && !faulty) return;
+      const row = document.createElement('li');
+      row.textContent = license || 'Missing license';
+      document.querySelector('ul').append(row);
+    });
+  </script>
+</html>

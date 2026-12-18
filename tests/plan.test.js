@@ -1,0 +1,210 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import ts from 'typescript';
+import { compilePlan, roles, validatePlan, validateStep, validateUrl } from '../src/plan.js';
+
+const submit = { action: 'click', locator: { by: 'role', role: 'button', name: 'Add driver' } };
+const alert = { by: 'role', role: 'alert', name: '' };
+const visible = { action: 'visible', locator: alert };
+const message = { action: 'text', locator: alert, value: 'Enter a license number' };
+const count = { action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' };
+const plan = { title: 'Reject a blank license', url: '/demo', steps: [submit, visible, message, count] };
+
+test('the demo generates the same exact, readable Playwright spec on each run', () => {
+  const expected = `import { test, expect } from '@playwright/test';
+
+test("Reject a blank license", async ({ page }) => {
+  await page.goto("/demo");
+  await page.getByRole("button", { name: "Add driver", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText("Enter a license number");
+  await expect(page.getByRole("listitem")).toHaveCount(0);
+});
+`;
+  assert.equal(compilePlan(plan), expected);
+  assert.equal(compilePlan(structuredClone(plan)), expected);
+});
+
+test('returns independent, canonical data without modifying the input', () => {
+  const original = { ...plan, title: '  Count drivers ', steps: [{ ...count, value: '0003' }] };
+  const result = validatePlan(original);
+  assert.equal(result.title, 'Count drivers');
+  assert.equal(result.steps[0].value, '3');
+  assert.equal(original.steps[0].value, '0003');
+  assert.notEqual(result.steps[0].locator, original.steps[0].locator);
+  assert.deepEqual(validatePlan(result), result);
+  assert.deepEqual(validateStep(submit), submit);
+});
+
+test('supports all documented locator kinds, keys, roles and operations', () => {
+  const locator = { by: 'label', name: 'First name' };
+  const checkbox = { by: 'testId', name: 'accepted' };
+  const steps = [
+    { action: 'fill', locator, value: '' },
+    { action: 'value', locator, value: '' },
+    { action: 'press', locator, value: 'Enter' },
+    { action: 'selectOption', locator: { by: 'label', name: 'State' }, value: 'CA' },
+    { action: 'check', locator: checkbox },
+    { action: 'checked', locator: checkbox },
+    { action: 'uncheck', locator: checkbox },
+    { action: 'visible', locator: { by: 'text', name: 'Continue' } },
+  ];
+  const source = compilePlan({ ...plan, url: 'https://example.test/quote', steps });
+  for (const fragment of [
+    'page.goto("https://example.test/quote")',
+    'getByLabel("First name", { exact: true }).fill("")',
+    'toHaveValue("")',
+    'press("Enter")',
+    'selectOption("CA")',
+    'getByTestId("accepted").check()',
+    'toBeChecked()',
+    'uncheck()',
+    'getByText("Continue", { exact: true })',
+  ])
+    assert.ok(source.includes(fragment), fragment);
+  for (const value of ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp']) {
+    validateStep({ action: 'press', locator, value });
+  }
+  for (const role of roles) validateStep({ ...visible, locator: { ...alert, role } });
+});
+
+test('only absolute HTTP(S) addresses without credentials, queries and fragments or /demo', () => {
+  for (const url of ['/demo', 'http://localhost:3000', 'https://example.test/a%20b', 'http://[::1]/']) {
+    assert.equal(validateUrl(url), url);
+  }
+  for (const url of [
+    '',
+    null,
+    'file:///demo',
+    'javascript:alert()',
+    'data:text/plain,x',
+    '/other',
+    '//example.test',
+    'https:///example.test',
+    'https://',
+    'http:/example.test',
+    'https://user:pw@example.test',
+    'https://@example.test',
+    'https://example.test/path?x=1',
+    'https://example.test/#part',
+    'https://example.test/?',
+    'https://example.test/#',
+    'https://example.test/\\foo',
+    'https://bad host',
+    'https://ex\nample.test',
+    'https://example.test:99999/',
+  ]) {
+    assert.throws(() => compilePlan({ ...plan, url }), /URL/);
+  }
+});
+
+test('accepts read-only checks and requires an assertion after the last action', () => {
+  for (const steps of [[visible], [visible, submit, message], Array(80).fill(visible)]) {
+    validatePlan({ ...plan, steps });
+  }
+  for (const steps of [[], [submit], [visible, submit], [null], Array(81).fill(visible), Array(3), {}]) {
+    assert.throws(() => compilePlan({ ...plan, steps }));
+  }
+});
+
+test('rejects malformed shapes, unsupported methods and unknown fields at each level', () => {
+  for (const input of [
+    null,
+    1,
+    {},
+    [],
+    { ...plan, status: 'approved' },
+    { ...plan, extra: true },
+    { ...plan, ['__proto__']: {} },
+  ]) {
+    assert.throws(() => validatePlan(input));
+  }
+  for (const step of [
+    { ...submit, extra: 'x' },
+    { ...submit, value: '' },
+    { ...message, value: null },
+    { ...visible, action: 'evaluate' },
+    { ...visible, action: '__proto__' },
+    { ...visible, action: 'constructor' },
+    { ...visible, action: 'text' },
+    ...[
+      { by: 'css', name: 'button' },
+      { by: 'xpath', name: '//*' },
+      { ...alert, selector: 'button' },
+      { ...alert, role: 'unknown' },
+      { ...alert, name: /Submit/ },
+      { by: 'role', role: 'button' },
+      { by: 'text', name: '' },
+      { by: 'testId', name: '   ' },
+      { by: 'label', role: 'textbox', name: 'Name' },
+    ].map((locator) => ({ ...visible, locator })),
+  ])
+    assert.throws(() => compilePlan({ ...plan, steps: [submit, step, visible] }), /Step 2/);
+
+  let reads = 0;
+  const accessor = {
+    get action() {
+      reads++;
+      return 'click';
+    },
+    locator: submit.locator,
+  };
+  assert.throws(() => validateStep(accessor));
+  assert.equal(reads, 0);
+});
+
+test('enforces text lengths, value rules, key names and numeric count limits', () => {
+  validatePlan({ ...plan, title: 'a'.repeat(160), steps: [{ ...message, value: 'x'.repeat(512) }] });
+  for (const title of ['  ', null, 'x'.repeat(161), '\u0000', '\ud800']) {
+    assert.throws(() => compilePlan({ ...plan, title }));
+  }
+  for (const value of ['-1', '3.1', '1e2', '0x10', '', '2 ', '9007199254740992', 1, null]) {
+    assert.throws(() => validateStep({ ...count, value }));
+  }
+  for (const value of ['', 'Control+A', 'Backspace', 'enter']) {
+    assert.throws(() => validateStep({ ...submit, action: 'press', value }));
+  }
+  for (const value of ['', ' ', 'x'.repeat(513), 12]) {
+    assert.throws(() => validateStep({ ...message, value }));
+    assert.throws(() => validateStep({ ...message, action: 'selectOption', value }));
+  }
+});
+
+test('blocks redaction markers and excludes untrusted content from diagnostics', () => {
+  const token = 'private-example [REDACTED]';
+  for (const input of [
+    { ...plan, title: token },
+    { ...plan, url: 'https://example.test/%5BREDACTED%5D' },
+    { ...plan, steps: [{ ...message, value: token }] },
+    { ...plan, steps: [{ ...visible, locator: { ...alert, name: token } }] },
+    { ...plan, steps: [{ ...message, action: 'fill', value: token }, visible] },
+    { ...plan, steps: [{ ...message, action: 'value', value: token }] },
+    { ...plan, steps: [{ ...submit, action: token }] },
+    { ...plan, [token]: true },
+  ]) {
+    assert.throws(
+      () => compilePlan(input),
+      (error) => !error.message.includes('private-example'),
+    );
+  }
+});
+
+test('quotes untrusted source-like text as string literals, never as instructions', () => {
+  const tricky = '"\\\n`\${example}`; throw new Error("stop"); //\u2028\u2029end';
+  const source = compilePlan({
+    title: tricky,
+    url: '/demo',
+    steps: [{ action: 'text', locator: { by: 'text', name: tricky }, value: tricky }],
+  });
+  const file = ts.createSourceFile('case.spec.ts', source, ts.ScriptTarget.Latest, true);
+  assert.equal(file.parseDiagnostics.length, 0);
+  assert.equal(file.statements.length, 2);
+  const literals = [];
+  function inspect(node) {
+    assert.ok(!ts.isThrowStatement(node));
+    if (ts.isStringLiteral(node)) literals.push(node.text);
+    ts.forEachChild(node, inspect);
+  }
+  inspect(file);
+  assert.deepEqual(literals, ['@playwright/test', tricky, '/demo', tricky, tricky]);
+});

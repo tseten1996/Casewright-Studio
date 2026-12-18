@@ -1,0 +1,15 @@
+{
+  "title": "Reject a blank license number",
+  "url": "/demo",
+  "steps": [
+    { "action": "click", "locator": { "by": "role", "role": "button", "name": "Add driver" } },
+    { "action": "visible", "locator": { "by": "role", "role": "alert", "name": "" } },
+    {
+      "action": "text",
+      "locator": { "by": "role", "role": "alert", "name": "" },
+      "value": "Enter a license number"
+    },
+    { "action": "visible", "locator": { "by": "role", "role": "list", "name": "Drivers" } },
+    { "action": "count", "locator": { "by": "role", "role": "listitem", "name": "" }, "value": "0" }
+  ]
+}

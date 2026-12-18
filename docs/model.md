@@ -1,0 +1,71 @@
+# Optional model planning
+
+Casewright works with planning disabled. Import, edit, preview, approve, export and run the bundled demo without a model. To try natural language, choose an approved endpoint that accepts OpenAI-compatible Chat Completions with JSON object mode. The adapter uses Node's built-in fetch. It does not use a Copilot subscription.
+
+## Configure the server
+
+Set these variables in the server process before starting the app. The model name and provider origin appear in the workspace. Use public identifiers there.
+
+| Variable | What to provide |
+| --- | --- |
+| `MODEL_BASE_URL` | API root including its version prefix, such as `http://127.0.0.1:11434/v1`. Casewright appends `/chat/completions`. HTTPS is required except on localhost, 127.0.0.1 or IPv6 loopback. Omit credentials, query and fragment. |
+| `MODEL_NAME` | Model identifier available at that endpoint. |
+| `MODEL_API_KEY` | Optional bearer token. Inject it through the server environment using a secret manager. Keep it out of source, URLs, plans and browser settings. |
+
+For example, with a running local [Ollama server](https://docs.ollama.com/api/openai-compatibility) on its default port and an installed model that supports JSON output, use a POSIX shell in the project directory. Replace the model name with one from `ollama list`. Choose a locally hosted model if data must stay on your machine.
+
+```sh
+unset MODEL_API_KEY
+export MODEL_BASE_URL=http://127.0.0.1:11434/v1
+export MODEL_NAME=your-installed-model
+npm start
+```
+
+Restart with the variables unset to disable the adapter. Configuration status does not confirm server reachability, authorization or compatibility. The automated planner tests mock fetch. No live provider was exercised.
+
+## Try one scenario
+
+Start a new plan at `/demo` with no recorded steps. Enter this requirement.
+
+> Start with a blank License number field and an empty driver list. Click Add driver. Verify that the alert reads “Enter a license number” and that the count of list items is zero.
+
+Review the data before consenting. With a recording, remove stray interactions first. Existing steps remain in order and the model can only append. Review the proposed locators and expected outcomes against the requirement. In the demo, an alert check alone misses the deliberately faulty build. Include the zero count for the listitem role. Resolve questions before approving.
+
+## What crosses the network
+
+A draft request sends the trimmed requirement, the starting URL's path, and validated step actions, locators and values. It also includes a fixed instruction and the configured model identifier. The adapter omits the target origin and rejects starting URLs with queries, fragments or embedded credentials. It sends no screenshots, repository contents, raw recordings, browser cookies or local files.
+
+Use synthetic data throughout. The planner blocks redaction markers, common secret patterns and inputs with labels such as password, email or API key. Heuristics can miss sensitive text, names and IDs in requirements, paths, labels and values. Review every field. For sensitive scenarios, skip model planning. Provider logging, retention and charges depend on the chosen deployment. A loopback endpoint can still forward requests to another service.
+
+## API contract
+
+The local workspace reads `GET /api/info` to inspect `provider`, which contains `enabled`, `model` and `origin`. The browser submits a same-origin JSON `POST /api/draft` with the `X-Casewright: studio` header and a body of this form.
+
+```json
+{
+  "consent": true,
+  "requirement": "Click Add driver. Expect an alert reading Enter a license number and zero list items.",
+  "url": "/demo",
+  "steps": []
+}
+```
+
+The provider receives one nonstreaming request with system and user messages and `response_format` set to `{"type":"json_object"}`. Its first choice must contain a string in `message.content` encoding a JSON object with `title`, `append`, `questions` and `warnings`. The server validates the combined steps and responds to the browser with a draft like this.
+
+```json
+{
+  "plan": {
+    "title": "Reject a blank license without creating a driver",
+    "url": "/demo",
+    "steps": [
+      {"action": "click", "locator": {"by": "role", "role": "button", "name": "Add driver"}},
+      {"action": "text", "locator": {"by": "role", "role": "alert", "name": ""}, "value": "Enter a license number"},
+      {"action": "count", "locator": {"by": "role", "role": "listitem", "name": ""}, "value": "0"}
+    ]
+  },
+  "questions": [],
+  "warnings": ["Confirm the page has no other list items."]
+}
+```
+
+Only the original target URL is used. A draft grants no approval and triggers no browser action. The adapter has no repository, shell or browser tools. Limits are 4,000 requirement characters, 80 total steps, an assertion at the end, up to eight questions and eight warnings, 45 seconds and 128 KiB of provider response. Redirects and automatic retries are disabled. If a draft is rejected, check the endpoint prefix, model JSON support, credentials, expected outcome and step count. Provider errors are intentionally kept out of the browser.

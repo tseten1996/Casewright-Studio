@@ -1,0 +1,124 @@
+import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+async function approve(page) {
+  await page.getByRole('button', { name: 'Approve test' }).click();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Approve version' }).click();
+  await expect(page.locator('#badge')).toHaveText('Approved');
+}
+
+async function download(page, button) {
+  const getting = page.waitForEvent('download');
+  await page.getByRole('button', { name: button }).click();
+  const file = await getting;
+  return readFile(await file.path(), 'utf8');
+}
+
+test('the exported spec matches the preview and catches the faulty build', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#steps li')).toHaveCount(5);
+  await expect(page.locator('#good')).toBeDisabled();
+  await approve(page);
+  const preview = await page.locator('.line > span:last-child').allTextContents();
+  const exported = await download(page, 'Export test');
+  expect(exported).toEqual(preview.join('\n') + '\n');
+  await page.locator('#good').click();
+  await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
+  await page.locator('#bad').click();
+  await expect(page.locator('#report')).toContainText('Expected 0 matching elements, received 1.', {
+    timeout: 28000,
+  });
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#bad')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#report')).toBeEmpty();
+});
+
+test('a codegen import can be extended and saved, then reopened without approval', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recording.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li')).toHaveCount(2);
+  await page.locator('#add').click();
+  await page.locator('#action').selectOption('count');
+  await page.locator('#role').selectOption('listitem');
+  await page.locator('#value').fill('0');
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await page.locator('#goal').fill('Require a new count.');
+  await page.locator('[data-up="2"]').click();
+  await expect(page.locator('#steps li').nth(1)).toContainText('Has count');
+  await page.locator('[data-edit="1"]').click();
+  await page.locator('#value').fill('2');
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(2)');
+  await approve(page);
+  const json = await download(page, 'Save plan');
+  expect(json).not.toContain('token');
+  await page.locator('#goal').fill('Edited after saving.');
+  await page.locator('#open').click();
+  await page.locator('#source').fill(json);
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(2)');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#goal')).toHaveValue('Require a new count.');
+  await expect(page.locator('#runs')).toContainText('your own app');
+});
+
+test('unsupported imports and incomplete recordings stay unapproved', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#source').fill('const bad = "synthetic";');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('Line 1');
+  await page.locator('#source').fill("await page.goto('/demo'); await page.getByRole('button').click();");
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('assertion');
+  await expect(page.locator('#approve')).toBeDisabled();
+});
+
+test('mobile users can start fresh and review model data before a request', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/info', async (route) => {
+    const response = await route.fetch();
+    const info = await response.json();
+    info.provider = { enabled: true, model: 'mock', origin: 'http://localhost:11434' };
+    await route.fulfill({ json: info });
+  });
+  let count = 0;
+  await page.route('**/api/draft', async (route) => {
+    count++;
+    const { consent, steps, url } = route.request().postDataJSON();
+    expect(consent).toBe(true);
+    expect(steps).toEqual([]);
+    await route.fulfill({
+      json: {
+        plan: {
+          title: 'Verify drivers',
+          url,
+          steps: [{ action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } }],
+        },
+        questions: ['Is the list empty?'],
+        warnings: ['Review the target.'],
+      },
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('#preview')).toContainText('toHaveCount');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.locator('#new').click();
+  await page.locator('#submit').click();
+  await page.locator('#target').fill('/demo');
+  await page.locator('#goal').fill('Verify the driver list.');
+  await page.locator('#ai').click();
+  await expect(page.locator('#payload')).toContainText('Verify the driver list.');
+  expect(count).toBe(0);
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toBeVisible');
+  await expect(page.locator('#notes')).toContainText('Is the list empty?');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  expect(count).toBe(1);
+});

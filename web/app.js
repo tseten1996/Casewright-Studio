@@ -1,0 +1,565 @@
+const $ = (id) => document.getElementById(id);
+const icons = {
+  book: 'M12 6c-3-2-6-2-10-1v14q5-2 10 0 5-2 10 0V5q-6-2-10 1v13',
+  upload: 'M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6',
+  plus: 'M5 12h14M12 5v14',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
+  reset: 'M4 6v6h6M4 12a8 8 0 1 1 2 6',
+  spark: 'm10 4 2.3 6.4 6.7 2.4-6.7 2.3L10 22l-2.4-6.9L1 12.8l6.6-2.4zM19 2v6m-3-3h6',
+  check: 'm4 13 5 5L20 6',
+  close: 'M5 5l14 14M5 19 19 5',
+  record: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
+  file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+  play: 'M7 4v16l13-8z',
+  bug: 'M7 8h10v8a5 5 0 0 1-10 0zM9 8V6a3 3 0 1 1 6 0v2M7 13H2m20 0h-5M7 9 3 6m14 3 4-3M7 17l-4 3m14-3 4 3m-9-8v8',
+  up: 'm6 14 6-6 6 6',
+  down: 'm6 10 6 6 6-6',
+  trash: 'M4 6h16M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
+  cursor: 'm4 3 6 17 2-7 7-2zM14 14l6 6',
+};
+function icon(name) {
+  return (
+    '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="' +
+    icons[name] +
+    '"/></svg>'
+  );
+}
+document
+  .querySelectorAll('[data-icon]')
+  .forEach((e) => e.insertAdjacentHTML('afterbegin', icon(e.dataset.icon)));
+const escapeHTML = (s) =>
+  String(s).replace(
+    /[&<>"']/g,
+    (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch],
+  );
+const actions = {
+  click: 'Click',
+  fill: 'Fill',
+  press: 'Press',
+  check: 'Check',
+  uncheck: 'Uncheck',
+  selectOption: 'Select option',
+  visible: 'Is visible',
+  text: 'Has text',
+  value: 'Has value',
+  count: 'Has count',
+  checked: 'Is checked',
+};
+const checks = ['visible', 'text', 'value', 'count', 'checked'];
+const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
+let info,
+  sample,
+  steps = [],
+  token = '',
+  code = '',
+  version = 0,
+  busy = false,
+  timer,
+  toastTimer;
+let applyDialog,
+  submitting = false;
+function plan() {
+  return { title: $('name').value.trim(), url: $('target').value.trim(), steps };
+}
+async function api(route, data) {
+  const response = await fetch(
+    route,
+    data
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Casewright': 'studio' },
+          body: JSON.stringify(data),
+        }
+      : {},
+  );
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || 'The server could not complete the request.');
+  return body;
+}
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    $('toast').hidden = true;
+  }, 4300);
+}
+function dialog(title, content, submitText, fn) {
+  $('dialog-title').textContent = title;
+  $('content').innerHTML = content;
+  $('error').textContent = '';
+  $('submit').textContent = submitText || 'Done';
+  $('cancel').hidden = !fn;
+  applyDialog = fn;
+  $('dialog').showModal();
+}
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (submitting) return;
+  try {
+    submitting = true;
+    $('submit').disabled = true;
+    $('error').textContent = '';
+    if (applyDialog) await applyDialog();
+    $('dialog').close();
+  } catch (error) {
+    $('error').textContent = error.message;
+  } finally {
+    submitting = false;
+    $('submit').disabled = false;
+  }
+};
+$('close').onclick = $('cancel').onclick = () => {
+  if (!submitting) $('dialog').close();
+};
+$('dialog').oncancel = (e) => {
+  if (submitting) e.preventDefault();
+};
+$('dialog').onclose = () => {
+  $('content').replaceChildren();
+};
+function fileName() {
+  return (
+    plan()
+      .title.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 55) || 'scenario'
+  );
+}
+function download(source, ext) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([source], { type: 'text/plain;charset=utf-8' }));
+  a.download = fileName() + ext;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// Only known tokens receive markup. Escape all text before it reaches the DOM.
+function highlight(line) {
+  const pattern =
+    /"(?:[^"\\]|\\.)*"|'[^']*'|\b(?:import|from|async|await|true|false|test|expect|page|\d+)\b|\b\w+(?=\()/g;
+  let result = '',
+    last = 0;
+  for (const m of line.matchAll(pattern)) {
+    const t = m[0];
+    const kind = /^["']/.test(t)
+      ? 'str'
+      : /^(import|from|await|async)$/.test(t)
+        ? 'kw'
+        : /^(true|false|page|\d+)$/.test(t)
+          ? 'param'
+          : 'fn';
+    result +=
+      escapeHTML(line.slice(last, m.index)) + '<span class="' + kind + '">' + escapeHTML(t) + '</span>';
+    last = m.index + t.length;
+  }
+  return result + escapeHTML(line.slice(last));
+}
+function showCode() {
+  $('preview').innerHTML = code
+    .trimEnd()
+    .split('\n')
+    .map(
+      (s, i) =>
+        '<span class="line"><span class="num">' +
+        (i + 1) +
+        '</span><span>' +
+        highlight(s) +
+        '</span></span>',
+    )
+    .join('');
+}
+function sync() {
+  const approved = Boolean(token),
+    demo = plan().url === '/demo';
+  $('approve').hidden = approved;
+  $('approve').disabled = !code;
+  $('export').hidden = !approved;
+  $('save').disabled = !code;
+  $('copy').disabled = !approved;
+  $('badge').textContent = approved ? 'Approved' : 'Draft';
+  $('badge').classList.toggle('ok', approved);
+  $('filename').textContent = fileName() + '.spec.ts';
+  $('cases').hidden = $('visit').hidden = !demo;
+  $('how').textContent = demo
+    ? approved
+      ? 'Run both builds. The example should pass on healthy and fail on faulty.'
+      : 'Approve the test to run it against both versions of the sample form.'
+    : 'For your own app, export the approved test and run it in your Playwright project. Studio runs only the bundled sample.';
+  $('good').disabled = $('bad').disabled = !approved || busy;
+}
+function changed() {
+  const current = ++version;
+  code = '';
+  token = '';
+  $('report').replaceChildren();
+  sync();
+  clearTimeout(timer);
+  $('preview').textContent = 'Checking plan…';
+  timer = setTimeout(async () => {
+    if (!steps.length) {
+      $('preview').textContent =
+        'Add or import steps and finish with an assertion to see the Playwright test.';
+      return;
+    }
+    try {
+      const data = await api('/api/preview', { plan: plan() });
+      if (current !== version) return;
+      code = data.code;
+      showCode();
+      sync();
+    } catch (e) {
+      if (current === version) $('preview').textContent = e.message;
+    }
+  }, 140);
+}
+function renderSteps() {
+  $('total').textContent = steps.length;
+  $('steps').innerHTML =
+    steps
+      .map(({ action, locator, value }, i) => {
+        const isCheck = checks.includes(action),
+          name = locator.name,
+          kind = locator.role || locator.by;
+        const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
+        const target = kind + (name ? ' · ' + name : '');
+        return (
+          '<li><span class="idx">' +
+          String(i + 1).padStart(2, '0') +
+          '</span><span class="mark ' +
+          (isCheck ? 'good' : '') +
+          '">' +
+          icon(isCheck ? 'check' : 'cursor') +
+          '</span>' +
+          '<button class="desc plain" title="Edit step" data-edit="' +
+          i +
+          '">' +
+          escapeHTML(desc) +
+          '<small>' +
+          escapeHTML(target) +
+          '</small></button>' +
+          '<div class="controls">' +
+          ['up', 'down', 'trash']
+            .map(
+              (key, j) =>
+                '<button type="button" class="plain" aria-label="' +
+                ['Move up', 'Move down', 'Delete'][j] +
+                ' step ' +
+                (i + 1) +
+                '" data-' +
+                key +
+                '="' +
+                i +
+                '" ' +
+                ((j === 0 && i === 0) || (j === 1 && i === steps.length - 1) ? 'disabled' : '') +
+                '>' +
+                icon(key) +
+                '</button>',
+            )
+            .join('') +
+          '</div></li>'
+        );
+      })
+      .join('') || '<li><p>Record a workflow, add a step or draft from a requirement.</p></li>';
+  $('add').disabled = steps.length >= 80;
+  changed();
+}
+function load(data, requirement = '', notes = []) {
+  $('name').value = data.title;
+  $('target').value = data.url;
+  $('goal').value = requirement;
+  $('notes').hidden = !notes.length;
+  $('notes').textContent = notes.join('\n');
+  steps = structuredClone(data.steps);
+  renderSteps();
+}
+function example() {
+  load(
+    sample,
+    'Click Add driver with the license number blank. Show “Enter a license number” and keep the driver list empty.',
+  );
+}
+function replace(title, fn) {
+  dialog(
+    title,
+    '<p>This replaces the current plan. Save any work you want to keep first.</p>',
+    'Continue',
+    fn,
+  );
+}
+$('new').onclick = () => replace('Start a new test?', () => load({ title: '', url: '', steps: [] }));
+$('example').onclick = () => replace('Load the sample test?', example);
+for (const id of ['name', 'target', 'goal']) $(id).addEventListener('input', changed);
+
+function options(entries, selected) {
+  return Object.entries(entries)
+    .map(
+      ([key, val]) =>
+        '<option ' +
+        (key === selected ? 'selected' : '') +
+        ' value="' +
+        escapeHTML(key) +
+        '">' +
+        escapeHTML(val) +
+        '</option>',
+    )
+    .join('');
+}
+function editStep(index) {
+  const old = steps[index],
+    loc = old?.locator || { by: 'role', role: 'button', name: '' };
+  const names = { role: 'Accessible role', label: 'Field label', text: 'Exact text', testId: 'Test ID' };
+  dialog(
+    old ? 'Edit step ' + (index + 1) : 'Add step',
+    '<label>Action or assertion<select id="action">' +
+      options(actions, old?.action || 'click') +
+      '</select></label>' +
+      '<label>Find by<select id="by">' +
+      options(names, loc.by) +
+      '</select></label>' +
+      '<label id="roleBox">Role<select id="role">' +
+      options(Object.fromEntries(info.roles.map((x) => [x, x])), loc.role) +
+      '</select></label>' +
+      '<label>Target name<input id="loc" maxlength="512" autocomplete="off"></label>' +
+      '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
+      '<p id="hint"></p>',
+    old ? 'Save changes' : 'Add step',
+    async () => {
+      const locator = { by: $('by').value, name: $('loc').value };
+      if (locator.by === 'role') locator.role = $('role').value;
+      const step = { action: $('action').value, locator };
+      if (needsValue.includes(step.action)) step.value = $('value').value;
+      const data = await api('/api/step', { step });
+      steps.splice(index, old ? 1 : 0, data.step);
+      renderSteps();
+    },
+  );
+  $('loc').value = loc.name;
+  $('value').value = old?.value ?? '';
+  function update() {
+    const action = $('action').value,
+      role = $('by').value === 'role';
+    $('roleBox').hidden = !role;
+    $('loc').required = !role;
+    $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
+    $('valueBox').hidden = !needsValue.includes(action);
+    $('hint').textContent =
+      action === 'press'
+        ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
+        : action === 'count'
+          ? 'Enter the expected number of matches.'
+          : 'Use synthetic values. Do not enter passwords or personal information.';
+  }
+  $('action').onchange = $('by').onchange = update;
+  update();
+}
+$('add').onclick = () => editStep(steps.length);
+$('steps').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const [cmd, n] = Object.entries(b.dataset)[0],
+    i = Number(n);
+  if (cmd === 'edit') return editStep(i);
+  if (cmd === 'trash') steps.splice(i, 1);
+  else {
+    const pos = cmd === 'up' ? i - 1 : i + 1;
+    [steps[i], steps[pos]] = [steps[pos], steps[i]];
+  }
+  renderSteps();
+};
+
+$('open').onclick = () => {
+  dialog(
+    'Import a recording or plan',
+    '<p>Open Playwright codegen output or a saved plan. Import replaces this tab’s scenario. Only use synthetic data.</p>' +
+      '<label>Choose a local file<input type="file" id="file" accept=".ts,.js,.txt,.json"></label>' +
+      '<label>Or paste TypeScript or JSON<textarea id="source" rows="7" spellcheck="false" placeholder="await page.getByRole(…)" maxlength="200000"></textarea></label>',
+    'Import plan',
+    async () => {
+      const file = $('file').files[0];
+      if (file?.size > 250000) throw new Error('Choose a file smaller than 250 KB.');
+      const raw = ($('source').value || (await file?.text()) || '').trim();
+      if (!raw) throw new Error('Select a file or paste a recording.');
+      if (raw.startsWith('{')) {
+        let data;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          throw new Error('Could not read plan JSON.');
+        }
+        const envelope = data.format === 'casewright/v1';
+        const saved = envelope ? data.plan : data;
+        const requirement = envelope ? data.requirement : '';
+        const notes = envelope ? data.notes : '';
+        if (
+          typeof requirement !== 'string' ||
+          requirement.length > 4000 ||
+          typeof notes !== 'string' ||
+          notes.length > 24000
+        ) {
+          throw new Error('Invalid requirement or notes in the saved plan.');
+        }
+        await api('/api/preview', { plan: saved });
+        load(saved, requirement, notes ? [notes] : []);
+      } else {
+        const data = await api('/api/import', { source: raw });
+        if (data.url === location.origin + '/demo') data.url = '/demo';
+        if (!data.title) data.title = 'Imported workflow';
+        load(data, '', data.warnings);
+      }
+      toast('Imported as a draft. Review each step.');
+    },
+  );
+};
+$('record').onclick = () =>
+  dialog(
+    'Record with Playwright',
+    '<p>In a second terminal, run this from the project folder. Replace the sample URL with your test site if needed.</p><code>npm run record -- ' +
+      location.origin +
+      '/demo</code>' +
+      '<p>Interact with the browser and add assertions in the Inspector. Close it, then choose <strong>Import</strong> in Studio and select the new TypeScript file in <strong>recordings/</strong>.</p>' +
+      '<p>Use synthetic data. The raw file stays on your computer until you delete it.</p>',
+  );
+$('guide').onclick = () =>
+  dialog(
+    'Try the sample',
+    '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps on the left and the generated test on the right.</p>' +
+      '<p><strong>2. Approve and run.</strong> Install Chromium first with <strong>npx playwright install chromium</strong>. Run both builds. The faulty form adds a driver despite showing the right error.</p>' +
+      '<p><strong>3. Try removing the last assertion.</strong> Approve again and rerun the faulty build. The test can now miss the defect.</p>' +
+      '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
+  );
+function model() {
+  const provider = info.provider;
+  if (!provider.enabled)
+    return dialog(
+      'Connect a model',
+      '<p>Optional AI planning is off. Set the provider and model in the server environment, then restart Studio. For a local OpenAI-compatible server, for example, use the following in a POSIX shell.</p>' +
+        '<code>export MODEL_BASE_URL=http://127.0.0.1:11434/v1\nexport MODEL_NAME=your-installed-model\nnpm start</code>' +
+        '<p>See docs/model.md for credentials and data handling. Manual editing, importing and running the sample work without a model.</p>',
+    );
+  const input = { requirement: $('goal').value, url: plan().url, steps, consent: true };
+  dialog(
+    'Review model request',
+    '<p>Send your requirement, page path, step values and locators to <strong>' +
+      escapeHTML(provider.origin) +
+      '</strong> using ' +
+      escapeHTML(provider.model) +
+      '? Review the data below. Your provider may log or charge for this request.</p>' +
+      '<code id="payload"></code><p>The model can add steps. You review the new draft before approval.</p>',
+    'Send and draft',
+    async () => {
+      $('submit').textContent = 'Drafting…';
+      try {
+        const draft = await api('/api/draft', input);
+        load(
+          draft.plan,
+          input.requirement,
+          [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
+        );
+        toast('Draft ready. Verify all targets and expected results.');
+      } finally {
+        $('submit').textContent = 'Send and draft';
+      }
+    },
+  );
+  $('payload').textContent = JSON.stringify(
+    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps },
+    null,
+    2,
+  );
+}
+$('ai').onclick = model;
+$('connection').onclick = () =>
+  info.provider.enabled
+    ? dialog(
+        'Model connection',
+        '<p>Configured for ' +
+          escapeHTML(info.provider.model) +
+          ' at ' +
+          escapeHTML(info.provider.origin) +
+          '. Only the Draft with AI action can send a request after your review.</p>',
+      )
+    : model();
+$('save').onclick = () => {
+  const saved = {
+    format: 'casewright/v1',
+    plan: plan(),
+    requirement: $('goal').value,
+    notes: $('notes').textContent,
+  };
+  const source = JSON.stringify(saved, null, 2) + '\n';
+  if (new Blob([source]).size > 250000 || saved.notes.length > 24000)
+    return toast('Plan too large to reopen. Split it into smaller scenarios.');
+  download(source, '.json');
+};
+$('export').onclick = () => {
+  if (token) download(code, '.spec.ts');
+};
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(code);
+    toast('Test copied.');
+  } catch {
+    toast('Clipboard unavailable. Use Export test instead.');
+  }
+};
+$('approve').onclick = () =>
+  dialog(
+    'Approve this version?',
+    '<p>Confirm that the final assertions reflect your requirement. Editing the plan later will reset approval.</p>' +
+      '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
+    'Approve version',
+    async () => {
+      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked });
+      token = data.token;
+      code = data.code;
+      sync();
+      toast('Approved. Your Playwright test is ready to export.');
+    },
+  );
+async function run(faulty) {
+  if (!token || busy) return;
+  const current = version,
+    target = faulty ? 'Faulty' : 'Healthy',
+    button = $(faulty ? 'bad' : 'good'),
+    original = button.innerHTML;
+  busy = true;
+  sync();
+  button.textContent = 'Running…';
+  const result = document.createElement('div');
+  result.className = 'result';
+  result.textContent = target + ' · Launching Chromium…';
+  $('report').append(result);
+  try {
+    const data = await api('/api/run', { plan: plan(), token, faulty });
+    if (current !== version) return;
+    result.className = 'result ' + (data.passed ? 'ok' : 'fail');
+    result.textContent =
+      target +
+      ' · ' +
+      (data.passed ? 'Passed' : 'Failed') +
+      ' · ' +
+      (data.durationMs / 1000).toFixed(1) +
+      's\n' +
+      data.message;
+  } catch (e) {
+    result.className = 'result fail';
+    result.textContent = e.message;
+  } finally {
+    busy = false;
+    button.innerHTML = original;
+    sync();
+  }
+}
+$('bad').onclick = () => run(true);
+$('good').onclick = () => run(false);
+try {
+  [info, sample] = await Promise.all([api('/api/info'), api('/sample.json')]);
+  $('mode').textContent = info.provider.enabled ? 'Model configured' : 'Local mode';
+  $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
+  example();
+} catch {
+  $('preview').textContent = 'Start the local server with npm start and refresh this page.';
+}

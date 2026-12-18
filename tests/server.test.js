@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import test from 'node:test';
+import { makeServer } from '../src/server.js';
+
+// Use a fresh loopback port and approval store per test. Model calls stay disabled
+// even when the process running the suite has real provider settings.
+async function workspace(t) {
+  const previous = process.env.MODEL_BASE_URL;
+  delete process.env.MODEL_BASE_URL;
+  const outbound = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('Unexpected fetch');
+  });
+  t.after(() => {
+    if (previous !== undefined) process.env.MODEL_BASE_URL = previous;
+    assert.equal(outbound.mock.callCount(), 0);
+  });
+
+  const server = makeServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+  const origin = 'http://127.0.0.1:' + port;
+
+  // node:http lets the Host header vary without changing the connection target.
+  async function send(method, path, expected, body, overrides = {}) {
+    const headers =
+      method === 'POST'
+        ? { origin, 'x-casewright': 'studio', 'content-type': 'application/json; charset=utf-8' }
+        : {};
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === null) delete headers[key];
+      else headers[key] = value;
+    }
+    const req = request({ hostname: '127.0.0.1', port, path, method, headers, agent: false });
+    req.end(typeof body === 'string' ? body : JSON.stringify(body));
+    const [res] = await once(req, 'response');
+    const text = await res.setEncoding('utf8').toArray();
+    assert.equal(res.statusCode, expected, method + ' ' + path);
+    assert.equal(res.headers['cache-control'], 'no-store');
+    assert.equal(res.headers['cross-origin-resource-policy'], 'same-origin');
+    assert.match(res.headers['content-type'], /^application\/json/);
+    const result = JSON.parse(text.join(''));
+    if (expected >= 400) assert.equal(typeof result.error, 'string');
+    return result;
+  }
+  return {
+    get: (path, status = 200, headers) => send('GET', path, status, undefined, headers),
+    post: (path, body, status = 200, headers) => send('POST', path, status, body, headers),
+  };
+}
+
+test('server rejects incorrect host and missing or foreign request headers', async (t) => {
+  const { get, post } = await workspace(t);
+  await get('/api/info', 403, { host: 'other.example.test' });
+  const body = { source: 'await page.goto("/demo");' };
+  for (const headers of [
+    { host: 'other.example.test' },
+    { origin: 'https://other.example.test' },
+    { origin: null },
+    { 'x-casewright': null },
+    { 'x-casewright': 'other' },
+    { 'content-type': 'text/plain' },
+  ])
+    await post('/api/import', body, 403, headers);
+  await post('/api/import', body);
+});
+
+test('info reports disabled planning, and drafting requires explicit consent', async (t) => {
+  const { get, post } = await workspace(t);
+  const info = await get('/api/info');
+  assert.deepEqual(info.provider, { enabled: false, model: '', origin: '' });
+  assert.ok(info.roles.includes('button'));
+  const draft = { url: '/demo', requirement: 'Expect the Drivers list.' };
+  await post('/api/draft', draft, 403);
+  await post('/api/draft', { ...draft, consent: 'true' }, 403);
+  const result = await post('/api/draft', { ...draft, consent: true }, 400);
+  assert.match(result.error, /disabled/i);
+});
+
+test('import returns data for review and blocks masked values from approval', async (t) => {
+  const { post } = await workspace(t);
+  const source = `await page.goto('/demo');
+    await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
+    await expect(page.getByRole('alert')).toBeVisible();`;
+  const result = await post('/api/import', { source });
+  assert.equal(result.url, '/demo');
+  assert.deepEqual(
+    result.steps.map((s) => s.action),
+    ['fill', 'visible'],
+  );
+  assert.equal(result.steps[0].value, '[REDACTED]');
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-only/);
+  const plan = { title: 'Review imported inputs', url: result.url, steps: result.steps };
+  await post('/api/approve', { plan, reviewed: true }, 400);
+  await post('/api/import', { source: 'await page.evaluate("unsupported")' }, 400);
+});
+
+test('preview is separate from approval, and a token cannot authorize a changed plan', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const preview = await post('/api/preview', { plan });
+  assert.match(preview.code, /toHaveCount\(0\)/);
+  assert.ok(!Object.hasOwn(preview, 'token'));
+  await post('/api/approve', { plan, reviewed: 'true' }, 400);
+  const { code, token } = await post('/api/approve', { plan, reviewed: true });
+  assert.equal(code, preview.code);
+  assert.ok(typeof token === 'string' && token.length > 0);
+  await post('/api/run', { plan }, 403);
+  await post('/api/run', { plan, token: 'incorrect' }, 403);
+  const edited = structuredClone(plan);
+  edited.steps.at(-1).value = '1';
+  await post('/api/run', { plan: edited, token }, 403);
+});
+
+test('an approved external plan is exportable but cannot run on the server', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = { ...(await get('/sample.json')), url: 'https://qa.example.test/form' };
+  const { code, token } = await post('/api/approve', { plan, reviewed: true });
+  assert.ok(code.includes(plan.url));
+  const result = await post('/api/run', { plan, token }, 403);
+  assert.match(result.error, /bundled|demo/i);
+});
+
+test('invalid request bodies and unlisted paths fail without exposing source files', async (t) => {
+  const { get, post } = await workspace(t);
+  await get('/src/server.js', 404);
+  await post('/api/invalid', {}, 404);
+  await post('/api/import', '{', 400);
+  await post('/api/import', [], 400);
+  await post('/api/import', { source: 'x'.repeat(256 * 1024) }, 413);
+  await get('/api/info');
+});

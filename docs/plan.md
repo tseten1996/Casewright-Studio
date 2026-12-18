@@ -1,0 +1,78 @@
+# Test plan format
+
+One plan describes one Playwright test. It starts at a URL and runs an ordered list of interactions and assertions. The tester supplies the business rule. A recording can supply actions and candidate targets, but the current behavior may be wrong.
+
+## Example
+
+A blank license number should show a validation message and leave the driver list empty. Both versions of the sample form display the same message. Only the faulty version adds a row.
+
+```json
+{
+  "title": "Reject a blank license number",
+  "url": "/demo",
+  "steps": [
+    {"action":"click","locator":{"by":"role","role":"button","name":"Add driver"}},
+    {"action":"visible","locator":{"by":"role","role":"alert","name":""}},
+    {"action":"text","locator":{"by":"role","role":"alert","name":""},"value":"Enter a license number"},
+    {"action":"visible","locator":{"by":"role","role":"list","name":"Drivers"}},
+    {"action":"count","locator":{"by":"role","role":"listitem","name":""},"value":"0"}
+  ]
+}
+```
+
+The [sample plan](../examples/sample.json) checks that the list exists before it counts items. A missing list could otherwise look like an empty list. This fixture contains just one list and updates synchronously. On a real page with multiple lists, a page-wide item count would be ambiguous. An asynchronous save also needs a reliable completion signal. Review those cases before using the generated test.
+
+## Saving a workspace
+
+**Save plan** downloads the validated plan alongside the original requirement and review notes in a JSON object with four keys. The `format` is `casewright/v1`, `plan` contains the object above, and `requirement` and `notes` are strings. Treat saved files as sensitive. **Import** accepts either this format or the plain plan. Both reopen as a draft. Approval tokens are never saved. The TypeScript generator only receives the inner plan.
+
+## Fields
+
+| Field | Constraint |
+| --- | --- |
+| `title` | Nonblank string, at most 160 characters. Validation trims surrounding whitespace. |
+| `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
+| `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
+| `steps[].action` | One operation from the table below. |
+| `steps[].locator` | One supported locator. |
+| `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
+
+Strings have a default limit of 512 UTF-16 code units. The shorter title limit applies before trimming. Extra fields, including approval status, are rejected. Replace any `[REDACTED]` marker with synthetic data before generating code. Never put actual secrets or personal information in any field, including the URL path. Generated tests contain literal strings.
+
+## Operations
+
+| Action | Value | Playwright method |
+| --- | --- | --- |
+| `click` | Omit | `click()` |
+| `fill` | Input text, possibly empty | `fill(value)` |
+| `press` | `Enter`, `Escape`, `Tab`, `Space`, `ArrowDown` or `ArrowUp` | `press(value)` |
+| `check` | Omit | `check()` |
+| `uncheck` | Omit | `uncheck()` |
+| `selectOption` | One nonblank option value or label | `selectOption(value)` |
+| `visible` | Omit | `toBeVisible()` |
+| `text` | Nonblank expected text | `toHaveText(value)` |
+| `value` | Expected form control value, possibly empty | `toHaveValue(value)` |
+| `count` | Decimal digits such as `"0"` within the JavaScript safe integer range | `toHaveCount(number)` |
+| `checked` | Omit | `toBeChecked()` |
+
+The last five operations are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
+
+## Locators
+
+| JSON | Behavior |
+| --- | --- |
+| `{"by":"role","role":"button","name":"Save"}` | Match the role and exact accessible name. |
+| `{"by":"role","role":"alert","name":""}` | Match by role alone. An empty name omits the name filter. |
+| `{"by":"label","name":"License number"}` | Match the exact label. |
+| `{"by":"text","name":"Saved"}` | Match exact text after Playwright normalizes whitespace. |
+| `{"by":"testId","name":"save-button"}` | Match the test ID in the target project's configured attribute. |
+
+Supported roles are `button`, `link`, `textbox`, `combobox`, `heading`, `alert`, `status`, `checkbox`, `radio`, `option`, `tab`, `menuitem`, `list`, `listitem`, `spinbutton`, `switch`, `dialog`, `row`, `cell`, `region`, `paragraph` and `searchbox`.
+
+Choose a unique target for single-element operations. The compiler cannot determine which elements exist on the target page. It supports no CSS or XPath selectors, regular expressions, nested locators, custom JavaScript or arbitrary Playwright calls.
+
+## Library interface
+
+From [src/plan.js](../src/plan.js), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
+
+The application controls approval independently. The local runner only accepts `/demo` and supplies Playwright's `baseURL`. Other destinations are for export. Validate the destination and test data before running an exported spec in an authorized test environment. Plan validation checks syntax and supported operations. It cannot verify the business requirement, prevent every sensitive input, or prove that the page has reached its final state.

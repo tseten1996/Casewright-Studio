@@ -1,0 +1,152 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { parseRecording } from './importer.js';
+import { validatePlan, validateStep, compilePlan, roles } from './plan.js';
+import { draftPlan, modelInfo } from './planner.js';
+import { runDemo } from './runner.js';
+
+const files = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/app.js', ['app.js', 'text/javascript']],
+  ['/style.css', ['style.css', 'text/css']],
+  ['/sample.json', ['../examples/sample.json', 'application/json']],
+  ['/demo', ['demo.html', 'text/html']],
+]);
+const hash = (plan) => createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+const fail = (message, status = 400) => {
+  throw Object.assign(new Error(message), { status });
+};
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 256 * 1024) fail('Input exceeds 256 KiB.', 413);
+    chunks.push(chunk);
+  }
+  let data;
+  try {
+    data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    fail('Invalid JSON.');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) fail('Send a JSON object.');
+  return data;
+}
+
+// Single-user, loopback-only server. A review token binds actions to one exact plan.
+// This is an editor workflow, not authentication or a service for untrusted clients.
+export function makeServer() {
+  const approvals = new Map();
+  let running = false;
+  let planning = false;
+  const server = http.createServer(async (req, res) => {
+    const address = server.address();
+    if (!address) return res.end();
+    const host = '127.0.0.1:' + address.port;
+    const base = 'http://' + host;
+    const path = req.url;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'" +
+        (path === '/demo' ? "; style-src 'unsafe-inline'; script-src 'unsafe-inline'" : ''),
+    );
+    const send = (value, status = 200, type = 'application/json') => {
+      res.writeHead(status, { 'Content-Type': type + '; charset=utf-8' });
+      res.end(type === 'application/json' ? JSON.stringify(value) : value);
+    };
+    try {
+      if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
+      if (req.method === 'GET') {
+        if (path === '/api/info') return send({ roles, provider: modelInfo() });
+        const asset = files.get(path);
+        if (!asset) fail('Page not found.', 404);
+        let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
+        if (path === '/demo')
+          body = body.replace(
+            'BUILD_VARIANT',
+            req.headers['x-casewright-fixture'] === 'faulty' ? 'faulty' : 'healthy',
+          );
+        return send(asset[1] === 'application/json' ? JSON.parse(body) : body, 200, asset[1]);
+      }
+      if (req.method !== 'POST') fail('Method not allowed.', 405);
+      if (
+        req.headers.origin !== base ||
+        req.headers['x-casewright'] !== 'studio' ||
+        req.headers['content-type']?.split(';')[0] !== 'application/json'
+      )
+        fail('Only requests from this workspace are accepted.', 403);
+      const data = await readBody(req);
+      if (path === '/api/step') return send({ step: validateStep(data.step) });
+      if (path === '/api/import') {
+        if (typeof data.source !== 'string') fail('Choose a TypeScript recording.');
+        return send(parseRecording(data.source));
+      }
+      if (path === '/api/draft') {
+        if (data.consent !== true) fail('Review what will be sent to the model first.', 403);
+        if (planning) fail('Another model request is in progress.', 409);
+        planning = true;
+        try {
+          return send(await draftPlan(data));
+        } finally {
+          planning = false;
+        }
+      }
+      if (!['/api/preview', '/api/approve', '/api/run'].includes(path)) fail('Unknown action.', 404);
+      const plan = validatePlan(data.plan);
+      const code = compilePlan(plan);
+      if (path === '/api/preview') return send({ code });
+      if (path === '/api/approve') {
+        if (data.reviewed !== true) fail('Review the assertions first.');
+        const token = randomUUID();
+        if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
+        approvals.set(token, hash(plan));
+        return send({ token, code });
+      }
+      if (plan.url !== '/demo')
+        fail('Only the bundled form runs here. Export other tests to your project.', 403);
+      if (approvals.get(data.token) !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (running) fail('A test is already running.', 409);
+      running = true;
+      try {
+        return send(await runDemo(plan, base, data.faulty === true));
+      } finally {
+        running = false;
+      }
+    } catch (error) {
+      if (res.headersSent) return res.end();
+      const internal = Boolean(error.code) || error instanceof TypeError || error instanceof RangeError;
+      send(
+        {
+          error: internal
+            ? 'Could not complete that operation. Check your input and local setup.'
+            : error.message,
+        },
+        error.status || (internal ? 500 : 400),
+      );
+    }
+  });
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT || 4317);
+  const server = makeServer();
+  server.on('error', (err) => {
+    console.error(
+      err.code === 'EADDRINUSE'
+        ? 'Port in use. Set PORT to another local port.'
+        : 'Could not start the local server.',
+    );
+    process.exitCode = 1;
+  });
+  server.listen(port, '127.0.0.1', () => {
+    console.log('Casewright Studio   http://127.0.0.1:' + server.address().port);
+  });
+}

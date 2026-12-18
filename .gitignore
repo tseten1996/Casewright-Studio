@@ -1,0 +1,11 @@
+node_modules/
+.casewright-runs/
+recordings/
+test-results/
+playwright-report/
+blob-report/
+playwright/.auth/
+.env*
+!.env.example
+*.log
+.DS_Store

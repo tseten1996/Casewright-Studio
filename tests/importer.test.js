@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseRecording } from '../src/importer.js';
+import { compilePlan } from '../src/plan.js';
+
+const click = "await page.getByRole('button', { name: 'Apply', exact: true }).click();";
+const wrapper = `test('Apply changes', async ({ page }) => {
+  await page.goto('/demo');
+  ${click}
+  await expect(page.getByRole('alert')).toHaveText('Saved');
+});`;
+
+test('imports a single test and round trips through the compiler', () => {
+  const parsed = parseRecording(`import { test, expect } from '@playwright/test';\n${wrapper}`);
+  assert.deepEqual(parsed, {
+    title: 'Apply changes',
+    url: '/demo',
+    steps: [
+      { action: 'click', locator: { by: 'role', role: 'button', name: 'Apply' } },
+      { action: 'text', locator: { by: 'role', role: 'alert', name: '' }, value: 'Saved' },
+    ],
+    warnings: [],
+  });
+  const { warnings, ...plan } = parsed;
+  assert.deepEqual(parseRecording(compilePlan(plan)), parsed);
+});
+
+test('supports raw code, missing metadata, empty fields and interleaved checks', () => {
+  const parsed = parseRecording(`
+    await page.getByLabel('Search', { exact: true }).fill('');
+    await expect(page.getByLabel('Search', { exact: true })).toHaveValue('');
+    await page.getByTestId('filter').selectOption('verified');
+    await page.getByTestId('accept').check();
+    await expect(page.getByTestId('accept')).toBeChecked();
+    await page.getByTestId('accept').uncheck();
+    await page.getByLabel('Search', { exact: true }).press('Enter');
+    await expect(page.getByText('Done', { exact: true })).toBeVisible();
+    await expect(page.getByRole('listitem')).toHaveCount(0);
+  `);
+  assert.deepEqual([parsed.title, parsed.url, parsed.warnings], ['', '', []]);
+  assert.deepEqual(
+    parsed.steps.map((s) => s.action),
+    ['fill', 'value', 'selectOption', 'check', 'checked', 'uncheck', 'press', 'visible', 'count'],
+  );
+  assert.deepEqual(
+    parsed.steps.map((s) => s.value),
+    ['', '', 'verified', undefined, undefined, undefined, 'Enter', undefined, '0'],
+  );
+  assert.deepEqual(parsed.steps[7].locator, { by: 'text', name: 'Done' });
+});
+
+test('warns about tightened comparisons and removal of query parameters and fragments', () => {
+  const result = parseRecording(`
+    await page.goto("https://example.test/account?data=NOT_PUBLIC#NOT_PUBLIC");
+    await page.getByRole("button", { "name": "Save" }).click();
+    await expect(page.getByLabel("Message", { exact: false })).toContainText("Done");
+  `);
+  assert.equal(result.url, 'https://example.test/account');
+  assert.doesNotMatch(JSON.stringify(result), /NOT_PUBLIC/);
+  assert.equal(result.steps[1].action, 'text');
+  assert.equal(result.warnings.length, 3);
+  assert.match(result.warnings.join(' '), /exact/);
+  assert.match(result.warnings.join(' '), /full text/);
+});
+
+test('masks sensitive inputs and expected values before returning a draft', () => {
+  const parsed = parseRecording(`
+    await page.getByLabel('Password').fill('NOT_PUBLIC');
+    await expect(page.getByRole('textbox', { name: 'API key' })).toHaveValue('NOT_PUBLIC');
+    await page.getByTestId('login-name').fill('synthetic@example.test');
+    await page.getByTestId('notes').fill('Bearer NOT_PUBLIC');
+    await page.getByTestId('region').fill('North');
+    await expect(page.getByRole('alert')).toBeVisible();
+  `);
+  assert.equal(parsed.steps[4].value, 'North');
+  assert.ok(parsed.steps.slice(0, 4).every((step) => step.value === '[REDACTED]'));
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC|synthetic@example/);
+  assert.throws(() => compilePlan({ title: 'Example', url: '/demo', steps: parsed.steps }), /redacted/);
+});
+
+test('rejects credentialed, unsupported and malformed URLs without exposing them', () => {
+  for (const url of [
+    'https://reader:NOT_PUBLIC@example.test/',
+    'https://example.test/token/NOT_PUBLIC',
+    'https://example.test/reset-password/NOT_PUBLIC',
+    'file:///NOT_PUBLIC',
+    'javascript:NOT_PUBLIC',
+    '/NOT_PUBLIC',
+    'https:///NOT_PUBLIC',
+    'https://NOT_PUBLIC%ZZ',
+  ]) {
+    assert.throws(
+      () => parseRecording(`await page.goto('${url}');`),
+      (error) => /^Line 1:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
+    );
+  }
+});
+
+test('rejects rather than skips unsupported statements at their source line', () => {
+  for (const statement of [
+    "await page.goto('/demo');",
+    "await page.locator('.card').click();",
+    "await page.getByRole('button').first().click();",
+    "await page.getByRole('fieldset').click();",
+    'await page.getByText(/NOT_PUBLIC/).click();',
+    "await page.getByText('Save').click({ force: true });",
+    "await page.getByRole('button', {name:'Go', disabled:false}).click();",
+    "await page.getByLabel('Name').fill(getSecret());",
+    "await page.getByLabel('Name').press('Meta');",
+    "await expect(page.getByRole('alert')).not.toBeVisible();",
+    "await expect(page.getByRole('listitem')).toHaveCount(-1);",
+    "await page.getByLabel('Name').fill(`a${getSecret()}`);",
+    "if (true) { await page.getByText('Go').click(); }",
+    "await page?.getByText('Go').click();",
+    "await page.getByText('Go')?.click();",
+    "await page.getByText('Go').click?.();",
+    "await page.getByText('Go').constructor();",
+    "await page.getByRole('button', { ...settings }).click();",
+    'await page.waitForTimeout(3000);',
+    'const p = page;',
+    "await page.getByText('NOT_PUBLIC').click(;",
+  ]) {
+    assert.throws(
+      () => parseRecording(`${click}\n${statement}`),
+      (error) => /^Line 2:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
+      statement,
+    );
+  }
+});
+
+test('never invokes recording code and rejects multiple tests, stray logic and invalid wrappers', () => {
+  for (const source of [
+    `${wrapper}\n${wrapper}`,
+    `${click}\n${wrapper}`,
+    `${wrapper}\n${click}`,
+    `import './other.js';\n${wrapper}`,
+    wrapper.replace('{ page }', '{ page = getSecret() }'),
+    wrapper.replace('async ({ page })', 'async ({ page, context })'),
+    `globalThis.importerRanUntrustedInput = true;\n${click}`,
+    '',
+    '// nothing',
+    Array(81).fill(click).join('\n'),
+  ]) {
+    assert.throws(() => parseRecording(source), /^Error: Line \d+:/);
+  }
+  assert.equal(globalThis.importerRanUntrustedInput, undefined);
+});

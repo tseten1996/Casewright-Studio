@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Casewright Studio · Playwright test editor</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="frame row">
+        <div class="brand">
+          <svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true">
+            <rect width="34" height="34" rx="10" fill="#086651" />
+            <path
+              d="m8 16 7 7 11-13"
+              stroke="#A7F5BF"
+              stroke-width="3.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path d="m17 26 6-7" stroke="white" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          Casewright <span>Studio</span>
+        </div>
+        <div class="row tools">
+          <button id="connection" class="plain">
+            <i class="dot"></i><span id="mode">Local mode</span></button
+          ><span class="sep"></span><button class="plain" id="guide" data-icon="book">Guide</button>
+        </div>
+      </div>
+    </header>
+    <main class="frame">
+      <div class="row heading">
+        <div>
+          <div class="eyebrow">PLAYWRIGHT &nbsp; / &nbsp; AUTHORING</div>
+          <h1>Test workspace</h1>
+        </div>
+        <div class="row">
+          <button id="open" data-icon="upload">Import</button
+          ><button id="new" class="primary" data-icon="plus">New test</button>
+        </div>
+      </div>
+      <div class="layout">
+        <div class="stack">
+          <section class="card setup">
+            <div class="row between">
+              <h2>Scenario</h2>
+              <button class="link small" id="example" data-icon="reset">Load example</button>
+            </div>
+            <label
+              >Test name<input
+                id="name"
+                maxlength="160"
+                placeholder="What should this test verify?"
+                autocomplete="off"
+            /></label>
+            <label
+              >Start URL<input
+                id="target"
+                maxlength="512"
+                placeholder="https://your-test-app.example"
+                autocomplete="off"
+                spellcheck="false"
+            /></label>
+            <label
+              >Requirement <span class="quiet">Optional</span
+              ><textarea
+                id="goal"
+                rows="2"
+                maxlength="4000"
+                placeholder="Describe the steps and the outcome you expect."
+              ></textarea>
+            </label>
+            <div class="row between narrow">
+              <button id="record" class="plain" data-icon="record">Record actions</button
+              ><button id="ai" class="soft" data-icon="spark">Draft with AI</button>
+            </div>
+          </section>
+          <section class="card steps">
+            <div class="row between">
+              <h2>Test steps <span id="total"></span></h2>
+              <button id="add" data-icon="plus" class="link small">Add step</button>
+            </div>
+            <div id="notes" hidden></div>
+            <ol id="steps"></ol>
+          </section>
+        </div>
+        <div class="stack right">
+          <section class="card output">
+            <div class="row between">
+              <h2>Playwright preview</h2>
+              <span class="badge" id="badge">Draft</span>
+            </div>
+            <div class="editor">
+              <div class="row between tab">
+                <span><b>TS</b> <span id="filename">scenario.spec.ts</span></span
+                ><button
+                  id="copy"
+                  class="plain"
+                  title="Copy approved code"
+                  aria-label="Copy approved code"
+                  data-icon="copy"
+                  disabled
+                ></button>
+              </div>
+              <pre id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
+            </div>
+            <div class="row between review">
+              <button class="plain" id="save" data-icon="file">Save plan</button
+              ><button class="primary" id="approve" data-icon="check" disabled>Approve test</button
+              ><button id="export" class="primary" data-icon="download" hidden>Export test</button>
+            </div>
+          </section>
+          <section id="runs" class="card">
+            <div class="row between">
+              <h2>Test runs</h2>
+              <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
+            </div>
+            <p id="how">Approve the plan to run it against both versions of the sample form.</p>
+            <div id="cases">
+              <div class="run">
+                <span class="mark good" data-icon="check"></span>
+                <div><strong>Healthy build</strong><small>Saves only valid drivers</small></div>
+                <button id="good" class="runbtn" data-icon="play" disabled>Run</button>
+              </div>
+              <div class="run">
+                <span class="mark bug" data-icon="bug"></span>
+                <div><strong>Faulty build</strong><small>Adds an invalid driver</small></div>
+                <button id="bad" class="runbtn" data-icon="play" disabled>Run</button>
+              </div>
+            </div>
+            <div id="report" role="status"></div>
+          </section>
+        </div>
+      </div>
+      <footer>
+        Casewright Studio &nbsp;·&nbsp; 0.1.0
+        <span>Work stays in this tab. Save a plan before closing.</span>
+      </footer>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form id="form">
+        <div class="row between">
+          <h2 id="dialog-title"></h2>
+          <button class="plain" type="button" id="close" data-icon="close" aria-label="Close"></button>
+        </div>
+        <div id="content"></div>
+        <p class="error" id="error" role="alert"></p>
+        <div class="row actions">
+          <button type="button" id="cancel">Cancel</button
+          ><button class="primary" type="submit" id="submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <div role="status" id="toast" hidden></div>
+  </body>
+</html>

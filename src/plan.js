@@ -1,0 +1,191 @@
+// The compiler consumes JSON data only. Approval is checked by the caller.
+export const roles = Object.freeze([
+  'button',
+  'link',
+  'textbox',
+  'combobox',
+  'heading',
+  'alert',
+  'status',
+  'checkbox',
+  'radio',
+  'option',
+  'tab',
+  'menuitem',
+  'list',
+  'listitem',
+  'spinbutton',
+  'switch',
+  'dialog',
+  'row',
+  'cell',
+  'region',
+  'paragraph',
+  'searchbox',
+]);
+
+const keys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
+const operations = {
+  click: { method: 'click' },
+  fill: { method: 'fill', value: true },
+  press: { method: 'press', value: true },
+  check: { method: 'check' },
+  uncheck: { method: 'uncheck' },
+  selectOption: { method: 'selectOption', value: true },
+  visible: { method: 'toBeVisible', assertion: true },
+  text: { method: 'toHaveText', assertion: true, value: true },
+  value: { method: 'toHaveValue', assertion: true, value: true },
+  count: { method: 'toHaveCount', assertion: true, value: true },
+  checked: { method: 'toBeChecked', assertion: true },
+};
+
+// Read discriminators and list entries without invoking property getters.
+function ownValue(input, key) {
+  return Object.getOwnPropertyDescriptor(input ?? {}, key)?.value;
+}
+
+function object(input, label, fields) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(input))
+  ) {
+    throw new Error(`${label} must be a JSON object.`);
+  }
+  for (const key of Reflect.ownKeys(input)) {
+    const descriptor = Object.getOwnPropertyDescriptor(input, key);
+    if (!fields.includes(key) || !Object.hasOwn(descriptor, 'value')) {
+      throw new Error(`${label} has an unsupported field. Allowed fields: ${fields.join(', ')}.`);
+    }
+  }
+  for (const field of fields) {
+    if (!Object.hasOwn(input, field)) throw new Error(`${label} requires ${field}.`);
+  }
+}
+
+function string(input, label, { empty = false, max = 512 } = {}) {
+  if (typeof input !== 'string' || (!empty && !input.trim())) {
+    throw new Error(`${label} must be a ${empty ? 'string' : 'nonblank string'}.`);
+  }
+  if (input.length > max) throw new Error(`${label} exceeds ${max} characters.`);
+  if (input.includes('\0') || !input.isWellFormed()) throw new Error(`${label} contains invalid text.`);
+  if (/\[REDACTED\]/i.test(input)) {
+    throw new Error(`${label} contains a redacted value. Replace it with synthetic test data.`);
+  }
+  return input;
+}
+
+export function validateUrl(input) {
+  if (input === '/demo') return input;
+  const url = string(input, 'URL');
+  const authority = /^https?:\/\/([^/]+)/i.exec(url)?.[1];
+  if (!authority || authority.includes('@') || /[\s\x00-\x1f\x7f\\?#]/.test(url) || !URL.canParse(url)) {
+    throw new Error('Use /demo or an absolute HTTP(S) URL without credentials, query or fragment.');
+  }
+  if (/(?:%5b|\[)redacted(?:%5d|\])/i.test(url)) {
+    throw new Error('Replace the redacted URL with a test URL.');
+  }
+  return url;
+}
+
+function validateLocator(input) {
+  const byRole = ownValue(input, 'by') === 'role';
+  object(input, 'Locator', byRole ? ['by', 'role', 'name'] : ['by', 'name']);
+  const { by, name } = input;
+  string(name, 'Locator name', { empty: byRole && name === '' });
+  if (byRole) {
+    if (!roles.includes(input.role)) throw new Error('Choose a supported accessibility role.');
+    return { by, role: input.role, name };
+  }
+  if (!['label', 'text', 'testId'].includes(by)) {
+    throw new Error('Locate by role, label, text or testId.');
+  }
+  return { by, name };
+}
+
+export function validateStep(input) {
+  const action = ownValue(input, 'action');
+  if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
+    throw new Error('Choose a supported action or assertion.');
+  }
+  const needsValue = operations[action].value;
+  object(input, 'Step', needsValue ? ['action', 'locator', 'value'] : ['action', 'locator']);
+  const step = { action, locator: validateLocator(input.locator) };
+  if (!needsValue) return step;
+
+  const value = string(input.value, 'Value', { empty: action === 'fill' || action === 'value' });
+  if (action === 'press' && !keys.includes(value)) {
+    throw new Error(`Choose one of these keys: ${keys.join(', ')}.`);
+  }
+  if (action === 'count') {
+    if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      throw new Error('Count must be a nonnegative safe integer written as decimal digits.');
+    }
+    step.value = String(Number(value));
+  } else {
+    step.value = value;
+  }
+  return step;
+}
+
+export function validatePlan(input) {
+  object(input, 'Plan', ['title', 'url', 'steps']);
+  const title = string(input.title, 'Title', { max: 160 }).trim();
+  const url = validateUrl(input.url);
+  if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 80) {
+    throw new Error('A plan needs 1 to 80 steps.');
+  }
+  const steps = [];
+  for (let i = 0; i < input.steps.length; i++) {
+    try {
+      steps.push(validateStep(ownValue(input.steps, i)));
+    } catch (error) {
+      throw new Error(`Step ${i + 1}: ${error.message}`);
+    }
+  }
+  if (!operations[steps.at(-1).action].assertion) {
+    throw new Error('End the plan with an assertion that checks the expected outcome.');
+  }
+  return { title, url, steps };
+}
+
+// Keep user text inside quoted TypeScript literals, even when it contains line separators.
+function quote(value) {
+  return JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+}
+
+function compileLocator({ by, role, name }) {
+  switch (by) {
+    case 'role':
+      return name === ''
+        ? `page.getByRole(${quote(role)})`
+        : `page.getByRole(${quote(role)}, { name: ${quote(name)}, exact: true })`;
+    case 'label':
+      return `page.getByLabel(${quote(name)}, { exact: true })`;
+    case 'text':
+      return `page.getByText(${quote(name)}, { exact: true })`;
+    case 'testId':
+      return `page.getByTestId(${quote(name)})`;
+  }
+}
+
+function compileStep({ action, locator, value }) {
+  const operation = operations[action];
+  const target = compileLocator(locator);
+  const receiver = operation.assertion ? `expect(${target})` : target;
+  const argument = operation.value ? quote(action === 'count' ? Number(value) : value) : '';
+  return `  await ${receiver}.${operation.method}(${argument});`;
+}
+
+export function compilePlan(input) {
+  const { title, url, steps } = validatePlan(input);
+  return [
+    "import { test, expect } from '@playwright/test';",
+    '',
+    `test(${quote(title)}, async ({ page }) => {`,
+    `  await page.goto(${quote(url)});`,
+    ...steps.map(compileStep),
+    '});',
+    '',
+  ].join('\n');
+}

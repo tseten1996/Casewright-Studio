@@ -1,0 +1,22 @@
+{
+  "name": "casewright-studio",
+  "version": "0.1.0",
+  "description": "A local workspace for turning QA requirements and Playwright recordings into reviewed tests.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "test:e2e": "playwright test",
+    "check": "npm test && npm run test:e2e",
+    "record": "node src/record.js"
+  },
+  "dependencies": {
+    "@playwright/test": "1.62.1",
+    "typescript": "5.9.3"
+  }
+}
