@@ -130,9 +130,17 @@ test('compare, repair missed coverage offline, review again and detect the regre
   const compare = page.locator('#compare');
   await expect(compare).toBeDisabled();
   await approve(page);
+  const request = page.waitForRequest('**/api/compare');
   await compare.click();
   const report = page.locator('#report');
   await expect(report).toContainText('Both demo builds passed', { timeout: 55000 });
+  const approved = (await request).postDataJSON();
+  const revise = (consent) => page.request.post('/api/revise', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' },
+    data: { ...approved, consent, requirement: 'Keep the driver list empty.' },
+  });
+  expect((await revise(false)).status()).toBe(403);
+  expect((await revise(true)).status()).toBe(400); // Provider disabled in browser tests.
   await page.getByText('Review missing check').click();
   await page.getByText('Add to draft', { exact: true }).click();
   await expect(report).toBeEmpty();

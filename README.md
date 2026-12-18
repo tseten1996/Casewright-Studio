@@ -24,7 +24,13 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 2. Review the steps and Playwright preview. Click **Approve test**.
 3. Run **Healthy build**, then **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
 
-Try removing the count check and approving again. Both builds can now pass. That last assertion is what catches the bug.
+You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
+
+Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check** and **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. This shortcut recognizes the example’s first four steps only.
+
+With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the payload, including the fixed comparison summary, before sending. One request can append assertions only. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
+
+See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
 ## Create your own test
 

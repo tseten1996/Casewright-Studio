@@ -69,3 +69,7 @@ The provider receives one nonstreaming request with system and user messages and
 ```
 
 Only the original target URL is used. A draft grants no approval and triggers no browser action. The adapter has no repository, shell or browser tools. Limits are 4,000 requirement characters, 80 total steps, an assertion at the end, up to eight questions and eight warnings, 45 seconds and 128 KiB of provider response. Redirects and automatic retries are disabled. If a draft is rejected, check the endpoint prefix, model JSON support, credentials, expected outcome and step count. Provider errors are intentionally kept out of the browser.
+
+## Comparison feedback
+
+After both demo builds pass in one comparison, the editor can request a revision via `POST /api/revise`. Studio checks the approved plan and token against in-memory comparison state and requires fresh consent. The provider receives the usual drafting fields plus a fixed observation that both builds passed and the faulty form adds an invalid driver. The token, report and title stay local. Studio requires at least one appended assertion, rejects new interactions and preserves the existing title and steps. Check for redundant or contradictory assertions before approving.
