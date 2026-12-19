@@ -224,3 +224,19 @@ test('configured GitHub credentials cannot enter project revisions or saved requ
   assert.throws(() => store.submitRequest(title), /Request.*secret/);
   assert.deepEqual(store.request('list').projects, []);
 });
+
+test('knowledge entries survive restart and distinguish workflows with the same title', t => {
+  const file = database(t);
+  const first = openProjects(file);
+  const original = first.saveKnowledge(plan);
+  const copy = first.saveKnowledge(plan);
+  first.close();
+  const db = openProjects(file);
+  t.after(() => db.close());
+  const edited = db.saveKnowledge({ ...plan, steps: plan.steps.slice(0, -1) }, original.id);
+  assert.equal(edited.version, 2);
+  assert.notEqual(original.id, copy.id);
+  assert.deepEqual(db.readKnowledge(original).plan, plan);
+  assert.deepEqual(db.readKnowledge(copy).spec, db.readKnowledge(original).spec);
+  assert.throws(() => db.readKnowledge({ ...copy, version: 2 }), { status: 404 });
+});

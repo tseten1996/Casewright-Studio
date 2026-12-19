@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
@@ -503,4 +504,31 @@ test('requests are received as plain text without changing the draft', async ({ 
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
+});
+
+test('browse earlier approved workflows and download their original spec', async ({ page }) => {
+  await page.goto('/');
+  const save = page.locator('#save-knowledge');
+  await expect(save).toBeHidden();
+  for (const version of [1, 2]) {
+    if (version === 2) await page.getByRole('button', { name: 'Delete step 5' }).click();
+    await approve(page);
+    await save.click();
+    await page.getByRole('button', { name: 'Save workflow' }).click();
+    await expect(save).toBeHidden();
+  }
+  await page.reload();
+  await page.locator('#knowledge').click();
+  const detail = page.locator('#workflow-detail');
+  await expect(detail).toContainText('Spec revision');
+  await expect(detail).not.toContainText('listitem');
+  await page.locator('#workflow-version').selectOption('1');
+  await expect(detail).toContainText('listitem');
+  await expect(detail).toContainText('Expected outcome');
+  const getting = page.waitForEvent('download');
+  await detail.getByRole('link').click();
+  const code = await readFile(await (await getting).path(), 'utf8');
+  expect(code).toContain('toHaveCount(0)');
+  await expect(detail).toContainText(createHash('sha256').update(code).digest('hex'));
+  await expect(page.locator('#badge')).toHaveText('Draft');
 });

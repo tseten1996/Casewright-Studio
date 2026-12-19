@@ -54,6 +54,7 @@ const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
+  savedToken, workflowId,
   token = '',
   code = '',
   version = 0,
@@ -204,6 +205,7 @@ function sync() {
     demo = plan().url === '/demo';
   $('approve').hidden = approved;
   $('approve').disabled = !code;
+  $('save-knowledge').hidden = !approved || savedToken === token;
   $('save-spec').hidden = !approved;
   $('export').hidden = !approved;
   $('save').disabled = !code;
@@ -309,7 +311,10 @@ function renderSteps() {
   changed();
 }
 function load(data, requirement = '', notes = [], keepProject = false) {
-  if (!keepProject) library.detach();
+  if (!keepProject) {
+    workflowId = undefined;
+    library.detach();
+  }
   $('name').value = data.title;
   $('target').value = data.url;
   $('goal').value = requirement;
@@ -571,6 +576,92 @@ function snapshot() {
     notes: $('notes').textContent,
   };
 }
+$('knowledge').onclick = () => knowledgeDialog(false);
+$('save-knowledge').onclick = () => knowledgeDialog(true);
+
+async function knowledgeDialog(saving) {
+  const title = saving ? 'Save to knowledge base' : 'Knowledge base';
+  dialog(title, '<p>Loading workflows…</p>');
+  const marker = $('content').firstChild;
+  let versions;
+  try {
+    versions = await api('/api/knowledge/list', {});
+  } catch (error) {
+    marker.textContent = error.message;
+    return;
+  }
+  if (!marker.isConnected || !$('dialog').open) return;
+  if (!saving && !versions.length) {
+    marker.textContent = 'No workflows yet. Approve a test and choose Save to knowledge base.';
+    return;
+  }
+  const chooser = '<label>Workflow<select id="workflow"></select></label>';
+  if (saving) {
+    dialog(title, chooser + '<p>Save the approved steps, assertions and spec locally. Use synthetic data only.</p>',
+      'Save workflow', async () => {
+        const id = $('workflow').value || undefined;
+        const saved = await api('/api/knowledge/save', { id, plan: plan(), token });
+        workflowId = saved.id;
+        savedToken = token;
+        sync();
+        toast('Saved workflow v' + saved.version + ' locally.');
+      });
+  } else {
+    dialog(title, chooser + '<label>Version<select id="workflow-version"></select></label>' +
+      '<div id="workflow-detail"></div>');
+  }
+  const list = $('workflow');
+  if (saving) list.add(new Option('New entry', ''));
+  const seen = new Set();
+  for (const { id, title, version } of versions) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    list.add(new Option(title + ' · v' + version + ' · ' + id.slice(0, 6), id));
+  }
+  if (seen.has(workflowId)) list.value = workflowId;
+  if (saving) return;
+
+  const history = $('workflow-version');
+  const detail = $('workflow-detail');
+  let ticket = 0;
+  let url;
+  const release = () => URL.revokeObjectURL(url);
+  $('dialog').addEventListener('close', release, { once: true });
+  history.onchange = async () => {
+    const current = ++ticket;
+    release();
+    detail.textContent = 'Loading…';
+    try {
+      const entry = await api('/api/knowledge/read', { id: list.value, version: Number(history.value) });
+      if (current !== ticket || !detail.isConnected || !$('dialog').open) return;
+      const { plan, expectedOutcome, spec } = entry;
+      const describe = ({ action, locator, value }) =>
+        [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
+          .filter(Boolean).join(' · ');
+      const preview = document.createElement('code');
+      preview.textContent = [plan.title, plan.url, '', 'Steps',
+        ...plan.steps.map((step, i) => (i + 1) + '. ' + describe(step)),
+        '', 'Expected outcome', ...expectedOutcome.map(describe),
+        '', 'Spec revision (SHA-256)', spec.revision].join('\n');
+      const link = document.createElement('a');
+      url = URL.createObjectURL(new Blob([spec.code], { type: 'text/plain' }));
+      link.href = url;
+      link.download = spec.file;
+      link.textContent = 'Download ' + spec.file;
+      detail.replaceChildren(preview, link);
+    } catch (error) {
+      if (current === ticket) detail.textContent = error.message;
+    }
+  };
+  list.onchange = () => {
+    history.replaceChildren();
+    for (const row of versions.filter(row => row.id === list.value))
+      history.add(new Option('v' + row.version + ' · ' + row.title, row.version));
+    history.onchange();
+  };
+  list.onchange();
+}
+
 const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token });
 $('save').onclick = () => {
   const saved = { format: 'casewright/v1', ...snapshot() };

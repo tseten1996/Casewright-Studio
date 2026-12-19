@@ -160,6 +160,10 @@ export function validateStep(input) {
   return step;
 }
 
+export function expectedOutcome(plan) {
+  return plan.steps.filter(step => operations[step.action].assertion);
+}
+
 export function validatePlan(input) {
   object(input, 'Plan', ['title', 'url', 'steps']);
   const title = string(input.title, 'Title', { max: 160 }).trim();

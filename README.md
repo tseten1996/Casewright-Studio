@@ -44,6 +44,14 @@ Create or import a plan with a matching start URL such as `http://127.0.0.1:3000
 
 Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
 
+## Save an approved workflow
+
+After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
+
+Open **Knowledge base** and choose a workflow and version to inspect its start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
+
+Workflows stay in the local plaintext SQLite database, independently of project history. Deleting a project leaves its knowledge entries intact. Use synthetic data only. Saving a workflow makes no external request and runs no test.
+
 ## Save a project and roll back
 
 1. Start with the sample or any valid plan. Click **Save revision** and **Create project**. Each local project holds one scenario. You can save a draft before approval.
