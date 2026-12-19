@@ -18,6 +18,8 @@ npm start
 
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address printed in the terminal if you set a different `PORT`. The example works without a model or account.
 
+[Write your first Studio test](docs/tutorial.md) to build the sample from scratch, approve and export it, compare both builds and review the saved workflow.
+
 ## Catch a bug in the sample form
 
 1. Click **Load example**. The rule says a blank license number must show a validation message and leave the driver list empty.
