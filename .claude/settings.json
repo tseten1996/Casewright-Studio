@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/scripts/notify-grok.sh\"",
+            "timeout": 25
+          }
+        ]
+      }
+    ]
+  }
+}
