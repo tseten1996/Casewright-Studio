@@ -193,6 +193,41 @@ const projectTest = test.extend({
   },
 });
 
+projectTest('leaving warns only while plan edits are unsaved', async ({ page }) => {
+  await page.goto('/');
+  const name = page.locator('#name');
+  const prompts = [];
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.type());
+    await dialog.accept();
+  });
+  await name.click();
+  await page.reload();
+  expect(prompts).toEqual([]);
+
+  await name.fill('Unsaved draft');
+  await page.reload();
+  expect(prompts).toEqual(['beforeunload']);
+
+  await name.fill('Local draft');
+  await page.locator('#save-revision').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  await page.reload();
+  expect(prompts).toHaveLength(1);
+
+  await name.fill('Downloaded draft');
+  await download(page, 'Save plan');
+  await page.reload();
+  expect(prompts).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  const closed = page.waitForEvent('close');
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  expect(prompts).toEqual(['beforeunload', 'beforeunload']);
+});
+
 projectTest('projects survive reload and rollback creates a reviewable revision without erasing edits', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');

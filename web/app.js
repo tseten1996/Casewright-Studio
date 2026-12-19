@@ -812,6 +812,7 @@ $('save').onclick = () => {
   if (new Blob([source]).size > 250000 || saved.notes.length > 24000)
     return toast('Plan too large to reopen. Split it into smaller scenarios.');
   download(source, '.json');
+  library.markDownloaded();
 };
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
