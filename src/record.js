@@ -1,14 +1,49 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, open } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const directory = fileURLToPath(new URL('../recordings/', import.meta.url));
+const directory = fileURLToPath(new URL('../recordings', import.meta.url));
+
+// Older captures used only the first eight characters of the session UUID.
+const recordingName = /^recording-[a-f0-9]{8}(?:-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})?\.ts$/;
+
+async function hasDirectory(root) {
+  try {
+    if (!(await lstat(root)).isDirectory()) throw new Error('Expected a local recordings directory.');
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+export async function listRecordings(root = directory) {
+  if (!(await hasDirectory(root))) return [];
+  return (await readdir(root, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && recordingName.test(entry.name))
+    .map(entry => entry.name)
+    .sort();
+}
+
+export async function deleteRecording(name, root = directory) {
+  if (typeof name !== 'string' || !recordingName.test(name) || !(await hasDirectory(root)))
+    throw new Error('Choose a local recording.');
+  const file = join(root, name);
+  try {
+    if (!(await lstat(file)).isFile()) throw new Error('Choose a regular recording file.');
+    await unlink(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Recording no longer exists.');
+    throw error;
+  }
+}
 
 const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
-export async function record(start, launch = spawn, signal) {
+export async function record(start, launch = spawn, signal, root = directory) {
   const args = [
     fileURLToPath(import.meta.resolve('@playwright/test/cli')),
     'codegen',
@@ -19,9 +54,9 @@ export async function record(start, launch = spawn, signal) {
       url.username || url.password || url.hash || url.search))
     throw new Error('Use a plain HTTP(S) URL with no credentials, query or fragment.');
 
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await mkdir(root, { recursive: true, mode: 0o700 });
   const sessionId = randomUUID();
-  const file = directory + 'recording-' + sessionId + '.ts';
+  const file = join(root, 'recording-' + sessionId + '.ts');
   // Keep the original descriptor so a replaced path cannot redirect the import.
   const output = await open(file, 'wx+', 0o600);
   try {

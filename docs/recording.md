@@ -13,6 +13,8 @@ Use a disposable test account and synthetic data. Playwright writes the original
 
 Choose **Cancel recording** in Studio to stop Playwright and keep the current plan and its review status. You can start another recording once Studio shows **Not recording**. Partial captures may remain in `recordings/`.
 
+To remove a capture, choose **Record actions** → **Manage raw recordings**. Match the filename to the session ID on a recorded step, choose **Delete**, and confirm permanent deletion. Cancelling keeps the file. Deletion leaves the current plan, approval and saved projects unchanged. Only original Studio recording filenames are listed. Remove renamed copies manually.
+
 For a separate terminal workflow, run the following command and manually import the generated TypeScript file from `recordings/`. Adjust the port to match Studio.
 
 ```sh

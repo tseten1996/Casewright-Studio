@@ -10,7 +10,7 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t, target, { runner, provider, launch } = {}) {
+async function workspace(t, target, { runner, provider, launch, recordingsDir } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
   delete process.env.MODEL_BASE_URL;
@@ -30,7 +30,7 @@ async function workspace(t, target, { runner, provider, launch } = {}) {
     assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer(':memory:', target, runner, launch).listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner, launch, recordingsDir).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -552,4 +552,32 @@ test('project creation refuses changes after review and symlinked tests director
   await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, createProject: true }, 400);
   await post('/api/spec-path', request, 400);
   assert.deepEqual(await readdir(outside), []);
+});
+
+test('raw recording management requires confirmation and excludes links and unrelated files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-files-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const recordingsDir = join(root, 'recordings');
+  const { get, post } = await workspace(t, undefined, { recordingsDir });
+  const list = () => post('/api/recordings/list', {});
+  assert.deepEqual(await list(), []);
+  await mkdir(recordingsDir);
+  const name = 'recording-12345678.ts';
+  const link = 'recording-abcdef00.ts';
+  writeFileSync(join(recordingsDir, name), 'private');
+  writeFileSync(join(recordingsDir, 'other.ts'), 'keep');
+  await symlink(join(recordingsDir, 'other.ts'), join(recordingsDir, link));
+  assert.deepEqual(await list(), [name]);
+  const route = '/api/recordings/delete';
+  await post(route, { name }, 400);
+  await post(route, { name, confirm: 'true' }, 400);
+  await post(route, { name, confirm: true }, 403, { origin: null });
+  for (const invalid of [link, 'other.ts', '../' + name, [name]])
+    await post(route, { name: invalid, confirm: true }, 400);
+  assert.equal(await readFile(join(recordingsDir, name), 'utf8'), 'private');
+  const plan = await get('/sample.json');
+  const saved = await post('/api/projects/save', { plan, notes: '', requirement: 'Demo' });
+  await post(route, { name, confirm: true });
+  assert.deepEqual(await post('/api/projects/read', { id: saved.id, revision: 1 }), saved);
+  assert.equal(await readFile(join(recordingsDir, link), 'utf8'), 'keep');
 });

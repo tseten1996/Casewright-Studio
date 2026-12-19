@@ -572,6 +572,7 @@ function recordingDialog(initialUrl) {
     'Record with Playwright',
     '<label>Recording URL<input id="record-url" required /></label>' +
       '<p>Use synthetic data. The raw file stays in recordings/ until you delete it.</p>' +
+      '<button type="button" id="manage-recordings">Manage raw recordings</button>' +
       '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>',
     'Start recording',
     async () => {
@@ -625,6 +626,40 @@ function recordingDialog(initialUrl) {
     },
   );
   $('record-url').value = initialUrl;
+  $('manage-recordings').onclick = manageRecordings;
+}
+
+async function manageRecordings() {
+  dialog('Raw recordings', '<p>Deleting a raw file leaves plans and saved projects unchanged.</p>' +
+    '<div id="recordings" aria-live="polite">Loading…</div>', 'Done');
+  const list = $('recordings');
+  try {
+    const names = await api('/api/recordings/list', {});
+    list.textContent = names.length ? '' : 'No raw recordings.';
+    for (const name of names) {
+      const row = document.createElement('p');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', 'Delete ' + name);
+      remove.onclick = async () => {
+        if (!window.confirm('Permanently delete ' + name + '? This cannot be undone.')) return;
+        remove.disabled = true;
+        try {
+          await api('/api/recordings/delete', { name, confirm: true });
+          row.remove();
+          if (!list.childElementCount) list.textContent = 'No raw recordings.';
+        } catch (error) {
+          if (list.isConnected) $('error').textContent = error.message;
+          remove.disabled = false;
+        }
+      };
+      row.append(name + ' ', remove);
+      list.append(row);
+    }
+  } catch (error) {
+    list.textContent = error.message;
+  }
 }
 $('guide').onclick = () =>
   dialog(
