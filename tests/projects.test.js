@@ -245,19 +245,22 @@ test('knowledge entries survive restart and distinguish workflows with the same 
   assert.throws(() => db.readKnowledge({ ...copy, version: 2 }), { status: 404 });
 });
 
-test('request matches rank distinct words across saved versions without changing knowledge', t => {
+test('requests rank only the latest version of each workflow by distinct matching words', t => {
   const store = openProjects(':memory:');
   t.after(() => store.close());
   const first = store.saveKnowledge(plan);
   const edited = { ...plan, title: 'Driver registration' };
   const next = store.saveKnowledge(edited, first.id);
+  const title = 'Blank form';
+  const other = { ...store.saveKnowledge({ ...plan, title }), title };
   const before = store.listKnowledge();
-  const original = { ...first, title: plan.title };
   const latest = { ...next, title: edited.title };
   const search = text => store.submitRequest(text).matches;
-  assert.deepEqual(search('Please test BLANK license!'), [original, latest]);
-  assert.deepEqual(search('Add driver'), [latest, original]);
-  assert.deepEqual(search('reject'), [original]);
+  assert.deepEqual(search('Please test BLANK license!'), [other, latest]);
+  assert.deepEqual(search('Add driver'), [other, latest]);
+  assert.deepEqual(search('REGISTRATION license license'), [latest, other]);
+  assert.deepEqual(search('reject'), []);
+  assert.equal(store.submitRequest('reject').draft, undefined);
   assert.deepEqual(search('Test the drive flow'), []);
   assert.deepEqual(search('Please verify the workflow'), []);
   assert.deepEqual(store.listKnowledge(), before);
@@ -282,13 +285,14 @@ test('tampered steps and credentials cannot enter a request draft', t => {
   const store = openProjects(file);
   const db = new DatabaseSync(file);
   t.after(() => { db.close(); store.close(); });
-  store.saveKnowledge(plan);
-  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc')");
+  const first = store.saveKnowledge(plan);
+  store.saveKnowledge(plan, first.id);
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc') WHERE version = 2");
   const rejected = store.submitRequest('license');
   assert.equal(rejected.skipped, 1);
   assert.deepEqual(rejected.matches, []);
   assert.equal(rejected.draft, undefined);
-  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate')");
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate') WHERE version = 2");
   const valid = store.saveKnowledge(plan);
   const result = store.submitRequest('license');
   assert.equal(result.skipped, 1);
