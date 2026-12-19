@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
 import { sensitive } from './sensitive.js';
-import { roles, validateUrl, recordingEnvironment } from './plan.js';
+import { roles, supportedKey, validateUrl, recordingEnvironment } from './plan.js';
 
 const targets = new Map([
   ['getByRole', 'role'],
@@ -28,7 +28,6 @@ const assertions = new Map([
   ['toBeEmpty', 'empty'],
   ['not.toBeChecked', 'unchecked'],
 ]);
-const pressKeys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
 const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count']);
 const isId = (node, name) => ts.isIdentifier(node) && node.text === name;
 const isCall = (node) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments;
@@ -88,6 +87,23 @@ function startUrl(node, warnings) {
 }
 
 function locatorFrom(node, warnings) {
+  const { receiver, method, args } = unpack(node);
+  if (method === 'first' || method === 'nth') {
+    let position = 'first';
+    if (method === 'first') {
+      if (args.length) fail(node, 'Use first() without arguments.');
+    } else {
+      if (args.length !== 1 || !ts.isNumericLiteral(args[0]) ||
+          !/^\d+$/.test(args[0].getText()) || !Number.isSafeInteger(Number(args[0].text)))
+        fail(node, 'Use nth() with one nonnegative integer literal.');
+      position = Number(args[0].text);
+    }
+    return { ...directLocator(receiver, warnings), position };
+  }
+  return directLocator(node, warnings);
+}
+
+function directLocator(node, warnings) {
   const { receiver, method, args } = unpack(node);
   const by = targets.get(method);
   if (!by || !isId(receiver, 'page') || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
@@ -171,7 +187,7 @@ function stepFrom(call, warnings) {
     return { action, locator, value: arg.text };
   }
   let value = literal(arg);
-  if (action === 'press' && !pressKeys.includes(value)) fail(arg, 'Unsupported key.');
+  if (action === 'press' && !supportedKey(value)) fail(arg, 'Unsupported key.');
   if (!value.trim() && !['fill', 'value'].includes(action)) fail(arg, 'Expected a nonblank value.');
   if (['fill', 'value'].includes(action) && value && sensitive(locator.name, value)) {
     value = '[REDACTED]';

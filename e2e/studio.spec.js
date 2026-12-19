@@ -860,3 +860,23 @@ test('saved requests display as text and delete locally across reloads', async (
   await expect(list).not.toContainText('Loading requests');
   await expect(row).toHaveCount(0);
 });
+
+test('recorded shortcuts and positions remain editable drafts until approval', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recording-positions.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await page.locator('[data-edit="0"]').click();
+  await expect(page.locator('#value')).toHaveValue('ControlOrMeta+a');
+  await page.locator('#value').fill('Shift+Tab');
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('.first().press("Shift+Tab")');
+  await expect(page.locator('#preview')).toContainText('.nth(0)).toBeVisible()');
+  await approve(page);
+  const spec = await download(page, 'Export test');
+  expect(spec).toContain('.first().press("Shift+Tab")');
+  expect(spec).toContain('.nth(0)).toBeVisible()');
+});
