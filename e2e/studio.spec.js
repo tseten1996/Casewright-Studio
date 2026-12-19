@@ -531,7 +531,10 @@ test('browse earlier approved workflows and download their original spec', async
     }
   }
   await page.reload();
-  await page.locator('#knowledge').click();
+  const row = page.locator('#workflow-list button').filter({ hasText: 'Approved · Knowledge base' });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('v2');
+  await row.click();
   const detail = page.locator('#workflow-detail');
   await expect(detail).toContainText('Confidence: Not enough history');
   await expect(detail).toContainText('Spec revision');
@@ -591,4 +594,37 @@ test('request results show saved titles as text and clear on a new search', asyn
   await expect(results).toBeEmpty();
   await input.press('Enter');
   await expect(results).toHaveText('No knowledge-base workflows matched.');
+});
+
+projectTest('saved workflows show literal titles and open the selected project for review only', async ({ page }) => {
+  await page.route('**/api/projects/list', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const project of json.projects)
+      if (project.title.startsWith('Drivers'))
+        project.issue = { repo: 'org/app', number: 17, title: '<img src=x> registration' };
+    await route.fulfill({ response, json });
+  });
+  await page.goto('/');
+  const list = page.locator('#workflow-list');
+  await expect(list).toHaveText('No saved workflows yet.');
+  for (const title of ['Drivers <b>test</b>', 'Other']) {
+    await page.locator('#name').fill(title);
+    await page.locator('#save-revision').click();
+    if (title === 'Other') await page.locator('#save-copy').check();
+    await page.locator('#submit').click();
+    await expect(list).toContainText(title);
+  }
+  await expect(list.getByRole('button', { name: /Other/ })).toContainText('No GitHub issue linked');
+  const row = list.getByRole('button', { name: /Drivers/ });
+  await expect(row).toContainText('Draft');
+  await expect(row).toContainText('org/app#17 · <img src=x> registration');
+  await expect(row.locator('b, img')).toHaveCount(0);
+  const requests = [];
+  page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await row.click();
+  await expect(page.locator('#project-preview')).toContainText('Drivers <b>test</b>');
+  await expect(page.locator('#name')).toHaveValue('Other');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  expect(requests).toEqual(['/api/projects/list', '/api/projects/history', '/api/projects/read']);
 });

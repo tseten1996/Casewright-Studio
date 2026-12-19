@@ -17,7 +17,7 @@ function difference(before, after) {
   return lines.join('\n') || 'No scenario changes.';
 }
 
-export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval }) {
+export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows }) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
   let active, clean;
   const dirty = () => clean !== JSON.stringify(snapshot());
@@ -38,6 +38,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
   function attach({ id, revision, plan }) {
     active = { id, revision, title: plan.title };
     markClean();
+    refreshWorkflows();
   }
 
   $('save-revision').onclick = () => {
@@ -55,7 +56,8 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     );
   };
 
-  $('projects').onclick = async () => {
+  $('projects').onclick = () => reviewProject();
+  async function reviewProject(id) {
     dialog('Local projects', '<p>Loading projects…</p>');
     const container = $('content');
     const marker = container.firstChild;
@@ -95,7 +97,14 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     const list = $('project-list'), history = $('revision-list');
     for (const p of projects)
       list.add(new Option(p.title + ' · ' + p.id.slice(0, 6), p.id));
-    if (projects.some(p => p.id === active?.id)) list.value = active.id;
+    const preferred = id ?? active?.id;
+    if (projects.some(p => p.id === preferred)) list.value = preferred;
+    else if (id) {
+      $('project-info').textContent = 'Project removed. Reopen Projects.';
+      $('submit').disabled = true;
+      refreshWorkflows();
+      return;
+    }
 
     // Ignore late responses after a selection change or a closed dialog.
     async function refresh(projectChanged) {
@@ -150,12 +159,13 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
         async () => {
           await request('delete', { id: project.id, base: project.revision });
           if (active?.id === project.id) detach();
+          refreshWorkflows();
           toast('Project deleted. The editor contents are unchanged.');
         },
       );
       $('delete-name').textContent = project.title + ' · ' + project.revision + ' revisions';
     };
     await refresh(true);
-  };
-  return { changed, detach, dirty, markClean };
+  }
+  return { changed, detach, dirty, markClean, reviewProject };
 }

@@ -111,14 +111,16 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       if (path.startsWith('/api/projects/')) {
         const action = path.slice('/api/projects/'.length);
-        let review = 'Draft';
+        let review = 'Draft', issue;
         if (action === 'save') {
           const approval = approvals.get(data.token);
-          if (approval && approval.digest === hash(validatePlan(data.plan)))
+          if (approval && approval.digest === hash(validatePlan(data.plan))) {
             review = approval.result || 'Approved';
+            issue = approval.issue;
+          }
         }
         projects ??= openProjects(projectFile);
-        const result = projects.request(action, data, review);
+        const result = projects.request(action, data, review, issue);
         // History previews leave the current editor intact. An actual switch retires its token.
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
@@ -167,7 +169,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);
-        const saved = projects.saveKnowledge(plan, data.id, approval.runs);
+        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue);
         approval.savedWorkflow = saved;
         return send(saved);
       }
@@ -189,6 +191,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         return send({ path: pending.target.path });
       }
       // Only this approval can save or update its workflow version.
+      async function lookupHistory(demo) {
+        const history = await githubHistory(demo);
+        if (history.issue) {
+          approval.issue = history.issue;
+          if (approval.savedWorkflow) projects.linkIssue(approval.savedWorkflow, history.issue);
+        }
+        return history;
+      }
       function recordRun(result) {
         if (result.passed) approval.runs.clean++;
         else approval.runs.failures++;
@@ -215,7 +225,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         try {
           const result = recordRun(await runLocal(plan, target, controller.signal));
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
-          if (!result.passed) result.history = await githubHistory(false);
+          if (!result.passed) result.history = await lookupHistory(false);
           return send(result);
         } finally {
           res.off('close', cancel);
@@ -248,14 +258,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
-            comparison.history = await githubHistory(true);
+            comparison.history = await lookupHistory(true);
           return send(comparison);
         }
         const faulty = data.faulty === true;
         const result = recordRun(await runDemo(plan, base, faulty));
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
-        if (!result.passed) result.history = await githubHistory(true);
+        if (!result.passed) result.history = await lookupHistory(true);
         return send(result);
       } finally {
         running = false;
