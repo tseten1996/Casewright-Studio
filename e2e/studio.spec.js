@@ -535,17 +535,26 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     }
     await review();
     await expect(page.locator('#content')).toContainText('package.json, playwright.config.ts, tests/');
+    const git = page.getByLabel('Initialize a Git repository in this folder');
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.locator('#cancel').click();
     expect(await readdir(folder)).toEqual([]);
     await review();
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
+    expect(await readdir(join(folder, '.git', 'refs', 'heads'))).toEqual([]);
+    expect(await readFile(join(folder, '.git', 'config'), 'utf8')).not.toContain('[remote');
     await page.getByRole('button', { name: 'Delete step 5' }).click();
     await expect(save).toBeHidden();
     await approve(page);
     const updated = await download(page, 'Export test');
     await review();
+    await expect(git).toHaveCount(0);
     await expect(page.locator('#spec-diff')).toContainText(/-.*toHaveCount/);
     expect(await readFile(path, 'utf8')).toBe(exported);
     await page.locator('#cancel').click();
