@@ -533,3 +533,16 @@ test('browse earlier approved workflows and download their original spec', async
   await expect(detail).toContainText(createHash('sha256').update(code).digest('hex'));
   await expect(page.locator('#badge')).toHaveText('Draft');
 });
+
+test('closing a step editor cannot clear a newly opened step', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-edit="0"]').click();
+  await page.evaluate(async () => {
+    const dialog = document.querySelector('#dialog');
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    document.querySelector('#cancel').click();
+    document.querySelector('#add').click();
+    await closed;
+  });
+  await expect(page.locator('#action')).toBeVisible();
+});

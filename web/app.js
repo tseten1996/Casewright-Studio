@@ -155,7 +155,8 @@ $('dialog').oncancel = (e) => {
   if (submitting) e.preventDefault();
 };
 $('dialog').onclose = () => {
-  $('content').replaceChildren();
+  // A queued close event can arrive after the next editor opens.
+  if (!$('dialog').open) $('content').replaceChildren();
 };
 function download(source, ext) {
   const a = document.createElement('a');
