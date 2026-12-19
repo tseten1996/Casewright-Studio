@@ -796,3 +796,18 @@ dialog {
   border-radius: 50%;
   background: currentColor;
 }
+#request-matches ul {
+  list-style: none;
+  padding: 0;
+}
+#request-matches label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 4px;
+  cursor: pointer;
+}
+#request-matches input {
+  width: auto;
+  margin: 0;
+}

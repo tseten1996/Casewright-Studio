@@ -100,9 +100,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         projects ??= openProjects(projectFile);
         return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
       }
-      if (path === '/api/requests') {
+      if (path === '/api/requests' || path === '/api/requests/compose') {
         projects ??= openProjects(projectFile);
-        return send(projects.submitRequest(data.text));
+        return send(path === '/api/requests' ? projects.submitRequest(data.text)
+          : projects.composeDraft(data.text, data.selected));
       }
       if (path === '/api/cancel') {
         if (!active || active.token !== data.token) fail('No matching run.', 409);

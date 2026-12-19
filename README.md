@@ -52,7 +52,7 @@ Each run starts a fresh Chromium session. Use a self-contained build with synthe
 
 After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
 
-Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Matches load an editable draft for review. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
+Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
 
 Open **Knowledge base** and choose a workflow and version to inspect its start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
 

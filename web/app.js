@@ -108,7 +108,7 @@ $('request-form').onsubmit = async (event) => {
   requestInput.readOnly = true;
   requestStatus.textContent = 'Saving request…';
   try {
-    const { matches, draft, skipped } = await api('/api/requests', { text });
+    const { matches, skipped } = await api('/api/requests', { text });
     requestInput.value = '';
     requestStatus.textContent = 'Request received — ' + text;
     if (skipped) requestStatus.append(' · Skipped invalid workflow versions: ' + skipped);
@@ -116,37 +116,7 @@ $('request-form').onsubmit = async (event) => {
       requestMatches.textContent = 'No knowledge-base workflows matched.';
       return;
     }
-    const list = document.createElement('ul');
-    for (const { id, title, version } of matches) {
-      const item = document.createElement('li');
-      item.textContent = title + ' · v' + version + ' · ' + id.slice(0, 6);
-      list.append(item);
-    }
-    requestMatches.append('Matching workflows', list);
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'soft';
-    retry.textContent = 'Load matching draft';
-    requestMatches.append(retry);
-    const openDraft = () => {
-      const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
-      if (notes.length > 1)
-        notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
-      load(draft.plan, text, ['Composed from', ...notes]);
-      library.markClean();
-      retry.remove();
-      toast('Draft ready. Review the steps and assertions before approving.');
-    };
-    retry.onclick = () => {
-      if (busy || $('dialog').open) {
-        toast('Finish the current action, then choose Load matching draft.');
-      } else if (library.dirty()) {
-        replace('Load the matching draft?', openDraft);
-      } else {
-        openDraft();
-      }
-    };
-    retry.click();
+    showMatches(text, matches);
   } catch (error) {
     requestStatus.textContent = error.message;
   } finally {
@@ -154,6 +124,61 @@ $('request-form').onsubmit = async (event) => {
     $('send-request').disabled = false;
   }
 };
+
+function showMatches(text, matches) {
+  const list = document.createElement('ul');
+  const compose = document.createElement('button');
+  compose.type = 'button';
+  compose.className = 'soft';
+  compose.textContent = 'Compose draft';
+  compose.disabled = true;
+  const error = document.createElement('div');
+  const choices = matches.map(({ id, title, version }) => {
+    const item = document.createElement('li');
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    label.append(input, title + ' · v' + version + ' · ' + id.slice(0, 6));
+    item.append(label);
+    list.append(item);
+    return { input, source: { id, version } };
+  });
+  list.onchange = () => {
+    error.textContent = '';
+    compose.disabled = !choices.some(choice => choice.input.checked);
+  };
+  requestMatches.append('Matching workflows · Selected workflows run in the order shown.', list, compose, error);
+  compose.onclick = async () => {
+    const selected = choices.filter(choice => choice.input.checked).map(choice => choice.source);
+    compose.disabled = true;
+    for (const { input } of choices) input.disabled = true;
+    try {
+      const draft = await api('/api/requests/compose', { text, selected });
+      if (!compose.isConnected) return;
+      const openDraft = () => {
+        const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
+        if (notes.length > 1)
+          notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
+        load(draft.plan, text, ['Composed from', ...notes]);
+        library.markClean();
+        requestMatches.replaceChildren();
+        toast('Draft ready. Review the steps and assertions before approving.');
+      };
+      if (busy || $('dialog').open) {
+        toast('Finish the current action, then choose Compose draft.');
+      } else if (library.dirty()) {
+        replace('Load the matching draft?', openDraft);
+      } else {
+        openDraft();
+      }
+    } catch (cause) {
+      error.textContent = cause.message;
+    } finally {
+      compose.disabled = false;
+      for (const { input } of choices) input.disabled = false;
+    }
+  };
+}
 
 function toast(text) {
   $('toast').textContent = text;
