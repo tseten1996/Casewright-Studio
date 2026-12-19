@@ -25,6 +25,8 @@ const assertions = new Map([
   ['toHaveValue', 'value'],
   ['toHaveCount', 'count'],
   ['toBeChecked', 'checked'],
+  ['toBeEmpty', 'empty'],
+  ['not.toBeChecked', 'unchecked'],
 ]);
 const pressKeys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
 const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count']);
@@ -129,8 +131,29 @@ function locatorFrom(node, warnings) {
 }
 
 function stepFrom(call, warnings) {
-  const { receiver, method, args } = call;
+  let { receiver, method, args } = call;
+  if (method === 'toBeChecked' && ts.isPropertyAccessExpression(receiver) &&
+      !receiver.questionDotToken && isId(receiver.name, 'not')) {
+    receiver = receiver.expression;
+    method = 'not.toBeChecked';
+  }
   const asserting = isCall(receiver) && isId(receiver.expression, 'expect');
+  if (asserting && method === 'toMatchAriaSnapshot') {
+    if (receiver.arguments.length !== 1 || args.length !== 1 || !ts.isStringLiteralLike(args[0]))
+      fail(receiver, 'Expected a target and a literal ARIA snapshot.');
+    // Validate the target but retain neither its text nor the snapshot.
+    const target = receiver.arguments[0];
+    if (!isId(target, 'page')) {
+      const locator = unpack(target);
+      if (isId(locator.receiver, 'page') && locator.method === 'locator' && locator.args.length === 1)
+        literal(locator.args[0]);
+      else locatorFrom(target, new Set());
+    }
+    const file = receiver.getSourceFile();
+    const { line, character } = file.getLineAndCharacterOfPosition(receiver.getStart(file));
+    warnings.add(`Line ${line + 1}, column ${character + 1}: toMatchAriaSnapshot needs review. The snapshot was omitted. Add an equivalent check before approval.`);
+    return null;
+  }
   const action = (asserting ? assertions : actions).get(method);
   if (!action || (asserting && receiver.arguments.length !== 1))
     fail(receiver, 'Unsupported action or assertion.');
@@ -248,6 +271,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
   }
   const warnings = new Set();
   const steps = [];
+  let stepCount = 0;
   let url = '';
   for (const node of wrapped?.statements ?? body) {
     if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
@@ -255,15 +279,16 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
     }
     const call = unpack(node.expression.expression);
     if (isId(call.receiver, 'page') && call.method === 'goto') {
-      if (url || steps.length || call.args.length !== 1)
+      if (url || stepCount || call.args.length !== 1)
         fail(node, 'Use one initial page.goto with a literal URL.');
       url = startUrl(call.args[0], warnings);
     } else {
-      if (steps.length >= 80) fail(node, 'Split recordings longer than 80 steps.');
-      steps.push(stepFrom(call, warnings));
+      if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
+      const step = stepFrom(call, warnings);
+      if (step) steps.push(step);
     }
   }
-  if (!steps.length && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
+  if (!stepCount && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
   // Identify repeated targets within this session without retaining any locator text or values.
   const environment = recordingEnvironment(start || url);
   const targetsSeen = new Map();

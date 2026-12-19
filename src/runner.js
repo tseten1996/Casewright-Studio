@@ -87,6 +87,8 @@ function describeFailure(result) {
   if (heading.includes('toHaveText')) return 'The element did not match the expected text.';
   if (heading.includes('toHaveValue')) return 'The field did not match the expected value.';
   if (heading.includes('toBeVisible')) return 'The expected element was not visible.';
+  if (heading.includes('toBeEmpty')) return 'The expected element was not empty.';
+  if (heading.includes('not.toBeChecked')) return 'The control was still checked.';
   if (heading.includes('toBeChecked')) return 'The expected control was not checked.';
   if (heading.includes('page.goto')) return 'Chromium could not open the local demo.';
   if (result.status === 'timedOut' || heading.includes('Timeout'))

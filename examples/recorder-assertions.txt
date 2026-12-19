@@ -1,0 +1,11 @@
+import { test, expect } from '@playwright/test';
+
+test('Check initial form state', async ({ page }) => {
+  await page.goto('https://example.test/form');
+  await expect(page.getByLabel('Name', { exact: true })).toBeEmpty();
+  await expect(page.getByTestId('form')).toMatchAriaSnapshot(`
+    - textbox "Name"
+    - checkbox "Subscribe"
+  `);
+  await expect(page.getByRole('checkbox')).not.toBeChecked();
+});

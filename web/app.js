@@ -48,8 +48,10 @@ const actions = {
   value: 'Has value',
   count: 'Has count',
   checked: 'Is checked',
+  unchecked: 'Is unchecked',
+  empty: 'Is empty',
 };
-const checks = ['visible', 'text', 'value', 'count', 'checked'];
+const checks = ['visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
 const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
