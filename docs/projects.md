@@ -14,7 +14,7 @@ If another tab saves first, Studio rejects an outdated save, restore or deletion
 
 ## Test requests
 
-Use **Test request** to submit up to 1,000 characters for later processing. Studio saves each request in plaintext in the local database, separately from projects. Deleting a project leaves requests intact. Leave out secrets and personal data. Submitting a request leaves the requirement, plan and approval unchanged. It makes no model call and starts no test.
+Use **Test request** to submit up to 1,000 characters and find matching local workflows by title, step label or expected text. Studio saves each request in plaintext in the local database, separately from projects. Deleting a project leaves requests intact. Leave out secrets and personal data. Submitting a request leaves the requirement, plan and approval unchanged. It makes no model call and starts no test.
 
 ## Storage and privacy
 

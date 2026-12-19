@@ -48,6 +48,8 @@ Each run starts a fresh Chromium session. Use a self-contained build with synthe
 
 After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
 
+Enter a **Test request** and choose **Submit request** to save it locally and search all workflow versions. Leave out secrets and personal data. Studio matches whole words in titles, step labels and expected text, ignoring case and common words. Versions with more matching words appear first, newest first for ties. Results leave the draft and approval unchanged.
+
 Open **Knowledge base** and choose a workflow and version to inspect its start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
 
 **Confidence** is the percentage of completed runs that passed, rounded to the nearest whole percent. Each version counts clean runs and failures under its own approval, including runs before saving. Each build in a comparison counts separately, so catching a deliberate fault counts as a failure. Cancelled runs do not count. Versions without recorded results show **Not enough history**.

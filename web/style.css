@@ -677,7 +677,8 @@ dialog {
   min-width: 0;
   margin: 0;
 }
-#request-status:not(:empty) {
+#request-status:not(:empty),
+#request-matches:not(:empty) {
   margin-top: 8px;
   overflow-wrap: anywhere;
 }
