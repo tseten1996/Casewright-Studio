@@ -690,6 +690,13 @@ $('guide').onclick = () =>
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
+function finishRevision() {
+  $('suggest-assertions')?.remove();
+  $('mock-agent')?.remove();
+  applyDialog = null;
+  $('submit').textContent = 'Done';
+}
+
 function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
@@ -730,9 +737,7 @@ function model(observation) {
         toast('Draft ready. Verify all targets and expected results.');
       } catch (error) {
         if (observation && error.revisionConsumed) {
-          $('suggest-assertions')?.remove();
-          applyDialog = null;
-          $('submit').textContent = 'Done';
+          finishRevision();
           throw new Error(error.message + ' Compare both builds again to request another revision.');
         }
         $('submit').textContent = 'Send and draft';
@@ -1054,6 +1059,29 @@ function showComparison(result, data) {
     return button;
   }
   if (data.suggestion) {
+    const current = version;
+    offer('Try mock agent', () => dialog(
+      'Request a draft from the mock agent?',
+      '<p>The local mock receives only this observation. No network request or API key is needed.</p>' +
+        '<code>' + escapeHTML(data.advice) + '</code>' +
+        '<p>This uses the comparison’s one revision request. A new draft resets approval.</p>',
+      'Request draft',
+      async () => {
+        let draft;
+        try {
+          draft = await api('/api/agent', { plan: plan(), token, consent: true });
+        } catch (error) {
+          if (error.revisionConsumed) finishRevision();
+          throw error;
+        }
+        if (version !== current) return;
+        finishRevision();
+        if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
+        steps = draft.plan.steps;
+        renderSteps();
+        toast('Review the new driver count assertion before approving.');
+      },
+    )).id = 'mock-agent';
     offer('Review missing check', () => dialog(
       'Check the driver list',
       '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',

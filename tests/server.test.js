@@ -626,3 +626,23 @@ test('project creation refuses changes after review and symlinked tests director
   await post('/api/spec-path', request, 400);
   assert.deepEqual(await readdir(outside), []);
 });
+
+test('mock agent needs a consented missed comparison and cannot authorize its draft', async t => {
+  const { get, post } = await workspace(t, undefined, { runner: async () => ({ passed: true }) });
+  const sample = await get('/sample.json');
+  const plan = { ...sample, steps: sample.steps.slice(0, -1) };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token, consent: true };
+  await post('/api/agent', body, 403);
+  await post('/api/compare', body);
+  await post('/api/agent', { ...body, consent: false }, 403);
+  const draft = await post('/api/agent', body);
+  assert.deepEqual(draft, { status: 'draft', plan: sample });
+  await post('/api/agent', body, 403);
+  for (const path of ['/api/run', '/api/compare', '/api/save-spec']) {
+    await post(path, { plan: draft.plan }, 403);
+    await post(path, { plan: draft.plan, token }, 403);
+  }
+  const approved = await post('/api/approve', { plan: draft.plan, reviewed: true });
+  await post('/api/compare', { plan: draft.plan, token: approved.token });
+});

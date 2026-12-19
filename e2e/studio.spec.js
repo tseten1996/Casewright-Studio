@@ -911,3 +911,18 @@ test('frame and popup operations remain visible as review notes in a draft', asy
   await expect(page.locator('#export')).toBeHidden();
   await expect(page.locator('#good')).toBeDisabled();
 });
+
+test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  await page.locator('#compare').click();
+  await page.getByText('Try mock agent').click();
+  await page.getByRole('button', { name: 'Request draft' }).click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  expect(await download(page, 'Export test')).toContain('toHaveCount(0)');
+});
