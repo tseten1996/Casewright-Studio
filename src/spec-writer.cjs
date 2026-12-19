@@ -5,7 +5,7 @@ const { inspect, template } = require('./playwright-project.cjs');
 
 const exclusive = { flag: 'wx', mode: 0o600 };
 
-process.once('message', async ({ directory, dev, ino, setup, name, code }) => {
+process.once('message', async ({ directory, dev, ino, setup, name, code, baseURL }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
@@ -14,7 +14,7 @@ process.once('message', async ({ directory, dev, ino, setup, name, code }) => {
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
     const tests = lstatSync('tests', { bigint: true });
     if (!tests.isDirectory()) process.exit(3);
-    for (const file of setup.files) writeFileSync(file, template[file], exclusive);
+    for (const file of setup.files) writeFileSync(file, template[file](baseURL), exclusive);
 
     // Pin the child directory too, so a swapped tests symlink cannot redirect the spec.
     process.chdir('tests');

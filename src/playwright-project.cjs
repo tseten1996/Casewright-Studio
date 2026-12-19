@@ -3,14 +3,17 @@ const { lstat, open } = require('node:fs/promises');
 const { join } = require('node:path');
 
 const template = {
-  'package.json': JSON.stringify({
+  'package.json': () => JSON.stringify({
     private: true,
     scripts: { test: 'playwright test' },
     devDependencies: { '@playwright/test': '1.62.1' },
   }, null, 2) + '\n',
-  'playwright.config.ts': `import { defineConfig } from '@playwright/test';
+  'playwright.config.ts': (baseURL) => `import { defineConfig } from '@playwright/test';
 
-export default defineConfig({ testDir: './tests' });
+export default defineConfig({
+  testDir: './tests',
+  use: { baseURL: ${JSON.stringify(baseURL)} },
+});
 `,
 };
 
