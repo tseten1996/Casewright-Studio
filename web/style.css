@@ -502,6 +502,20 @@ dialog code {
 .error:empty {
   display: none;
 }
+#browse, #picker:not(:empty) {
+  margin-top: 10px;
+}
+.folder-list {
+  display: grid;
+  gap: 4px;
+  max-height: 28vh;
+  overflow: auto;
+  margin: 8px 0;
+}
+.folder-list button {
+  text-align: left;
+  white-space: pre-wrap;
+}
 dialog textarea {
   font-family: var(--mono);
   font-size: 12px;
