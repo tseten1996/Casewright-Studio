@@ -48,9 +48,11 @@ function safeStep(raw) {
 }
 
 function checkData(data, key) {
+  const githubToken = process.env.CASEWRIGHT_GITHUB_TOKEN?.trim();
   const json = JSON.stringify(data);
   if (
     (key && json.includes(key)) ||
+    (githubToken && json.includes(githubToken)) ||
     /\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|Bearer\s+[\w.-]+|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)|https?:\/\//i.test(
       json,
     )

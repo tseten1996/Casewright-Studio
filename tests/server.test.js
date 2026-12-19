@@ -326,3 +326,12 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.match((await post(route, body, 400)).error, /recording failed/);
   assert.equal((await post(route, body)).url, '/demo');
 });
+
+test('request submission requires workspace headers and stays local', async t => {
+  const { post } = await workspace(t);
+  const body = { text: 'test the invoice approval flow' };
+  await post('/api/requests', body, 403, { origin: 'https://other.example.test' });
+  await post('/api/requests', body, 403, { 'x-casewright': null });
+  await post('/api/requests', { text: '  ' }, 400);
+  assert.deepEqual(await post('/api/requests', body), { received: true });
+});

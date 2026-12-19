@@ -421,3 +421,32 @@ test('a failed run links the verified GitHub change', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Pull request #22' })).toHaveAttribute('href', 'https://github.com/org/app/pull/22');
   await expect(page.getByRole('link', { name: 'Issue #13' })).toHaveAttribute('href', 'https://github.com/org/app/issues/13');
 });
+
+test('requests are received as plain text without changing the draft', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.line').first()).toBeVisible();
+  const preview = await page.locator('.line').allTextContents();
+  const requirement = await page.locator('#goal').inputValue();
+  const posts = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') posts.push(new URL(request.url()).pathname);
+  });
+  const input = page.getByLabel('Test request');
+  const status = page.locator('#request-status');
+  for (const blank of ['', '   ']) {
+    await input.fill(blank);
+    await page.getByRole('button', { name: 'Submit request' }).click();
+    await expect(status).toHaveText('Enter a request before submitting.');
+  }
+  const text = 'test the invoice approval flow <img src=x>';
+  await input.fill(text);
+  await input.press('Enter');
+  await expect(status).toHaveText('Request received — ' + text);
+  await expect(status.locator('img')).toHaveCount(0);
+  expect(posts).toEqual(['/api/requests']);
+  await expect(page.locator('#goal')).toHaveValue(requirement);
+  expect(await page.locator('.line').allTextContents()).toEqual(preview);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+});

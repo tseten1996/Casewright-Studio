@@ -83,6 +83,35 @@ async function api(route, data) {
   }
   return body;
 }
+const requestInput = $('request');
+const requestStatus = $('request-status');
+requestInput.oninput = () => {
+  requestStatus.textContent = '';
+};
+$('request-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if ($('send-request').disabled) return;
+  const text = requestInput.value.trim();
+  if (!text) {
+    requestStatus.textContent = 'Enter a request before submitting.';
+    requestInput.focus();
+    return;
+  }
+  $('send-request').disabled = true;
+  requestInput.readOnly = true;
+  requestStatus.textContent = 'Saving request…';
+  try {
+    await api('/api/requests', { text });
+    requestInput.value = '';
+    requestStatus.textContent = 'Request received — ' + text;
+  } catch (error) {
+    requestStatus.textContent = error.message;
+  } finally {
+    requestInput.readOnly = false;
+    $('send-request').disabled = false;
+  }
+};
+
 function toast(text) {
   $('toast').textContent = text;
   $('toast').hidden = false;
