@@ -1,3 +1,4 @@
+import project from './playwright-project.cjs';
 import { fork } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -19,7 +20,8 @@ export async function destination(folder, title) {
   }
   if (!info.isDirectory()) throw new Error('Choose a folder, not a file.');
   const name = fileName(title) + '.spec.ts';
-  return { directory, name, path: join(directory, name), dev: String(info.dev), ino: String(info.ino) };
+  const setup = await project.inspect(directory);
+  return { directory, setup, name, path: join(directory, 'tests', name), dev: String(info.dev), ino: String(info.ino) };
 }
 
 // Node has no openat. Give a short-lived writer its own working directory so
@@ -33,6 +35,8 @@ export function saveSpec(target, code) {
     child.once('error', failed);
     child.once('exit', (status) => {
       if (status === 0) resolve();
+      else if (status === 3)
+        reject(Object.assign(new Error('The destination changed. Review the path again.'), { status: 409 }));
       else if (status === 2)
         reject(Object.assign(new Error('A file already exists at this path. Nothing was overwritten.'), { status: 409 }));
       else failed();

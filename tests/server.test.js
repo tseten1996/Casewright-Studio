@@ -334,7 +334,7 @@ test('spec saves require matching approval and a one-use destination confirmatio
   const { get, post } = await workspace(t);
   const folder = await temporaryFolder(t);
   const plan = { ...await get('/sample.json'), title: '../../Example' };
-  const path = join(folder, 'example.spec.ts');
+  const path = join(folder, 'tests', 'example.spec.ts');
   await post('/api/spec-path', { plan, folder }, 403);
   await post('/api/save-spec', { plan, confirm: true }, 403);
   const { token, code } = await post('/api/approve', { plan, reviewed: true });
@@ -342,13 +342,20 @@ test('spec saves require matching approval and a one-use destination confirmatio
   await post('/api/spec-path', { ...request, folder: folder + '/../' }, 400);
   const review = await post('/api/spec-path', request);
   assert.equal(review.path, path);
-  const save = { plan, token, confirmation: review.confirmation, confirm: true };
+  assert.equal(review.createProject, true);
+  const save = { plan, token, confirmation: review.confirmation, confirm: true, createProject: true };
+  await post('/api/save-spec', { ...save, createProject: false }, 403);
   await post('/api/save-spec', { ...save, plan: { ...plan, title: 'Edited' } }, 403);
   await post('/api/save-spec', { ...save, confirm: false }, 403);
   await post('/api/save-spec', { ...save, confirmation: 'wrong' }, 403);
   assert.deepEqual(await readdir(folder), []);
   await post('/api/save-spec', { ...save, code: 'untrusted' });
   assert.equal(await readFile(path, 'utf8'), code);
+  assert.deepEqual((await readdir(folder)).sort(), ['package.json', 'playwright.config.ts', 'tests']);
+  const pkg = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.test, 'playwright test');
+  assert.ok(pkg.devDependencies['@playwright/test']);
+  assert.match(await readFile(join(folder, 'playwright.config.ts'), 'utf8'), /testDir: '.\/tests'/);
   await post('/api/save-spec', save, 403);
   writeFileSync(path, 'preserve');
   const next = await post('/api/spec-path', request);
@@ -372,6 +379,8 @@ test('spec saves refuse symlink files and swapped directories', async (t) => {
   const outside = join(root, 'outside');
   await mkdir(folder);
   await mkdir(outside);
+  await mkdir(join(folder, 'tests'));
+  writeFileSync(join(folder, 'playwright.config.js'), 'throw new Error()');
   const plan = await get('/sample.json');
   const { token } = await post('/api/approve', { plan, reviewed: true });
   const request = { plan, token, folder };
@@ -393,4 +402,41 @@ test('request submission requires workspace headers and stays local', async t =>
   await post('/api/requests', body, 403, { 'x-casewright': null });
   await post('/api/requests', { text: '  ' }, 400);
   assert.deepEqual(await post('/api/requests', body), { received: true });
+});
+
+test('project review preserves manifests and detects existing projects without executing them', async t => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const { token, code } = await post('/api/approve', { plan, reviewed: true });
+  for (const kind of ['package', 'config', 'unrelated']) {
+    const folder = await temporaryFolder(t);
+    const manifest = kind === 'package' ? '{"dependencies":{"@playwright/test":"*"}}' : '{"private":true}';
+    writeFileSync(join(folder, 'package.json'), manifest);
+    if (kind === 'config') writeFileSync(join(folder, 'playwright.config.mjs'), 'throw new Error()');
+    const review = await post('/api/spec-path', { plan, token, folder });
+    assert.equal(review.createProject, kind === 'unrelated');
+    assert.deepEqual(review.files, kind === 'unrelated' ? ['playwright.config.ts'] : []);
+    await post('/api/save-spec', { plan, token, confirm: true, confirmation: review.confirmation, createProject: review.createProject });
+    assert.equal(await readFile(review.path, 'utf8'), code);
+    assert.equal(await readFile(join(folder, 'package.json'), 'utf8'), manifest);
+    assert.equal((await readdir(folder)).includes('playwright.config.ts'), kind === 'unrelated');
+  }
+});
+
+test('project creation refuses changes after review and symlinked tests directories', async t => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const outside = await temporaryFolder(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const request = { plan, token, folder };
+  const { confirmation } = await post('/api/spec-path', request);
+  writeFileSync(join(folder, 'package.json'), '{}');
+  await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true }, 409);
+  assert.deepEqual(await readdir(folder), ['package.json']);
+  const next = await post('/api/spec-path', request);
+  await symlink(outside, join(folder, 'tests'));
+  await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, createProject: true }, 400);
+  await post('/api/spec-path', request, 400);
+  assert.deepEqual(await readdir(outside), []);
 });

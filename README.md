@@ -61,7 +61,9 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 
 End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 
-After approval, choose **Save to folder** and enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then click **Save spec**. Studio uses the same filename and TypeScript as **Export test**. It refuses existing files and applies the same sensitive-data checks as saved projects. To resolve a conflict, choose another folder or change the title and approve again. Studio does not create a Playwright project.
+After approval, choose **Save to folder** and enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then confirm the save into `tests/`. Studio uses the same filename and TypeScript as **Export test**. It refuses existing files and applies the same sensitive-data checks as saved projects. To resolve a conflict, choose another folder or change the title and approve again.
+
+Studio recognizes a Playwright config file or an `@playwright/test` dependency in package.json. Otherwise, **Create project and save** adds a fixed playwright.config.ts and a package.json if missing. Studio creates the tests directory if needed. Existing manifests stay unchanged, so you may need to add `@playwright/test` yourself. Studio never runs an initializer, installs dependencies, commits, or pushes during export.
 
 ## Scope and privacy
 
