@@ -408,8 +408,9 @@ test('request submission requires workspace headers and stays local', async t =>
 });
 
 test('confidence counts only completed runs under the saved approval', async t => {
+  let healthyPasses = true;
   const { get, post } = await workspace(t, undefined, {
-    runner: async (_, base, faulty) => ({ passed: !faulty }),
+    runner: async (_, base, faulty) => ({ passed: !faulty && healthyPasses }),
   });
   const plan = await get('/sample.json');
   const { token } = await post('/api/approve', { plan, reviewed: true });
@@ -417,12 +418,30 @@ test('confidence counts only completed runs under the saved approval', async t =
   await post('/api/compare', body);
   const saved = await post('/api/knowledge/save', { ...body, runs: { clean: 99, failures: 0 } });
   const counts = async () => (await post('/api/knowledge/read', saved)).runs;
-  assert.deepEqual(await counts(), { clean: 1, failures: 1 });
+  assert.deepEqual(await counts(), { clean: 1, failures: 0, expectedFaultyFailures: 1 });
   await post('/api/compare', body);
-  assert.deepEqual(await counts(), { clean: 2, failures: 2 });
+  assert.deepEqual(await counts(), { clean: 2, failures: 0, expectedFaultyFailures: 2 });
+  healthyPasses = false;
+  await post('/api/compare', body);
+  assert.deepEqual(await counts(), { clean: 2, failures: 2, expectedFaultyFailures: 2 });
   const other = await post('/api/approve', { plan, reviewed: true });
   await post('/api/compare', { plan, token: other.token, ...saved });
-  assert.deepEqual(await counts(), { clean: 2, failures: 2 });
+  assert.deepEqual(await counts(), { clean: 2, failures: 2, expectedFaultyFailures: 2 });
+});
+
+test('a completed healthy failure counts even if the faulty run is interrupted', async t => {
+  const { get, post } = await workspace(t, undefined, {
+    runner: async (_, base, faulty) => {
+      if (faulty) throw new Error('Interrupted');
+      return { passed: false };
+    },
+  });
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const saved = await post('/api/knowledge/save', { plan, token });
+  await post('/api/compare', { plan, token }, 400);
+  const { runs } = await post('/api/knowledge/read', saved);
+  assert.deepEqual(runs, { clean: 0, failures: 1, expectedFaultyFailures: 0 });
 });
 
 test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {

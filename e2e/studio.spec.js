@@ -175,6 +175,8 @@ test('compare, repair missed coverage offline, review again and detect the regre
   await approve(page);
   await compare.click();
   await expect(report).toContainText('Only the faulty build failed', { timeout: 55000 });
+  await expect(page.locator('#workflow-confidence')).toHaveText(
+    'Confidence: 100% · 1 clean run · 0 failures · 1 expected faulty-build failure excluded');
   await expect(report).toContainText('Expected 0 matching elements, received 1.');
 });
 
