@@ -284,9 +284,16 @@ test('tampered steps and credentials cannot enter a request draft', t => {
   t.after(() => { db.close(); store.close(); });
   store.saveKnowledge(plan);
   db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc')");
-  assert.throws(() => store.submitRequest('license'), /credentials/);
+  const rejected = store.submitRequest('license');
+  assert.equal(rejected.skipped, 1);
+  assert.deepEqual(rejected.matches, []);
+  assert.equal(rejected.draft, undefined);
   db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate')");
-  assert.throws(() => store.submitRequest('license'), /supported action/);
+  const valid = store.saveKnowledge(plan);
+  const result = store.submitRequest('license');
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.matches, [{ ...valid, title: plan.title }]);
+  assert.deepEqual(result.draft.sources, [{ ...valid }]);
 });
 
 test('workflow summaries expose only issue metadata supplied by the server for that version', t => {

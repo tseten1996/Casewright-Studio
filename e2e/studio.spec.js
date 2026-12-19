@@ -587,9 +587,25 @@ test('request results show saved titles as text and clear on a new search', asyn
   await expect(page.locator('#preview')).toContainText(title);
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#save-spec')).toBeHidden();
+  await input.fill('Invoice again');
+  await input.press('Enter');
+  await expect(page.locator('#goal')).toHaveValue('Invoice again');
   await page.locator('#name').fill('Edited invoice');
   await expect(page.locator('#preview')).toContainText('Edited invoice');
   await approve(page);
+  let submissions = 0;
+  page.on('request', request => {
+    if (request.url().endsWith('/api/requests')) submissions++;
+  });
+  await input.fill('Invoice review');
+  await input.press('Enter');
+  await page.locator('#cancel').click();
+  await expect(page.locator('#name')).toHaveValue('Edited invoice');
+  await results.getByRole('button', { name: 'Load matching draft' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.locator('#goal')).toHaveValue('Invoice review');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  expect(submissions).toBe(1);
   await input.fill('Renew subscription');
   await expect(results).toBeEmpty();
   await input.press('Enter');
