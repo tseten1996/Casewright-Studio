@@ -412,7 +412,7 @@ function renderSteps() {
           name = locator.name,
           kind = locator.role || locator.by;
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = kind + (name ? ' · ' + name : '');
+        const target = [kind, name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
           String(i + 1).padStart(2, '0') +
@@ -504,6 +504,10 @@ function options(entries, selected) {
     )
     .join('');
 }
+function positionLabel({ position }) {
+  return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
+}
+
 function editStep(index) {
   const old = steps[index],
     loc = old?.locator || { by: 'role', role: 'button', name: '' };
@@ -520,12 +524,15 @@ function editStep(index) {
       options(Object.fromEntries(info.roles.map((x) => [x, x])), loc.role) +
       '</select></label>' +
       '<label>Target name<input id="loc" maxlength="512" autocomplete="off"></label>' +
+      '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
       '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
     async () => {
       const locator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
+      const position = $('position').value;
+      if (position) locator.position = position === 'first' ? position : Number(position);
       const step = { action: $('action').value, locator };
       if (old?.provenance) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
@@ -535,6 +542,7 @@ function editStep(index) {
     },
   );
   $('loc').value = loc.name;
+  $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
   function update() {
     const action = $('action').value,
@@ -545,7 +553,7 @@ function editStep(index) {
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
       action === 'press'
-        ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
+        ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
         : action === 'count'
           ? 'Enter the expected number of matches.'
           : 'Use synthetic values. Do not enter passwords or personal information.';
@@ -835,7 +843,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value }) =>
-        [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
+        [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
       preview.textContent = [plan.title, plan.url, '', 'Steps',

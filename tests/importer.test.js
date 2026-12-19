@@ -108,7 +108,7 @@ test('rejects rather than skips unsupported statements at their source line', ()
   for (const statement of [
     "await page.goto('/demo');",
     "await page.locator('.card').click();",
-    "await page.getByRole('button').first().click();",
+    "await page.getByRole('button').first(1).click();",
     "await page.getByRole('fieldset').click();",
     'await page.getByText(/NOT_PUBLIC/).click();',
     "await page.getByText('Save').click({ force: true });",
@@ -209,4 +209,25 @@ test('recorder assertions reject expressions, optional chains and extra argument
     assert.throws(() => parseRecording(`await expect(page.getByTestId('form'))${prefix}${assertion};`), /Line 1/);
   }
   assert.throws(() => parseRecording("await expect(page.locator(getSecret())).toMatchAriaSnapshot('x');"), /Line 1/);
+});
+
+test('positions survive compilation and distinguish repeated targets', () => {
+  const { steps } = parseRecording(`
+    await page.getByTestId('item').nth(2).press('ControlOrMeta+a');
+    await expect(page.getByTestId('item').first()).toBeVisible();
+  `);
+  assert.deepEqual(steps.map(step => step.provenance.targetId), [1, 2]);
+  const spec = compilePlan({ title: 'Items', url: '/demo', steps });
+  assert.match(spec, /\.nth\(2\)\.press\("ControlOrMeta\+a"\)/);
+  assert.match(spec, /\.first\(\)\)\.toBeVisible\(\)/);
+});
+
+test('only literal positions and supported shortcuts are accepted', () => {
+  for (const suffix of [
+    'nth().click()', 'nth(-1).click()', 'nth(1.2).click()', 'nth(9007199254740992).click()',
+    'nth(getIndex()).click()', 'nth(1, 2).click()', 'first().nth(0).click()',
+    "press('ControlOrMeta+')", "press('Shift+Shift+a')", "press('Other+a')", 'press(getKey())',
+  ]) {
+    assert.throws(() => parseRecording(`await page.getByText('Item').${suffix};`), /^Error: Line 1:/);
+  }
 });

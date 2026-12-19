@@ -27,6 +27,16 @@ export const roles = Object.freeze([
 ]);
 
 const keys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
+const modifiers = ['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift'];
+
+export function supportedKey(value) {
+  const parts = value.split('+');
+  const key = parts.pop();
+  if (!parts.length) return keys.includes(key);
+  return (keys.includes(key) || /^[a-zA-Z0-9]$/.test(key)) &&
+    parts.every(part => modifiers.includes(part)) && new Set(parts).size === parts.length;
+}
+
 const operations = {
   click: { method: 'click' },
   fill: { method: 'fill', value: true },
@@ -94,17 +104,25 @@ export function validateUrl(input) {
 
 function validateLocator(input) {
   const byRole = ownValue(input, 'by') === 'role';
-  object(input, 'Locator', byRole ? ['by', 'role', 'name'] : ['by', 'name']);
+  const fields = byRole ? ['by', 'role', 'name'] : ['by', 'name'];
+  const positioned = Object.hasOwn(input ?? {}, 'position');
+  if (positioned) fields.push('position');
+  object(input, 'Locator', fields);
   const { by, name } = input;
   string(name, 'Locator name', { empty: byRole && name === '' });
+  const locator = byRole ? { by, role: input.role, name } : { by, name };
+  if (positioned) {
+    const position = input.position;
+    if (position !== 'first' && !(Number.isSafeInteger(position) && position >= 0))
+      throw new Error('Locator position must be first or a nonnegative safe integer.');
+    locator.position = position;
+  }
   if (byRole) {
     if (!roles.includes(input.role)) throw new Error('Choose a supported accessibility role.');
-    return { by, role: input.role, name };
-  }
-  if (!['label', 'text', 'testId'].includes(by)) {
+  } else if (!['label', 'text', 'testId'].includes(by)) {
     throw new Error('Locate by role, label, text or testId.');
   }
-  return { by, name };
+  return locator;
 }
 
 export function recordingEnvironment(start) {
@@ -148,8 +166,8 @@ export function validateStep(input) {
   if (!needsValue) return step;
 
   const value = string(input.value, 'Value', { empty: action === 'fill' || action === 'value' });
-  if (action === 'press' && !keys.includes(value)) {
-    throw new Error(`Choose one of these keys: ${keys.join(', ')}.`);
+  if (action === 'press' && !supportedKey(value)) {
+    throw new Error(`Choose a supported key or a shortcut such as ControlOrMeta+a.`);
   }
   if (action === 'count') {
     if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -209,7 +227,9 @@ function compileLocator({ by, role, name }) {
 
 function compileStep({ action, locator, value }) {
   const operation = operations[action];
-  const target = compileLocator(locator);
+  const { position } = locator;
+  const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
+  const target = compileLocator(locator) + suffix;
   const receiver = operation.assertion ? `expect(${target})` : target;
   const argument = operation.value ? quote(action === 'count' ? Number(value) : value) : '';
   return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
@@ -232,10 +252,12 @@ export function compilePlan(input) {
 export async function performStep(page, expect, input) {
   const { action, locator, value } = validateStep(input);
   const { by, role, name } = locator;
-  const target = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
+  const base = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
     : by === 'testId' ? page.getByTestId(name)
     : by === 'label' ? page.getByLabel(name, { exact: true })
     : page.getByText(name, { exact: true });
+  const { position } = locator;
+  const target = position === undefined ? base : position === 'first' ? base.first() : base.nth(position);
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
   const args = operation.value ? [action === 'count' ? Number(value) : value] : [];
