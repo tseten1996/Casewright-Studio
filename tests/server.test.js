@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { EventEmitter, once } from 'node:events';
 import { request } from 'node:http';
 import test from 'node:test';
 import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t, target, { runner, provider } = {}) {
+async function workspace(t, target, { runner, provider, launch } = {}) {
   const previous = { ...process.env };
   delete process.env.MODEL_BASE_URL;
   if (provider) {
@@ -25,7 +26,7 @@ async function workspace(t, target, { runner, provider } = {}) {
     assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer(':memory:', target, runner).listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner, launch).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -277,4 +278,50 @@ test('a provider failure consumes one revision while a concurrent busy response 
   assert.equal((await post('/api/revise', first, 403)).revisionConsumed, false);
   const invalid = await post('/api/revise', { ...second, requirement: '' }, 400);
   assert.match(invalid.error, /Enter a requirement/);
+});
+
+test('recording guards, exclusive launch, importer errors and recovery', async (t) => {
+  const started = Promise.withResolvers();
+  const child = new EventEmitter();
+  let launches = 0;
+  const { post } = await workspace(t, undefined, {
+    launch(command, args, options) {
+      launches++;
+      const file = args[args.indexOf('-o') + 1];
+      t.after(() => unlinkSync(file));
+      started.resolve({ command, args, options, file });
+      if (launches === 2) queueMicrotask(() => child.emit('close', 1));
+      if (launches === 3) {
+        writeFileSync(file, "await page.goto('/demo');");
+        queueMicrotask(() => child.emit('close', 0));
+      }
+      return child;
+    },
+  });
+  const body = { url: '/demo' };
+  process.env.MODEL_API_KEY = 'synthetic';
+  const route = '/api/record';
+  await post(route, body, 403, { origin: 'https://other.test' });
+  await post(route, body, 403, { 'x-casewright': null });
+  await post(route, { ...body, path: 'examples/recording.txt' }, 400);
+  for (const url of ['https://user:pass@example.test', 'file:///tmp', 'https://example.test/?q=1', 'https://example.test/#x'])
+    await post(route, { url }, 400);
+  assert.equal(launches, 0);
+  const pending = post(route, body, 400);
+  const { command, args, options, file } = await started.promise;
+  assert.equal(command, process.execPath);
+  assert.deepEqual(args.slice(1, -1), ['codegen', '--target=playwright-test', '-o', file]);
+  assert.match(args.at(-1), /^http:\/\/127\.0\.0\.1:\d+\/demo$/);
+  assert.equal(options.env.MODEL_API_KEY, undefined);
+  assert.equal(options.shell, false);
+  assert.match((await post(route, body, 409)).error, /already in progress/);
+  writeFileSync(file, "await page.goto('/demo');\nawait page.locator('x').click();");
+  // A different file at the same path must never become the imported source.
+  renameSync(file, file + '.original');
+  t.after(() => unlinkSync(file + '.original'));
+  writeFileSync(file, "await page.goto('/demo');");
+  child.emit('close', 0);
+  assert.match((await pending).error, /Line 2/);
+  assert.match((await post(route, body, 400)).error, /recording failed/);
+  assert.equal((await post(route, body)).url, '/demo');
 });

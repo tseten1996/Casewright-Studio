@@ -186,7 +186,7 @@ function sync() {
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
-  $('projects').disabled = busy;
+  $('record').disabled = $('projects').disabled = busy;
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
   $('badge').classList.toggle('ok', approved);
@@ -422,24 +422,40 @@ $('open').onclick = () => {
         await api('/api/preview', { plan: saved });
         load(saved, requirement, notes ? [notes] : []);
       } else {
-        const data = await api('/api/import', { source: raw });
-        if (data.url === location.origin + '/demo') data.url = '/demo';
-        if (!data.title) data.title = 'Imported workflow';
-        load(data, '', data.warnings);
+        loadRecording(await api('/api/import', { source: raw }));
       }
       toast('Imported as a draft. Review each step.');
     },
   );
 };
-$('record').onclick = () =>
+function loadRecording(data) {
+  if (data.url === location.origin + '/demo') data.url = '/demo';
+  if (!data.title) data.title = 'Imported workflow';
+  load(data, '', data.warnings);
+}
+$('record').onclick = () => {
   dialog(
     'Record with Playwright',
-    '<p>In a second terminal, run this from the project folder. Replace the sample URL with your test site if needed.</p><code>npm run record -- ' +
-      location.origin +
-      '/demo</code>' +
-      '<p>Interact with the browser and add assertions in the Inspector. Close it, then choose <strong>Import</strong> in Studio and select the new TypeScript file in <strong>recordings/</strong>.</p>' +
-      '<p>Use synthetic data. The raw file stays on your computer until you delete it.</p>',
+    '<label>Recording URL<input id="record-url" required /></label>' +
+      '<p>Use synthetic data. The raw file stays in recordings/ until you delete it.</p>' +
+      '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>' +
+      '<p id="record-status" role="status"></p>',
+    'Start recording',
+    async () => {
+      const input = $('record-url');
+      input.disabled = $('close').disabled = $('cancel').disabled = true;
+      $('record-status').textContent = 'Recording in progress. Close Playwright to import your draft.';
+      try {
+        loadRecording(await api('/api/record', { url: input.value.trim() }));
+        toast('Recording imported as a draft. Review each step.');
+      } finally {
+        input.disabled = $('close').disabled = $('cancel').disabled = false;
+        $('record-status').textContent = '';
+      }
+    },
   );
+  $('record-url').value = plan().url || '/demo';
+};
 $('guide').onclick = () =>
   dialog(
     'Try the sample',
