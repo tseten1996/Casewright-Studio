@@ -21,26 +21,36 @@ export async function destination(folder, title) {
   if (!info.isDirectory()) throw new Error('Choose a folder, not a file.');
   const name = fileName(title) + '.spec.ts';
   const setup = await project.inspect(directory);
-  return { directory, setup, name, path: join(directory, 'tests', name), dev: String(info.dev), ino: String(info.ino) };
+  const target = { directory, setup, name, path: join(directory, 'tests', name), dev: String(info.dev), ino: String(info.ino) };
+  if (setup.testsId) target.existing = await writer(target, { review: true });
+  return target;
 }
 
 // Node has no openat. Give a short-lived writer its own working directory so
 // replacing an ancestor after the identity check cannot redirect the write.
 export function saveSpec(target, code, baseURL) {
+  return writer(target, { code, baseURL });
+}
+
+function writer(target, action) {
   return new Promise((resolve, reject) => {
     const child = fork(new URL('./spec-writer.cjs', import.meta.url), [], {
       cwd: target.directory, env: {}, execArgv: [],
     });
     const failed = () => reject(new Error('Could not save. Check the folder and its permissions.'));
     child.once('error', failed);
+    let result;
+    child.once('message', message => { result = message; });
     child.once('exit', (status) => {
-      if (status === 0) resolve();
+      if (status === 0 && (!action.review || result !== undefined)) resolve(result);
+      else if (status === 4)
+        reject(new Error('Choose a regular UTF-8 spec file up to 1 MiB without links.'));
       else if (status === 3)
         reject(Object.assign(new Error('The destination changed. Review the path again.'), { status: 409 }));
       else if (status === 2)
         reject(Object.assign(new Error('A file already exists at this path. Nothing was overwritten.'), { status: 409 }));
       else failed();
     });
-    child.send({ ...target, code, baseURL }, (error) => { if (error) failed(); });
+    child.send({ ...target, ...action }, (error) => { if (error) failed(); });
   });
 }

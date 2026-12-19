@@ -483,11 +483,19 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    await page.getByRole('button', { name: 'Delete step 5' }).click();
+    await expect(save).toBeHidden();
+    await approve(page);
+    const updated = await download(page, 'Export test');
     await review();
-    await page.getByRole('button', { name: 'Save spec', exact: true }).click();
-    await expect(page.locator('#error')).toContainText('already exists');
-    await expect(page.getByLabel('Destination folder')).toHaveValue(folder);
+    await expect(page.locator('#spec-diff')).toContainText(/-.*toHaveCount/);
     expect(await readFile(path, 'utf8')).toBe(exported);
+    await page.locator('#cancel').click();
+    expect(await readFile(path, 'utf8')).toBe(exported);
+    await review();
+    await page.getByRole('button', { name: 'Replace spec', exact: true }).click();
+    await expect(page.locator('#dialog')).toBeHidden();
+    expect(await readFile(path, 'utf8')).toBe(updated);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
