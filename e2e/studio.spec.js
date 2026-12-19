@@ -89,6 +89,26 @@ test('a codegen import can be extended and saved, then reopened without approval
   await expect(page.locator('#runs')).toContainText('your own app');
 });
 
+test('hover and double-click import as editable draft steps', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/pointer-recording.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li')).toHaveCount(3);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+
+  for (const [index, action] of ['hover', 'dblclick'].entries()) {
+    await page.locator(`[data-edit="${index}"]`).click();
+    await expect(page.locator('#action')).toHaveValue(action);
+    await page.locator('#loc').fill('Add driver');
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(`name: "Add driver", exact: true }).${action}()`);
+  }
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});
+
 test('unsupported imports and incomplete recordings stay unapproved', async ({ page }) => {
   await page.goto('/');
   await page.locator('#open').click();

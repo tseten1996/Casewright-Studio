@@ -29,6 +29,8 @@ export const roles = Object.freeze([
 const keys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
 const operations = {
   click: { method: 'click' },
+  dblclick: { method: 'dblclick' },
+  hover: { method: 'hover' },
   fill: { method: 'fill', value: true },
   press: { method: 'press', value: true },
   check: { method: 'check' },

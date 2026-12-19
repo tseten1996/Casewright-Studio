@@ -38,7 +38,7 @@ test('Reject a driver without a license number', async ({ page }) => {
 | --- | --- |
 | Navigation | One optional initial `page.goto` with an absolute HTTP(S) URL or `/demo`. Review the starting page after query and fragment removal. |
 | Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. |
-| Actions | `click()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
+| Actions | `click()`, `dblclick()`, `hover()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
 | Checks | `toBeVisible()`, `toBeChecked()`, `toHaveText(string)`, `toHaveValue(string)`, `toHaveCount(integer)`. Studio converts `toContainText` to a full text check and warns you to review the expected string. |
 | Limits | Up to 80 steps, a 160-character title and 512 characters per string. The importer caps source at 200,000 characters. The server also limits the JSON request to 256 KiB. |
 

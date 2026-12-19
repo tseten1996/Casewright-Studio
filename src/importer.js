@@ -12,6 +12,8 @@ const targets = new Map([
 ]);
 const actions = new Map([
   ['click', 'click'],
+  ['dblclick', 'dblclick'],
+  ['hover', 'hover'],
   ['fill', 'fill'],
   ['press', 'press'],
   ['check', 'check'],

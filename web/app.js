@@ -38,6 +38,8 @@ const escapeHTML = (s) =>
   );
 const actions = {
   click: 'Click',
+  dblclick: 'Double-click',
+  hover: 'Hover',
   fill: 'Fill',
   press: 'Press',
   check: 'Check',
