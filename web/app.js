@@ -501,7 +501,8 @@ $('open').onclick = () => {
     async () => {
       const file = $('file').files[0];
       if (file?.size > 250000) throw new Error('Choose a file smaller than 250 KB.');
-      const raw = ($('source').value || (await file?.text()) || '').trim();
+      const source = $('source').value || (await file?.text()) || '';
+      const raw = source.trim();
       if (!raw) throw new Error('Select a file or paste a recording.');
       if (raw.startsWith('{')) {
         let data;
@@ -525,7 +526,7 @@ $('open').onclick = () => {
         await api('/api/preview', { plan: saved });
         load(saved, requirement, notes ? [notes] : []);
       } else {
-        loadRecording(await api('/api/import', { source: raw }));
+        loadRecording(await api('/api/import', { source }));
       }
       toast('Imported as a draft. Review each step.');
     },

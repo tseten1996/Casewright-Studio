@@ -183,3 +183,42 @@ test('saved provenance is strictly validated before use', () => {
     assert.throws(() => compilePlan(plan), /provenance/);
   }
 });
+
+test('reports unsupported lines in source order without executing or echoing the recording', () => {
+  const source = `import './NOT_PUBLIC.js';
+test('Review', async ({ page }) => {
+  globalThis.importerRanUntrustedInput = true;
+  ${click}
+
+  await page.getByLabel('Password').fill(getSecret('NOT_PUBLIC'));
+  await page.waitForTimeout(100);
+});
+customHelper();`;
+  assert.throws(() => parseRecording(source), {
+    message: [
+      'Line 1: Only named test and expect imports from @playwright/test are supported.',
+      'Line 3: Expected an awaited action or assertion. Remove custom logic.',
+      'Line 6: Use a string literal without expressions.',
+      'Line 7: Unsupported action or assertion.',
+      'Line 9: Unexpected statement after test.',
+    ].join('\n'),
+  });
+  assert.equal(globalThis.importerRanUntrustedInput, undefined);
+});
+
+test('combines syntax errors and unsupported raw statements once per line', () => {
+  const source = `const a = ;\n${click}\nhelper(); other();\nconst b = ;`;
+  assert.throws(() => parseRecording(source), {
+    message: 'Line 1: Invalid TypeScript syntax.\n' +
+      'Line 3: Expected an awaited action or assertion. Remove custom logic.\n' +
+      'Line 4: Invalid TypeScript syntax.',
+  });
+});
+
+test('reports unsupported actions inside rejected test wrappers', () => {
+  const source = `test('Review', async ({ page, context }) => {
+    await page.waitForTimeout(500);
+    await page.locator('.card').click();
+  });`;
+  assert.throws(() => parseRecording(source), /^Error: Line 1:.*\nLine 2:.*\nLine 3:/);
+});

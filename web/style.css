@@ -496,6 +496,7 @@ dialog code {
   margin-top: 23px;
 }
 .error {
+  white-space: pre-line;
   padding: 9px 12px;
   border-radius: 8px;
 }

@@ -31,10 +31,17 @@ const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'cou
 const isId = (node, name) => ts.isIdentifier(node) && node.text === name;
 const isCall = (node) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments;
 
+class RecordingError extends Error {
+  constructor(line, message) {
+    super(message);
+    this.line = line;
+  }
+}
+
 function fail(node, message) {
   const file = node.getSourceFile();
   const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
-  throw new Error(`Line ${line + 1}: ${message}`);
+  throw new RecordingError(line + 1, message);
 }
 
 function literal(node, max = 512) {
@@ -157,7 +164,7 @@ function stepFrom(call, warnings) {
   return { action, locator, value };
 }
 
-function testBody(call) {
+function testTitle(call) {
   const [title, fn] = call.arguments;
   if (
     call.arguments.length !== 2 ||
@@ -192,7 +199,7 @@ function testBody(call) {
   ) {
     fail(fixture, 'Use the page fixture without aliases or defaults.');
   }
-  return { title: literal(title, 160), statements: fn.body.statements };
+  return literal(title, 160);
 }
 
 function checkImport(node) {
@@ -225,13 +232,48 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
   } catch {
     throw new Error('Line 1: Cannot parse the recording. Simplify nested expressions.');
   }
-  if (file.parseDiagnostics.length) {
-    const { line } = file.getLineAndCharacterOfPosition(file.parseDiagnostics[0].start ?? 0);
-    throw new Error(`Line ${line + 1}: Invalid TypeScript syntax.`);
+  const errors = new Map();
+  for (const diagnostic of file.parseDiagnostics) {
+    const { line } = file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+    errors.set(line + 1, 'Invalid TypeScript syntax.');
   }
+
+  // Recover only at statement boundaries. Never expose source text or unexpected errors.
+  function validateStatements(statements, validate) {
+    for (const node of statements) {
+      try {
+        validate(node);
+      } catch (error) {
+        if (!(error instanceof RecordingError)) throw error;
+        if (!errors.has(error.line)) errors.set(error.line, error.message);
+      }
+    }
+  }
+
+  function readActions(statements) {
+    const warnings = new Set();
+    const steps = [];
+    let url = '';
+    validateStatements(statements, (node) => {
+      if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
+        fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
+      }
+      const call = unpack(node.expression.expression);
+      if (isId(call.receiver, 'page') && call.method === 'goto') {
+        if (url || steps.length || call.args.length !== 1)
+          fail(node, 'Use one initial page.goto with a literal URL.');
+        url = startUrl(call.args[0], warnings);
+      } else {
+        if (steps.length >= 80) fail(node, 'Split recordings longer than 80 steps.');
+        steps.push(stepFrom(call, warnings));
+      }
+    });
+    return { steps, url, warnings };
+  }
+
   const body = [];
   let wrapped;
-  for (const node of file.statements) {
+  validateStatements(file.statements, (node) => {
     if (ts.isImportDeclaration(node) && !body.length && !wrapped) {
       checkImport(node);
     } else if (
@@ -239,29 +281,22 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
       isCall(node.expression) &&
       isId(node.expression.expression, 'test')
     ) {
+      // Inspect recognizable test bodies even if the wrapper itself is rejected.
+      const callback = node.expression.arguments[1];
+      const actions = callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)
+        ? readActions(callback.body.statements)
+        : undefined;
       if (wrapped || body.length) fail(node, 'Import one test at a time without extra statements.');
-      wrapped = testBody(node.expression);
+      wrapped = { title: testTitle(node.expression), ...actions };
     } else {
       if (wrapped) fail(node, 'Unexpected statement after test.');
       body.push(node);
     }
-  }
-  const warnings = new Set();
-  const steps = [];
-  let url = '';
-  for (const node of wrapped?.statements ?? body) {
-    if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
-      fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
-    }
-    const call = unpack(node.expression.expression);
-    if (isId(call.receiver, 'page') && call.method === 'goto') {
-      if (url || steps.length || call.args.length !== 1)
-        fail(node, 'Use one initial page.goto with a literal URL.');
-      url = startUrl(call.args[0], warnings);
-    } else {
-      if (steps.length >= 80) fail(node, 'Split recordings longer than 80 steps.');
-      steps.push(stepFrom(call, warnings));
-    }
+  });
+  const { steps, url, warnings } = wrapped ?? readActions(body);
+  if (errors.size) {
+    const lines = [...errors.keys()].sort((a, b) => a - b);
+    throw new Error(lines.map((line) => `Line ${line}: ${errors.get(line)}`).join('\n'));
   }
   if (!steps.length && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
   // Identify repeated targets within this session without retaining any locator text or values.

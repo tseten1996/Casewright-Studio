@@ -21,7 +21,7 @@ The command opens the [Playwright test generator](https://playwright.dev/docs/co
 
 ## Accepted recording format
 
-The importer reads the TypeScript syntax tree without loading imports or running recording code. Supply one test as shown below, or just the awaited lines inside the callback. Comments are ignored. Other executable statements produce an error with a line number.
+The importer reads the TypeScript syntax tree without loading imports or running recording code. Supply one test as shown below, or just the awaited lines inside the callback. Comments are ignored.
 
 ```ts
 import { test, expect } from '@playwright/test';
@@ -46,7 +46,7 @@ An action-only recording is a draft. Add an assertion after the last action befo
 
 ## When import stops
 
-Check the indicated line. Split multiple tests into separate recordings. For chained locators, CSS, XPath, regular expressions, dynamic inputs, negative assertions, custom helpers, popups, frames or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
+Studio lists unsupported statements by line number in source order, with one explanation per affected line. It rejects the entire recording without running it or creating a partial draft. Fix the listed lines and import again. Split multiple tests into separate recordings. For chained locators, CSS, XPath, regular expressions, dynamic inputs, negative assertions, custom helpers, popups, frames or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
 
 URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.
 
