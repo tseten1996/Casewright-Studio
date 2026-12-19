@@ -44,8 +44,8 @@ export async function destination(folder, title) {
 
 // Node has no openat. Give a short-lived writer its own working directory so
 // replacing an ancestor after the identity check cannot redirect the write.
-export function saveSpec(target, code, baseURL) {
-  return writer(target, { code, baseURL });
+export function saveSpec(target, code, baseURL, initGit = false) {
+  return writer(target, { code, baseURL, initGit });
 }
 
 function writer(target, action) {
@@ -59,6 +59,8 @@ function writer(target, action) {
     child.once('message', message => { result = message; });
     child.once('exit', (status) => {
       if (status === 0 && (!action.review || result !== undefined)) resolve(result);
+      else if (status === 5)
+        reject(new Error('Could not initialize Git. Check that Git is installed or save without Git.'));
       else if (status === 4)
         reject(new Error('Choose a regular UTF-8 spec file up to 1 MiB without links.'));
       else if (status === 3)

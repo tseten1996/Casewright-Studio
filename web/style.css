@@ -496,6 +496,7 @@ dialog code {
   margin-top: 23px;
 }
 .error {
+  white-space: pre-line;
   padding: 9px 12px;
   border-radius: 8px;
 }
@@ -701,6 +702,19 @@ dialog {
 #request-matches:not(:empty) {
   margin-top: 8px;
   overflow-wrap: anywhere;
+}
+#saved-requests {
+  margin-top: 12px;
+}
+#saved-requests summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#request-history p {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 0;
 }
 .project-bar {
   margin-bottom: 20px;

@@ -89,12 +89,36 @@ test('a codegen import can be extended and saved, then reopened without approval
   await expect(page.locator('#runs')).toContainText('your own app');
 });
 
+test('hover and double-click import as editable draft steps', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/pointer-recording.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li')).toHaveCount(3);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+
+  for (const [index, action] of ['hover', 'dblclick'].entries()) {
+    await page.locator(`[data-edit="${index}"]`).click();
+    await expect(page.locator('#action')).toHaveValue(action);
+    await page.locator('#loc').fill('Add driver');
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(`name: "Add driver", exact: true }).${action}()`);
+  }
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});
+
 test('unsupported imports and incomplete recordings stay unapproved', async ({ page }) => {
   await page.goto('/');
   await page.locator('#open').click();
-  await page.locator('#source').fill('const bad = "synthetic";');
+  await page.locator('#source').fill(`
+const bad = "synthetic";
+await page.getByRole('button').click();
+await page.waitForTimeout(500);`);
   await page.locator('#submit').click();
-  await expect(page.locator('#error')).toContainText('Line 1');
+  await expect(page.locator('#error')).toHaveText(/Line 2:.*\nLine 4:/);
+  await expect(page.locator('#source')).toBeVisible();
   await page.locator('#source').fill("await page.goto('/demo'); await page.getByRole('button').click();");
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('assertion');
@@ -191,6 +215,41 @@ const projectTest = test.extend({
       server.close();
     }
   },
+});
+
+projectTest('leaving warns only while plan edits are unsaved', async ({ page }) => {
+  await page.goto('/');
+  const name = page.locator('#name');
+  const prompts = [];
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.type());
+    await dialog.accept();
+  });
+  await name.click();
+  await page.reload();
+  expect(prompts).toEqual([]);
+
+  await name.fill('Unsaved draft');
+  await page.reload();
+  expect(prompts).toEqual(['beforeunload']);
+
+  await name.fill('Local draft');
+  await page.locator('#save-revision').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  await page.reload();
+  expect(prompts).toHaveLength(1);
+
+  await name.fill('Downloaded draft');
+  await download(page, 'Save plan');
+  await page.reload();
+  expect(prompts).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  const closed = page.waitForEvent('close');
+  await page.close({ runBeforeUnload: true });
+  await closed;
+  expect(prompts).toEqual(['beforeunload', 'beforeunload']);
 });
 
 projectTest('projects survive reload and rollback creates a reviewable revision without erasing edits', async ({ page }) => {
@@ -412,10 +471,21 @@ test('a failed recording leaves the current steps available for review', async (
   await expect(page.locator('#steps li')).toHaveCount(4);
 });
 
-test('closing the recorder replaces an approved scenario with a draft', async ({ page }) => {
+test('cancel preserves approval and finishing the next recording loads a draft', async ({ page }) => {
+  const first = new EventEmitter();
+  const firstStarted = Promise.withResolvers();
+  first.kill = (signal) => {
+    if (signal === 'SIGTERM') queueMicrotask(() => first.emit('close', 0));
+  };
+  let firstFile;
   const child = new EventEmitter();
   const started = Promise.withResolvers();
   const server = makeServer(':memory:', undefined, undefined, (_, args) => {
+    if (!firstFile) {
+      firstFile = args[args.indexOf('-o') + 1];
+      firstStarted.resolve();
+      return first;
+    }
     started.resolve(args[args.indexOf('-o') + 1]);
     return child;
   }).listen(0, '127.0.0.1');
@@ -433,6 +503,16 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     await expect(status).toContainText('Recording in progress');
     await expect(status).toBeInViewport();
     await expect(page.locator('#dialog')).toBeHidden();
+    await firstStarted.promise;
+    await writeFile(firstFile, await readFile('examples/recording.txt'));
+    const before = await review.locator('li').allTextContents();
+    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect(status).toHaveText('Not recording');
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    expect(await review.locator('li').allTextContents()).toEqual(before);
+    await expect(page.locator('#dialog')).toBeHidden();
+    await page.locator('#record').click();
+    await page.locator('#submit').click();
     file = await started.promise;
     await writeFile(file, (await readFile('examples/recording.txt', 'utf8')).replace('http://127.0.0.1:4317', origin));
     child.emit('close', 0);
@@ -454,8 +534,10 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#good')).toBeDisabled();
   } finally {
+    first.emit('close', 1);
     child.emit('close', 1);
     server.close();
+    if (firstFile) await unlink(firstFile);
     if (file) await unlink(file);
   }
 });
@@ -486,17 +568,26 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     }
     await review();
     await expect(page.locator('#content')).toContainText('package.json, playwright.config.ts, tests/');
+    const git = page.getByLabel('Initialize a Git repository in this folder');
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.locator('#cancel').click();
     expect(await readdir(folder)).toEqual([]);
     await review();
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
+    expect(await readdir(join(folder, '.git', 'refs', 'heads'))).toEqual([]);
+    expect(await readFile(join(folder, '.git', 'config'), 'utf8')).not.toContain('[remote');
     await page.getByRole('button', { name: 'Delete step 5' }).click();
     await expect(save).toBeHidden();
     await approve(page);
     const updated = await download(page, 'Export test');
     await review();
+    await expect(git).toHaveCount(0);
     await expect(page.locator('#spec-diff')).toContainText(/-.*toHaveCount/);
     expect(await readFile(path, 'utf8')).toBe(exported);
     await page.locator('#cancel').click();
@@ -574,6 +665,9 @@ test('browse earlier approved workflows and download their original spec', async
     if (version === 2) await page.getByRole('button', { name: 'Delete step 5' }).click();
     await approve(page);
     await save.click();
+    const summary = page.getByLabel('Workflow summary');
+    if (version === 2) await expect(summary).toHaveValue('Reconcile invoices');
+    await summary.fill(version === 1 ? 'Reconcile invoices' : 'Review <b>payments</b>');
     await page.getByRole('button', { name: 'Save workflow' }).click();
     await expect(save).toBeHidden();
     if (version === 1) {
@@ -604,9 +698,11 @@ test('browse earlier approved workflows and download their original spec', async
   await row.click();
   const detail = page.locator('#workflow-detail');
   await expect(detail).toContainText('Confidence: Not enough history');
+  await expect(detail).toContainText('Review <b>payments</b>');
   await expect(detail).toContainText('Spec revision');
   await expect(detail).not.toContainText('listitem');
   await page.locator('#workflow-version').selectOption('1');
+  await expect(detail).toContainText('Reconcile invoices');
   await expect(detail).toContainText('Confidence: 50%');
   await expect(detail).toContainText('listitem');
   await expect(detail).toContainText('Expected outcome');
@@ -779,4 +875,87 @@ test('recorder checks and snapshot notes import as a draft', async ({ page }) =>
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#export')).toBeHidden();
   await expect(page.locator('#good')).toBeDisabled();
+});
+
+test('saved requests display as text and delete locally across reloads', async ({ page, baseURL }) => {
+  await page.goto('/');
+  const text = 'Review synthetic order <img src=x>';
+  await page.locator('#request').fill(text);
+  await page.locator('#send-request').click();
+  await expect(page.locator('#request-status')).toContainText(text);
+  await page.reload();
+  await expect(page.locator('.line').first()).toBeVisible();
+  const calls = [];
+  page.on('request', request => calls.push(request.url()));
+  const summary = page.getByText('Saved requests', { exact: true });
+  const list = page.locator('#request-history');
+  await summary.click();
+  const row = list.locator('.row').filter({ hasText: text });
+  await expect(row).toBeVisible();
+  await expect(row.locator('img')).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await row.getByRole('button', { name: 'Delete request' }).click();
+  await expect(row).toHaveCount(0);
+  await expect(list).not.toContainText('Loading requests');
+  expect(calls).toEqual(['list', 'delete', 'list'].map(action => baseURL + '/api/requests/' + action));
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await page.reload();
+  await summary.click();
+  await expect(list).not.toBeEmpty();
+  await expect(list).not.toContainText('Loading requests');
+  await expect(row).toHaveCount(0);
+});
+
+test('recorded shortcuts and positions remain editable drafts until approval', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recording-positions.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await page.locator('[data-edit="0"]').click();
+  await expect(page.locator('#value')).toHaveValue('ControlOrMeta+a');
+  await page.locator('#value').fill('Shift+Tab');
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('.first().press("Shift+Tab")');
+  await expect(page.locator('#preview')).toContainText('.nth(0)).toBeVisible()');
+  await approve(page);
+  const spec = await download(page, 'Export test');
+  expect(spec).toContain('.first().press("Shift+Tab")');
+  expect(spec).toContain('.nth(0)).toBeVisible()');
+});
+
+test('frame and popup operations remain visible as review notes in a draft', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recorder-frames-popups.txt');
+  await page.locator('#submit').click();
+  const notes = page.locator('#notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).toContainText('Frame step needs review');
+  await expect(notes).toContainText('Popup step needs review');
+  await expect(page.locator('#steps li')).toHaveCount(2);
+  await expect(page.locator('#preview')).toContainText('receipt');
+  await expect(page.locator('#preview')).toContainText('Done');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+});
+
+test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  await page.locator('#compare').click();
+  await page.getByText('Try mock agent').click();
+  await page.getByRole('button', { name: 'Request draft' }).click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  expect(await download(page, 'Export test')).toContain('toHaveCount(0)');
 });
