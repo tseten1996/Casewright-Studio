@@ -30,7 +30,11 @@ async function fixture(fn) {
       visits.push(req.url);
       if (req.url === '/wait') return;
       if (req.url === '/redirect') return res.writeHead(302, { location: other + '/away' }).end();
-      if (req.url === '/save') return res.end('Pear');
+      if (req.url === '/save?key=query-private') {
+        res.setHeader('Set-Cookie', 'session=cookie-private');
+        return res.writeHead(201).end('Pear');
+      }
+      if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
       res.setHeader('Content-Type', 'text/html');
       const extras = {
         '/shared': '<script>new SharedWorker("/worker.js")</script>',
@@ -45,7 +49,10 @@ async function fixture(fn) {
         if (localStorage.seen) button.remove();
         localStorage.seen = '1';
         button.onclick = async () => {
-          const answer = await fetch('/save', {method:'POST', body:document.querySelector('input').value});
+          const answer = await fetch('/save?key=query-private', {
+            method:'POST', headers:{'X-Test':'header-private'}, body:'body-private'
+          });
+          await fetch('/token/path-private');
           document.querySelector('div').textContent = await answer.text();
         };
         </script>${extras[req.url] || ''}`);
@@ -103,10 +110,19 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await expect(page.locator('#run-local')).toBeDisabled();
     await approve();
     for (let i = 1; i <= 2; i++) {
+      const response = page.waitForResponse('**/api/local');
       await run();
+      const result = await (await response).json();
+      expect(result.requests).toEqual([
+        { method: 'GET', path: '/form', status: 200 },
+        { method: 'POST', path: '/save', status: 201 },
+        { method: 'GET', path: '[redacted]', status: 404 },
+      ]);
+      expect(JSON.stringify(result)).not.toContain('private');
       await expect(page.locator('#report .ok')).toHaveCount(i, { timeout: 12000 });
     }
-    expect(visits.filter(url => url === '/save')).toHaveLength(2);
+    await expect(page.locator('#report .ok').last()).toContainText('POST /save · 201');
+    expect(visits.filter(url => url === '/save?key=query-private')).toHaveLength(2);
     await checkSavedRuns('Confidence: 100% · 2 clean runs · 0 failures');
   });
 });
@@ -115,6 +131,7 @@ test('rejects redirects, cross-port requests, sockets, SharedWorkers and WebRTC 
   await fixture(async ({ target, hits }) => {
     for (const path of ['/redirect', '/image', '/fetch', '/socket', '/shared', '/rtc']) {
       const result = await runLocal(plan(target + path), target, new AbortController().signal);
+      expect(result.requests).toEqual([{ method: 'GET', path, status: path === '/redirect' ? 302 : 200 }]);
       expect(result.passed, path).toBe(false);
       expect(result.message, path).toContain('Blocked network');
     }
