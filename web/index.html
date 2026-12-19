@@ -170,11 +170,15 @@
             placeholder="Test the invoice approval flow" />
           <button type="submit" class="soft" id="send-request">Submit request</button>
         </div>
-        <small id="request-help">Saved locally. Matching workflows load as a draft for review. Leave out secrets and personal data.</small>
+        <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
         <div role="status">
           <div id="request-status"></div>
           <div id="request-matches"></div>
         </div>
+        <details id="saved-requests">
+          <summary>Saved requests</summary>
+          <div id="request-history" aria-live="polite"></div>
+        </details>
       </form>
       <footer>
         Casewright Studio &nbsp;·&nbsp; 0.1.0

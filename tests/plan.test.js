@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
-import { compilePlan, roles, validatePlan, validateStep, validateUrl } from '../src/plan.js';
+import { compilePlan, performStep, roles, validatePlan, validateStep, validateUrl } from '../src/plan.js';
 
 const submit = { action: 'click', locator: { by: 'role', role: 'button', name: 'Add driver' } };
 const alert = { by: 'role', role: 'alert', name: '' };
@@ -161,7 +161,7 @@ test('enforces text lengths, value rules, key names and numeric count limits', (
   for (const value of ['-1', '3.1', '1e2', '0x10', '', '2 ', '9007199254740992', 1, null]) {
     assert.throws(() => validateStep({ ...count, value }));
   }
-  for (const value of ['', 'Control+A', 'Backspace', 'enter']) {
+  for (const value of ['', 'Control++A', 'Backspace', 'enter']) {
     assert.throws(() => validateStep({ ...submit, action: 'press', value }));
   }
   for (const value of ['', ' ', 'x'.repeat(513), 12]) {
@@ -207,4 +207,34 @@ test('quotes untrusted source-like text as string literals, never as instruction
   }
   inspect(file);
   assert.deepEqual(literals, ['@playwright/test', tricky, '/demo', tricky, tricky]);
+});
+
+test('empty and unchecked steps use matching assertions in the local runner', async () => {
+  const calls = [];
+  const page = { getByTestId: name => name };
+  const expect = target => ({
+    toBeEmpty: () => calls.push(['empty', target]),
+    not: { toBeChecked: () => calls.push(['unchecked', target]) },
+  });
+  await performStep(page, expect, { action: 'empty', locator: { by: 'testId', name: 'field' } });
+  await performStep(page, expect, { action: 'unchecked', locator: { by: 'testId', name: 'box' } });
+  assert.deepEqual(calls, [['empty', 'field'], ['unchecked', 'box']]);
+});
+
+test('untrusted plans cannot inject locator suffixes or invalid indices', () => {
+  for (const position of [null, -1, 1.5, 2 ** 53, '0', 'first().click()', {}]) {
+    assert.throws(() => validateStep({ ...submit, locator: { ...submit.locator, position } }));
+  }
+});
+
+test('local execution applies the recorded position before pressing a shortcut', async () => {
+  const calls = [];
+  const target = index => ({ press: key => calls.push([index, key]) });
+  const page = { getByTestId: () => ({ first: () => target('first'), nth: target }) };
+  for (const position of ['first', 0, 2]) {
+    await performStep(page, null, {
+      action: 'press', locator: { by: 'testId', name: 'field', position }, value: 'ControlOrMeta+a',
+    });
+  }
+  assert.deepEqual(calls, [['first', 'ControlOrMeta+a'], [0, 'ControlOrMeta+a'], [2, 'ControlOrMeta+a']]);
 });

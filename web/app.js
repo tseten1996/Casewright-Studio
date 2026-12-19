@@ -50,13 +50,15 @@ const actions = {
   value: 'Has value',
   count: 'Has count',
   checked: 'Is checked',
+  unchecked: 'Is unchecked',
+  empty: 'Is empty',
 };
-const checks = ['visible', 'text', 'value', 'count', 'checked'];
+const checks = ['visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
 const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
-  savedToken, workflowId,
+  savedToken, workflowId, workflowSummary = '',
   token = '',
   code = '',
   version = 0,
@@ -90,14 +92,59 @@ async function api(route, data) {
 const requestInput = $('request');
 const requestStatus = $('request-status');
 const requestMatches = $('request-matches');
-requestInput.oninput = () => {
+const savedRequests = $('saved-requests');
+const historyList = $('request-history');
+let historyVersion = 0;
+let displayedRequest;
+function clearRequestResult() {
+  displayedRequest = undefined;
   requestMatches.replaceChildren();
   requestStatus.textContent = '';
-};
+}
+savedRequests.ontoggle = refreshRequests;
+async function refreshRequests() {
+  const version = ++historyVersion;
+  if (!savedRequests.open) return;
+  historyList.textContent = 'Loading requests…';
+  try {
+    const { requests } = await api('/api/requests/list', {});
+    if (version !== historyVersion) return;
+    historyList.textContent = requests.length ? '' : 'No saved requests.';
+    for (const request of requests) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const text = document.createElement('p');
+      text.textContent = request.body;
+      const date = document.createElement('small');
+      date.textContent = new Date(request.received).toLocaleString();
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'soft';
+      remove.textContent = 'Delete request';
+      remove.onclick = async () => {
+        if (!confirm('Delete this saved request? This cannot be undone.')) return;
+        remove.disabled = true;
+        try {
+          await api('/api/requests/delete', request);
+          if (displayedRequest === request.body) clearRequestResult();
+          refreshRequests();
+        } catch (error) {
+          remove.disabled = false;
+          toast(error.message);
+        }
+      };
+      row.append(text, date, remove);
+      historyList.append(row);
+    }
+  } catch (error) {
+    if (version === historyVersion) historyList.textContent = error.message;
+  }
+}
+requestInput.oninput = clearRequestResult;
 $('request-form').onsubmit = async (event) => {
   event.preventDefault();
   if ($('send-request').disabled) return;
-  requestMatches.replaceChildren();
+  clearRequestResult();
   const text = requestInput.value.trim();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
@@ -108,45 +155,17 @@ $('request-form').onsubmit = async (event) => {
   requestInput.readOnly = true;
   requestStatus.textContent = 'Saving request…';
   try {
-    const { matches, draft, skipped } = await api('/api/requests', { text });
+    const { matches, skipped } = await api('/api/requests', { text });
+    if (savedRequests.open) refreshRequests();
     requestInput.value = '';
+    displayedRequest = text;
     requestStatus.textContent = 'Request received — ' + text;
     if (skipped) requestStatus.append(' · Skipped invalid workflow versions: ' + skipped);
     if (!matches.length) {
       requestMatches.textContent = 'No knowledge-base workflows matched.';
       return;
     }
-    const list = document.createElement('ul');
-    for (const { id, title, version } of matches) {
-      const item = document.createElement('li');
-      item.textContent = title + ' · v' + version + ' · ' + id.slice(0, 6);
-      list.append(item);
-    }
-    requestMatches.append('Matching workflows', list);
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'soft';
-    retry.textContent = 'Load matching draft';
-    requestMatches.append(retry);
-    const openDraft = () => {
-      const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
-      if (notes.length > 1)
-        notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
-      load(draft.plan, text, ['Composed from', ...notes]);
-      library.markClean();
-      retry.remove();
-      toast('Draft ready. Review the steps and assertions before approving.');
-    };
-    retry.onclick = () => {
-      if (busy || $('dialog').open) {
-        toast('Finish the current action, then choose Load matching draft.');
-      } else if (library.dirty()) {
-        replace('Load the matching draft?', openDraft);
-      } else {
-        openDraft();
-      }
-    };
-    retry.click();
+    showMatches(text, matches);
   } catch (error) {
     requestStatus.textContent = error.message;
   } finally {
@@ -154,6 +173,61 @@ $('request-form').onsubmit = async (event) => {
     $('send-request').disabled = false;
   }
 };
+
+function showMatches(text, matches) {
+  const list = document.createElement('ul');
+  const compose = document.createElement('button');
+  compose.type = 'button';
+  compose.className = 'soft';
+  compose.textContent = 'Compose draft';
+  compose.disabled = true;
+  const error = document.createElement('div');
+  const choices = matches.map(({ id, title, version }) => {
+    const item = document.createElement('li');
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    label.append(input, title + ' · v' + version + ' · ' + id.slice(0, 6));
+    item.append(label);
+    list.append(item);
+    return { input, source: { id, version } };
+  });
+  list.onchange = () => {
+    error.textContent = '';
+    compose.disabled = !choices.some(choice => choice.input.checked);
+  };
+  requestMatches.append('Matching workflows · Selected workflows run in the order shown.', list, compose, error);
+  compose.onclick = async () => {
+    const selected = choices.filter(choice => choice.input.checked).map(choice => choice.source);
+    compose.disabled = true;
+    for (const { input } of choices) input.disabled = true;
+    try {
+      const draft = await api('/api/requests/compose', { text, selected });
+      if (!compose.isConnected) return;
+      const openDraft = () => {
+        const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
+        if (notes.length > 1)
+          notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
+        load(draft.plan, text, ['Composed from', ...notes]);
+        library.markClean();
+        requestMatches.replaceChildren();
+        toast('Draft ready. Review the steps and assertions before approving.');
+      };
+      if (busy || $('dialog').open) {
+        toast('Finish the current action, then choose Compose draft.');
+      } else if (library.dirty()) {
+        replace('Load the matching draft?', openDraft);
+      } else {
+        openDraft();
+      }
+    } catch (cause) {
+      error.textContent = cause.message;
+    } finally {
+      compose.disabled = false;
+      for (const { input } of choices) input.disabled = false;
+    }
+  };
+}
 
 function toast(text) {
   $('toast').textContent = text;
@@ -277,10 +351,13 @@ function issueLabel(issue) {
     : 'No GitHub issue linked';
 }
 
-function confidenceLabel({ clean, failures } = { clean: 0, failures: 0 }) {
+function confidenceLabel({ clean = 0, failures = 0, expectedFaultyFailures = 0 } = {}) {
+  const expected = expectedFaultyFailures
+    ? ` · ${expectedFaultyFailures} expected faulty-build failure${expectedFaultyFailures === 1 ? '' : 's'} excluded`
+    : '';
   const total = clean + failures;
   return total
-    ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}`
+    ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}${expected}`
     : 'Confidence: Not enough history';
 }
 
@@ -337,7 +414,7 @@ function renderSteps() {
           name = locator.name,
           kind = locator.role || locator.by;
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = kind + (name ? ' · ' + name : '');
+        const target = [kind, name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
           String(i + 1).padStart(2, '0') +
@@ -386,6 +463,7 @@ function renderSteps() {
 function load(data, requirement = '', notes = [], keepProject = false) {
   if (!keepProject) {
     workflowId = undefined;
+    workflowSummary = '';
     library.detach();
   }
   $('name').value = data.title;
@@ -429,6 +507,10 @@ function options(entries, selected) {
     )
     .join('');
 }
+function positionLabel({ position }) {
+  return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
+}
+
 function editStep(index) {
   const old = steps[index],
     loc = old?.locator || { by: 'role', role: 'button', name: '' };
@@ -445,12 +527,15 @@ function editStep(index) {
       options(Object.fromEntries(info.roles.map((x) => [x, x])), loc.role) +
       '</select></label>' +
       '<label>Target name<input id="loc" maxlength="512" autocomplete="off"></label>' +
+      '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
       '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
     async () => {
       const locator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
+      const position = $('position').value;
+      if (position) locator.position = position === 'first' ? position : Number(position);
       const step = { action: $('action').value, locator };
       if (old?.provenance) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
@@ -460,6 +545,7 @@ function editStep(index) {
     },
   );
   $('loc').value = loc.name;
+  $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
   function update() {
     const action = $('action').value,
@@ -470,7 +556,7 @@ function editStep(index) {
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
       action === 'press'
-        ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
+        ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
         : action === 'count'
           ? 'Enter the expected number of matches.'
           : 'Use synthetic values. Do not enter passwords or personal information.';
@@ -557,10 +643,34 @@ function recordingDialog(initialUrl) {
       controls.forEach((element) => (element.inert = true));
       status.classList.add('active');
       status.textContent = 'Recording in progress. Close Playwright to import your draft.';
-      status.focus();
+      const id = crypto.randomUUID();
+      const cancel = document.createElement('button');
+      cancel.className = 'plain small';
+      cancel.textContent = 'Cancel recording';
+      let cancelRequested = false;
+      cancel.onclick = async () => {
+        cancelRequested = true;
+        cancel.disabled = true;
+        cancel.textContent = 'Cancelling…';
+        try {
+          await api('/api/record/cancel', { id });
+        } catch (error) {
+          if (!cancel.isConnected) return;
+          cancel.disabled = false;
+          cancel.textContent = 'Cancel recording';
+          toast(error.message);
+        }
+      };
+      status.append(' ', cancel);
+      cancel.focus();
       status.scrollIntoView({ block: 'center' });
       try {
-        loadRecording(await api('/api/record', { url }));
+        const result = await api('/api/record', { url, id });
+        if (result.cancelled || cancelRequested) {
+          toast('Recording cancelled. Your plan is unchanged.');
+          return;
+        }
+        loadRecording(result);
         toast('Recording imported as a draft. Review each step.');
       } catch (error) {
         recordingDialog(url);
@@ -582,6 +692,13 @@ $('guide').onclick = () =>
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
+function finishRevision() {
+  $('suggest-assertions')?.remove();
+  $('mock-agent')?.remove();
+  applyDialog = null;
+  $('submit').textContent = 'Done';
+}
+
 function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
@@ -622,9 +739,7 @@ function model(observation) {
         toast('Draft ready. Verify all targets and expected results.');
       } catch (error) {
         if (observation && error.revisionConsumed) {
-          $('suggest-assertions')?.remove();
-          applyDialog = null;
-          $('submit').textContent = 'Done';
+          finishRevision();
           throw new Error(error.message + ' Compare both builds again to request another revision.');
         }
         $('submit').textContent = 'Send and draft';
@@ -684,10 +799,14 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   let selected;
   const chooser = '<label>Workflow<select id="workflow"></select></label>';
   if (saving) {
-    dialog(title, chooser + '<p>Save the approved steps, assertions and spec locally. Use synthetic data only.</p>',
+    dialog(title, chooser +
+      '<label>Workflow summary (optional, 280 characters max)<textarea id="workflow-summary" maxlength="280" rows="3"></textarea></label>' +
+      '<p>Review the summary before saving locally. Leave out secrets and personal data. Use synthetic data only.</p>',
       'Save workflow', async () => {
         const id = $('workflow').value || undefined;
-        const saved = await api('/api/knowledge/save', { id, plan: plan(), token });
+        const summary = $('workflow-summary').value.trim();
+        const saved = await api('/api/knowledge/save', { id, plan: plan(), token, summary });
+        workflowSummary = summary;
         workflowId = saved.id;
         refreshWorkflows();
         savedToken = token;
@@ -703,6 +822,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
         if (!selected) throw new Error('Choose a workflow version first.');
         load(selected.plan);
         workflowId = list.value;
+        workflowSummary = selected.summary;
         showDetails(selected);
       });
   }
@@ -715,7 +835,10 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     list.add(new Option(title + ' · v' + version + ' · ' + id.slice(0, 6), id));
   }
   if (seen.has(selectedId)) list.value = selectedId;
-  if (saving) return;
+  if (saving) {
+    $('workflow-summary').value = workflowSummary;
+    return;
+  }
 
   const history = $('workflow-version');
   const detail = $('workflow-detail');
@@ -736,10 +859,12 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value }) =>
-        [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
+        [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
-      preview.textContent = [plan.title, plan.url, '', 'Steps',
+      preview.textContent = [plan.title, plan.url,
+        ...(entry.summary ? ['', 'Workflow summary', entry.summary] : []),
+        '', 'Steps',
         ...plan.steps.map((step, i) => (i + 1) + '. ' + describe(step)),
         '', 'Expected outcome', ...expectedOutcome.map(describe),
         '', 'Spec revision (SHA-256)', spec.revision].join('\n');
@@ -809,6 +934,7 @@ $('save').onclick = () => {
   if (new Blob([source]).size > 250000 || saved.notes.length > 24000)
     return toast('Plan too large to reopen. Split it into smaller scenarios.');
   download(source, '.json');
+  library.markDownloaded();
 };
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
@@ -822,8 +948,15 @@ $('save-spec').onclick = () => {
       folder = $('folder').value;
       pending = await api('/api/spec-path', { plan: plan(), token, folder });
       $('dialog-title').textContent = pending.createProject ? 'Create a Playwright project and save?' : 'Save this approved spec?';
-      $('content').innerHTML = '<code id="destination"></code><p>Existing files will never be overwritten. Check that the test contains only synthetic data.</p>';
+      $('content').innerHTML = '<code id="destination"></code><p>Check that the test contains only synthetic data.</p>';
       $('destination').textContent = pending.path;
+      if (pending.diff) {
+        $('dialog-title').textContent = 'Replace the saved spec?';
+        const changes = document.createElement('pre');
+        changes.id = 'spec-diff';
+        changes.textContent = pending.diff;
+        $('content').append(changes);
+      }
       const additions = [...pending.files];
       if (pending.createTests) additions.push('tests/');
       if (additions.length) {
@@ -834,11 +967,21 @@ $('save-spec').onclick = () => {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.canInitGit) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
+          '<p>Studio will not commit, push or configure a remote.</p>');
+      }
       $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
+      if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
     }
     try {
-      await api('/api/save-spec', { plan: plan(), token, confirmation: pending.confirmation, confirm: true, createProject: pending.createProject });
+      await api('/api/save-spec', {
+        plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        initGit: pending.canInitGit && $('init-git').checked,
+        createProject: pending.createProject, replace: Boolean(pending.diff),
+      });
       toast('Saved ' + pending.path);
     } catch (error) {
       pending = undefined;
@@ -918,6 +1061,29 @@ function showComparison(result, data) {
     return button;
   }
   if (data.suggestion) {
+    const current = version;
+    offer('Try mock agent', () => dialog(
+      'Request a draft from the mock agent?',
+      '<p>The local mock receives only this observation. No network request or API key is needed.</p>' +
+        '<code>' + escapeHTML(data.advice) + '</code>' +
+        '<p>This uses the comparison’s one revision request. A new draft resets approval.</p>',
+      'Request draft',
+      async () => {
+        let draft;
+        try {
+          draft = await api('/api/agent', { plan: plan(), token, consent: true });
+        } catch (error) {
+          if (error.revisionConsumed) finishRevision();
+          throw error;
+        }
+        if (version !== current) return;
+        finishRevision();
+        if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
+        steps = draft.plan.steps;
+        renderSteps();
+        toast('Review the new driver count assertion before approving.');
+      },
+    )).id = 'mock-agent';
     offer('Review missing check', () => dialog(
       'Check the driver list',
       '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',
@@ -974,6 +1140,12 @@ async function runApplication(input) {
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+    if (data.requests.length) {
+      const lines = data.requests.map(({ method, path, status }) =>
+        method + ' ' + path + ' · ' + (status ?? 'No response'));
+      if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
+      result.append('\n\nLocal requests\n' + lines.join('\n'));
+    }
     showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';

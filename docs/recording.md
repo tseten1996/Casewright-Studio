@@ -11,6 +11,8 @@ Use a disposable test account and synthetic data. Playwright writes the original
 5. Approve the reviewed plan. Try the healthy and faulty builds. Both show the same alert. The count check detects the extra row on the faulty build.
 6. Delete raw captures when you finish. Keep only reviewed tests and synthetic fixtures in source control.
 
+Choose **Cancel recording** in Studio to stop Playwright and keep the current plan and its review status. You can start another recording once Studio shows **Not recording**. Partial captures may remain in `recordings/`.
+
 For a separate terminal workflow, run the following command and manually import the generated TypeScript file from `recordings/`. Adjust the port to match Studio.
 
 ```sh
@@ -37,16 +39,18 @@ test('Reject a driver without a license number', async ({ page }) => {
 | Part | Accepted input |
 | --- | --- |
 | Navigation | One optional initial `page.goto` with an absolute HTTP(S) URL or `/demo`. Review the starting page after query and fragment removal. |
-| Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. |
-| Actions | `click()`, `dblclick()`, `hover()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
-| Checks | `toBeVisible()`, `toBeChecked()`, `toHaveText(string)`, `toHaveValue(string)`, `toHaveCount(integer)`. Studio converts `toContainText` to a full text check and warns you to review the expected string. |
-| Limits | Up to 80 steps, a 160-character title and 512 characters per string. The importer caps source at 200,000 characters. The server also limits the JSON request to 256 KiB. |
+| Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. Append one optional `.first()` or `.nth(2)` with a zero-based nonnegative integer literal. |
+| Actions | `click()`, `dblclick()`, `hover()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. Shortcuts such as `ControlOrMeta+a` and `Shift+Tab` are also supported. See [plan fields](plan.md#fields). |
+| Checks | `toBeVisible()`, `toBeChecked()`, `not.toBeChecked()`, `toBeEmpty()`, `toHaveText(string)`, `toHaveValue(string)`, `toHaveCount(integer)`. Studio converts `toContainText` to a full text check and warns you to review the expected string. |
+| Review notes | `toMatchAriaSnapshot` with a literal string produces a note identifying its source location. Studio discards the snapshot. Add an equivalent check before approval. Each note counts toward the step limit. |
+| Frames and popups | Studio marks steps inside `frameLocator(...)` or `locator(...).contentFrame()`, popup waits and actions on the resulting popup as review notes. It omits these operations from export. The main-page click that opens a popup stays editable. Each note counts toward the step limit. See the [sample recording](../examples/recorder-frames-popups.txt). |
+| Limits | Up to 80 steps, a 160-character title and 512 characters per retained string. The importer caps source at 200,000 characters. The server also limits the JSON request to 256 KiB. |
 
 An action-only recording is a draft. Add an assertion after the last action before approval. Avoid inferring the expected outcome from a recording that might demonstrate a bug.
 
 ## When import stops
 
-Check the indicated line. Split multiple tests into separate recordings. For chained locators, CSS, XPath, regular expressions, dynamic inputs, negative assertions, custom helpers, popups, frames or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
+Check the indicated line. Split multiple tests into separate recordings. For other locator chains, CSS, XPath, regular expressions, dynamic inputs, negative assertions other than `not.toBeChecked()`, custom helpers or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
 
 URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.
 

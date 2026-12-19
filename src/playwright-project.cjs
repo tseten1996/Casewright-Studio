@@ -1,16 +1,19 @@
 const { constants } = require('node:fs');
 const { lstat, open } = require('node:fs/promises');
-const { join } = require('node:path');
+const { dirname, join, resolve } = require('node:path');
 
 const template = {
-  'package.json': JSON.stringify({
+  'package.json': () => JSON.stringify({
     private: true,
     scripts: { test: 'playwright test' },
     devDependencies: { '@playwright/test': '1.62.1' },
   }, null, 2) + '\n',
-  'playwright.config.ts': `import { defineConfig } from '@playwright/test';
+  'playwright.config.ts': (baseURL) => `import { defineConfig } from '@playwright/test';
 
-export default defineConfig({ testDir: './tests' });
+export default defineConfig({
+  testDir: './tests',
+  use: { baseURL: ${JSON.stringify(baseURL)} },
+});
 `,
 };
 
@@ -37,6 +40,17 @@ async function declaresPlaywright(path) {
   }
 }
 
+// Treat gitfiles (linked worktrees), symlinks and repository directories alike.
+// Do not ask Git to load configuration from the destination.
+async function outsideRepository(directory) {
+  for (let folder = resolve(directory); ; folder = dirname(folder)) {
+    if (await entry(join(folder, '.git'))) return false;
+    if (await entry(join(folder, 'HEAD')) && await entry(join(folder, 'objects')) &&
+        await entry(join(folder, 'refs'))) return false;
+    if (dirname(folder) === folder) return true;
+  }
+}
+
 async function inspect(directory) {
   const tests = await entry(join(directory, 'tests'));
   if (tests && !tests.isDirectory()) throw new Error('tests must be a real directory without symbolic links.');
@@ -51,7 +65,8 @@ async function inspect(directory) {
   if (pkg && !pkg.isFile()) throw new Error('Expected a regular package.json file.');
   const createProject = !configured && !(pkg && await declaresPlaywright(manifest));
   const files = createProject ? Object.keys(template).filter(name => !pkg || name !== 'package.json') : [];
-  return { createProject, files, testsId: tests ? `${tests.dev}:${tests.ino}` : null };
+  const canInitGit = createProject && await outsideRepository(directory);
+  return { createProject, canInitGit, files, testsId: tests ? `${tests.dev}:${tests.ino}` : null };
 }
 
 module.exports = { inspect, template };

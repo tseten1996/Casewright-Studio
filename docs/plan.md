@@ -36,6 +36,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `steps[].action` | One operation from the table below. |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
 | `steps[].locator` | One supported locator. |
+| `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 
 Strings have a default limit of 512 UTF-16 code units. The shorter title limit applies before trimming. Extra fields, including approval status, are rejected. Replace any `[REDACTED]` marker with synthetic data before generating code. Never put actual secrets or personal information in any field, including the URL path. Generated tests contain literal strings.
@@ -48,7 +49,7 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `dblclick` | Omit | `dblclick()` |
 | `hover` | Omit | `hover()` |
 | `fill` | Input text, possibly empty | `fill(value)` |
-| `press` | `Enter`, `Escape`, `Tab`, `Space`, `ArrowDown` or `ArrowUp` | `press(value)` |
+| `press` | `Enter`, `Escape`, `Tab`, `Space`, `ArrowDown` or `ArrowUp`. For shortcuts, prefix a listed key, ASCII letter or digit with one or more distinct modifiers (`Alt`, `Control`, `ControlOrMeta`, `Meta`, `Shift`) joined by `+`, as in `ControlOrMeta+a`. | `press(value)` |
 | `check` | Omit | `check()` |
 | `uncheck` | Omit | `uncheck()` |
 | `selectOption` | One nonblank option value or label | `selectOption(value)` |

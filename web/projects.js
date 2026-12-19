@@ -19,19 +19,34 @@ function difference(before, after) {
 
 export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails }) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
-  let active, clean;
+  let active, clean, downloaded;
   const dirty = () => clean !== JSON.stringify(snapshot());
+  function warnBeforeLeaving(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+  // A downloaded plan protects the edits without updating the local revision.
+  function markDownloaded() {
+    downloaded = JSON.stringify(snapshot());
+    changed();
+  }
   function markClean() {
+    downloaded = undefined;
     clean = JSON.stringify(snapshot());
     changed();
   }
   function changed() {
+    const current = JSON.stringify(snapshot());
+    const edited = current !== clean;
+    if (edited && current !== downloaded) window.addEventListener('beforeunload', warnBeforeLeaving);
+    else window.removeEventListener('beforeunload', warnBeforeLeaving);
     $('project-status').textContent = active
-      ? active.title + ' · v' + active.revision + (dirty() ? ' · Unsaved changes' : ' · Saved')
+      ? active.title + ' · v' + active.revision + (edited ? ' · Unsaved changes' : ' · Saved')
       : 'Unsaved scenario';
   }
   function detach() {
     active = null;
+    downloaded = undefined;
     clean = undefined;
     changed();
   }
@@ -168,5 +183,5 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     };
     await refresh(true);
   }
-  return { changed, detach, dirty, markClean, reviewProject };
+  return { changed, detach, dirty, markClean, markDownloaded, reviewProject };
 }
