@@ -348,6 +348,12 @@ li .idx {
   color: var(--accent);
   background: #ddf6ea;
 }
+.workflow-meta {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .editor {
   background: #152528;
   border-radius: 10px;

@@ -111,16 +111,17 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       if (path.startsWith('/api/projects/')) {
         const action = path.slice('/api/projects/'.length);
-        let review = 'Draft', issue;
+        let review = 'Draft', issue, runs;
         if (action === 'save') {
           const approval = approvals.get(data.token);
           if (approval && approval.digest === hash(validatePlan(data.plan))) {
             review = approval.result || 'Approved';
             issue = approval.issue;
+            runs = approval.runs;
           }
         }
         projects ??= openProjects(projectFile);
-        const result = projects.request(action, data, review, issue);
+        const result = projects.request(action, data, review, issue, runs);
         // History previews leave the current editor intact. An actual switch retires its token.
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
@@ -199,6 +200,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
         return history;
       }
+      function sendRun(result) {
+        return send({ ...result, runs: approval.runs, issue: approval.issue });
+      }
       function recordRun(result) {
         if (result.passed) approval.runs.clean++;
         else approval.runs.failures++;
@@ -226,7 +230,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           const result = recordRun(await runLocal(plan, target, controller.signal));
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
           if (!result.passed) result.history = await lookupHistory(false);
-          return send(result);
+          return sendRun(result);
         } finally {
           res.off('close', cancel);
           active = undefined;
@@ -259,14 +263,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
             comparison.history = await lookupHistory(true);
-          return send(comparison);
+          return sendRun(comparison);
         }
         const faulty = data.faulty === true;
         const result = recordRun(await runDemo(plan, base, faulty));
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await lookupHistory(true);
-        return send(result);
+        return sendRun(result);
       } finally {
         running = false;
       }

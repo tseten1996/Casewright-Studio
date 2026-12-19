@@ -17,7 +17,7 @@ function difference(before, after) {
   return lines.join('\n') || 'No scenario changes.';
 }
 
-export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows }) {
+export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails }) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
   let active, clean;
   const dirty = () => clean !== JSON.stringify(snapshot());
@@ -35,7 +35,8 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     clean = undefined;
     changed();
   }
-  function attach({ id, revision, plan }) {
+  function attach({ id, revision, plan, issue, runs }) {
+    showDetails({ issue, runs });
     active = { id, revision, title: plan.title };
     markClean();
     refreshWorkflows();
