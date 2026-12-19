@@ -585,10 +585,34 @@ function recordingDialog(initialUrl) {
       controls.forEach((element) => (element.inert = true));
       status.classList.add('active');
       status.textContent = 'Recording in progress. Close Playwright to import your draft.';
-      status.focus();
+      const id = crypto.randomUUID();
+      const cancel = document.createElement('button');
+      cancel.className = 'plain small';
+      cancel.textContent = 'Cancel recording';
+      let cancelRequested = false;
+      cancel.onclick = async () => {
+        cancelRequested = true;
+        cancel.disabled = true;
+        cancel.textContent = 'Cancelling…';
+        try {
+          await api('/api/record/cancel', { id });
+        } catch (error) {
+          if (!cancel.isConnected) return;
+          cancel.disabled = false;
+          cancel.textContent = 'Cancel recording';
+          toast(error.message);
+        }
+      };
+      status.append(' ', cancel);
+      cancel.focus();
       status.scrollIntoView({ block: 'center' });
       try {
-        loadRecording(await api('/api/record', { url }));
+        const result = await api('/api/record', { url, id });
+        if (result.cancelled || cancelRequested) {
+          toast('Recording cancelled. Your plan is unchanged.');
+          return;
+        }
+        loadRecording(result);
         toast('Recording imported as a draft. Review each step.');
       } catch (error) {
         recordingDialog(url);
