@@ -51,8 +51,8 @@ function credentialPath(rawPath) {
 }
 
 function checkSecret(field, value) {
-  const key = process.env.MODEL_API_KEY?.trim();
-  if ((key && value.includes(key)) || containsSecret(value))
+  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
+  if (keys.some(key => key && value.includes(key)) || containsSecret(value))
     fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
 }
 

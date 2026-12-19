@@ -57,3 +57,27 @@ The [parent](../src/local-runner.js) starts a dedicated Node process with a temp
 Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
 
 Actions time out after four seconds and assertions after two. Initial navigation has six seconds. The parent requests shutdown at 25 seconds, on cancellation or when the run connection closes. Deadline errors identify the last step started or indicate that the first step had not begun. It allows 1.5 seconds for cleanup before forcibly stopping the worker. One run can be active at a time. Application logs, browser messages and response bodies are excluded from the result.
+
+## GitHub history for failed runs
+
+History is off by default. To try it with the faulty demo, start Studio from a checkout whose commit is on GitHub.
+
+```sh
+CASEWRIGHT_GITHUB_REPO=tseten1996/Casewright-Studio \
+CASEWRIGHT_GITHUB_REF="$(git rev-parse HEAD)" npm start
+```
+
+The generated demo spec is temporary. Studio checks the bundled application file `web/demo.html` for both demo builds, including comparisons. For a local app, configure one related spec or application file relative to its repository root.
+
+```sh
+CASEWRIGHT_APP_ORIGIN=http://127.0.0.1:3000 \
+CASEWRIGHT_GITHUB_REPO=owner/repository \
+CASEWRIGHT_GITHUB_PATH=tests/cart.spec.ts \
+CASEWRIGHT_GITHUB_REF=main npm start
+```
+
+Use the tested commit SHA for reproducible results. Omitting the ref uses the repository's current default branch. The same path applies to every local scenario in that server session. Restart with a new path when switching features. The link identifies file history and does not establish the cause of the failure.
+
+After a failure, Studio makes read-only requests to api.github.com for the latest commit touching the file, its associated merged pull request and the first verified issue referenced in the PR title or description. It checks up to ten distinct references such as `Closes #13`, `owner/repo#13` or GitHub issue URLs. It does not fall back to older changes. Missing matches and API failures leave the test outcome intact. The lookup has a five-second timeout.
+
+Public repositories work anonymously within GitHub's rate limits. For private history, supply a read-only `CASEWRIGHT_GITHUB_TOKEN` through the server environment. Keep it out of plans, notes and recordings. GitHub receives repository names, the configured file path and revision, commit and reference identifiers. Studio does not send plan contents or test reports. Links are displayed only in the current report.

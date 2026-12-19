@@ -12,6 +12,7 @@ import { makeServer } from '../src/server.js';
 // even when the process running the suite has real provider settings.
 async function workspace(t, target, { runner, provider, launch } = {}) {
   const previous = { ...process.env };
+  delete process.env.CASEWRIGHT_GITHUB_REPO;
   delete process.env.MODEL_BASE_URL;
   if (provider) {
     process.env.MODEL_BASE_URL = 'https://mock.example.test/v1';
@@ -22,7 +23,7 @@ async function workspace(t, target, { runner, provider, launch } = {}) {
     throw new Error('Unexpected fetch');
   }));
   t.after(() => {
-    for (const key of ['MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY']) {
+    for (const key of ['MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CASEWRIGHT_GITHUB_REPO']) {
       if (key in previous) process.env[key] = previous[key];
       else delete process.env[key];
     }

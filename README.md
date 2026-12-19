@@ -69,6 +69,8 @@ Studio handles one scenario of up to 80 steps. It parses a subset of Playwright 
 
 Studio listens on loopback and collects no telemetry. Keep it local. Use synthetic data because raw recordings remain on disk and automatic masking can miss private values. AI drafting is optional. With your confirmation, Studio sends your requirement, URL path and step details to the configured provider.
 
+See [GitHub history for failed runs](docs/runner.md#github-history-for-failed-runs) to show the last related pull request and issue in a failure report.
+
 ## Contribute
 
 Run `npm run check` for unit and browser tests. See [Contributing](CONTRIBUTING.md) for the source map and how to submit a change.

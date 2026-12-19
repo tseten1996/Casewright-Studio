@@ -21,6 +21,7 @@ function provider(t, reply = () => chat(answer)) {
     MODEL_BASE_URL: 'https://model.example.test/engine/v1/',
     MODEL_NAME: 'example:model',
     MODEL_API_KEY: 'synthetic-placeholder',
+    CASEWRIGHT_GITHUB_TOKEN: 'synthetic-github-value',
   };
   const previous = { ...process.env };
   Object.assign(process.env, settings);
@@ -113,6 +114,7 @@ test('invalid input, suspected secrets and redacted fields do not reach the mode
     { requirement: '' },
     { requirement: 'x'.repeat(4001) },
     { requirement: 'Open https://example.test' },
+    { requirement: 'Use synthetic-github-value here' },
     { steps: [fill('Password', 'sample')] },
     { steps: [fill('User', '[REDACTED]')] },
     { steps: [fill('Secret key', 'sample')] },
