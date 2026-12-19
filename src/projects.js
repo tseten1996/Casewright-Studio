@@ -104,6 +104,15 @@ function positive(value) {
   return value;
 }
 
+const commonWords = new Set(
+  'a an and are as at be by can check do flow for from i in is it of on or please should test that the to verify with workflow you'.split(' '),
+);
+
+function keywords(text) {
+  const words = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(words.filter(word => !commonWords.has(word)));
+}
+
 // Keep the transaction synchronous and short. No browser or model work runs inside it.
 export function openProjects(file = join(homedir(), '.casewright', 'projects.sqlite')) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -197,8 +206,27 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     checkSecret('Request', text);
     if (hasCredential(text))
       fail('Remove possible credentials from the request before submitting.');
+    const matches = searchKnowledge(text);
     db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
-    return { received: true };
+    return { received: true, matches };
+  }
+
+  function searchKnowledge(text) {
+    const terms = keywords(text);
+    if (!terms.size) return [];
+    const matches = [];
+    const rows = db.prepare(`SELECT id, version, title, json_extract(content, '$.plan.steps') AS steps
+      FROM knowledge ORDER BY rowid DESC`);
+    for (const { id, version, title, steps } of rows.iterate()) {
+      const fields = [title];
+      for (const step of JSON.parse(steps)) {
+        fields.push(step.locator.name);
+        if (step.action === 'text') fields.push(step.value);
+      }
+      const score = terms.intersection(keywords(fields.join(' '))).size;
+      if (score) matches.push({ score, entry: { id, version, title } });
+    }
+    return matches.sort((a, b) => b.score - a.score).map(match => match.entry);
   }
 
   function knowledgePlan(input) {

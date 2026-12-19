@@ -87,12 +87,15 @@ async function api(route, data) {
 }
 const requestInput = $('request');
 const requestStatus = $('request-status');
+const requestMatches = $('request-matches');
 requestInput.oninput = () => {
+  requestMatches.replaceChildren();
   requestStatus.textContent = '';
 };
 $('request-form').onsubmit = async (event) => {
   event.preventDefault();
   if ($('send-request').disabled) return;
+  requestMatches.replaceChildren();
   const text = requestInput.value.trim();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
@@ -103,9 +106,20 @@ $('request-form').onsubmit = async (event) => {
   requestInput.readOnly = true;
   requestStatus.textContent = 'Saving request…';
   try {
-    await api('/api/requests', { text });
+    const { matches } = await api('/api/requests', { text });
     requestInput.value = '';
     requestStatus.textContent = 'Request received — ' + text;
+    if (!matches.length) {
+      requestMatches.textContent = 'No knowledge-base workflows matched.';
+      return;
+    }
+    const list = document.createElement('ul');
+    for (const { id, title, version } of matches) {
+      const item = document.createElement('li');
+      item.textContent = title + ' · v' + version + ' · ' + id.slice(0, 6);
+      list.append(item);
+    }
+    requestMatches.append('Matching workflows', list);
   } catch (error) {
     requestStatus.textContent = error.message;
   } finally {

@@ -401,7 +401,7 @@ test('request submission requires workspace headers and stays local', async t =>
   await post('/api/requests', body, 403, { origin: 'https://other.example.test' });
   await post('/api/requests', body, 403, { 'x-casewright': null });
   await post('/api/requests', { text: '  ' }, 400);
-  assert.deepEqual(await post('/api/requests', body), { received: true });
+  assert.deepEqual(await post('/api/requests', body), { received: true, matches: [] });
 });
 
 test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {

@@ -240,3 +240,21 @@ test('knowledge entries survive restart and distinguish workflows with the same 
   assert.deepEqual(db.readKnowledge(copy).spec, db.readKnowledge(original).spec);
   assert.throws(() => db.readKnowledge({ ...copy, version: 2 }), { status: 404 });
 });
+
+test('request matches rank distinct words across saved versions without changing knowledge', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const first = store.saveKnowledge(plan);
+  const edited = { ...plan, title: 'Driver registration' };
+  const next = store.saveKnowledge(edited, first.id);
+  const before = store.listKnowledge();
+  const original = { ...first, title: plan.title };
+  const latest = { ...next, title: edited.title };
+  const search = text => store.submitRequest(text).matches;
+  assert.deepEqual(search('Please test BLANK license!'), [original, latest]);
+  assert.deepEqual(search('Add driver'), [latest, original]);
+  assert.deepEqual(search('reject'), [original]);
+  assert.deepEqual(search('Test the drive flow'), []);
+  assert.deepEqual(search('Please verify the workflow'), []);
+  assert.deepEqual(store.listKnowledge(), before);
+});

@@ -546,3 +546,26 @@ test('closing a step editor cannot clear a newly opened step', async ({ page }) 
   });
   await expect(page.locator('#action')).toBeVisible();
 });
+
+test('request results show saved titles as text and clear on a new search', async ({ page }) => {
+  await page.goto('/');
+  const title = 'Invoice approval <img src=x>';
+  await page.locator('#name').fill(title);
+  await approve(page);
+  await page.locator('#save-knowledge').click();
+  await page.getByRole('button', { name: 'Save workflow' }).click();
+  await expect(page.locator('#save-knowledge')).toBeHidden();
+  await page.reload();
+  const input = page.getByLabel('Test request');
+  const results = page.locator('#request-matches');
+  await input.fill('Check the invoice approval flow');
+  await input.press('Enter');
+  await expect(results.getByRole('listitem')).toContainText(title + ' · v1');
+  await expect(results.locator('img')).toHaveCount(0);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await input.fill('Renew subscription');
+  await expect(results).toBeEmpty();
+  await input.press('Enter');
+  await expect(results).toHaveText('No knowledge-base workflows matched.');
+});
