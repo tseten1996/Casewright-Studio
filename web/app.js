@@ -226,6 +226,7 @@ function sync() {
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
   $('record').disabled = $('projects').disabled = busy;
+  $('workflow-list').inert = busy;
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
   $('badge').classList.toggle('ok', approved);
@@ -594,7 +595,7 @@ function snapshot() {
 $('knowledge').onclick = () => knowledgeDialog(false);
 $('save-knowledge').onclick = () => knowledgeDialog(true);
 
-async function knowledgeDialog(saving) {
+async function knowledgeDialog(saving, selectedId = workflowId) {
   const title = saving ? 'Save to knowledge base' : 'Knowledge base';
   dialog(title, '<p>Loading workflows…</p>');
   const marker = $('content').firstChild;
@@ -617,6 +618,7 @@ async function knowledgeDialog(saving) {
         const id = $('workflow').value || undefined;
         const saved = await api('/api/knowledge/save', { id, plan: plan(), token });
         workflowId = saved.id;
+        refreshWorkflows();
         savedToken = token;
         sync();
         toast('Saved workflow v' + saved.version + ' locally.');
@@ -633,7 +635,7 @@ async function knowledgeDialog(saving) {
     seen.add(id);
     list.add(new Option(title + ' · v' + version + ' · ' + id.slice(0, 6), id));
   }
-  if (seen.has(workflowId)) list.value = workflowId;
+  if (seen.has(selectedId)) list.value = selectedId;
   if (saving) return;
 
   const history = $('workflow-version');
@@ -683,7 +685,47 @@ async function knowledgeDialog(saving) {
   list.onchange();
 }
 
-const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token });
+const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows });
+
+let listRequest = 0;
+async function refreshWorkflows() {
+  const current = ++listRequest;
+  const list = $('workflow-list');
+  try {
+    const [{ projects }, versions] = await Promise.all([
+      api('/api/projects/list', {}), api('/api/knowledge/list', {}),
+    ]);
+    if (current !== listRequest) return;
+    const rows = document.createDocumentFragment();
+    function add({ title, issue }, status, review) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.onclick = review;
+      const name = document.createElement('strong');
+      name.textContent = title;
+      const state = document.createElement('span');
+      state.textContent = status;
+      const link = document.createElement('small');
+      link.textContent = issue
+        ? issue.repo + '#' + issue.number + (issue.title ? ' · ' + issue.title : '')
+        : 'No GitHub issue linked';
+      button.append(name, state, link);
+      rows.append(button);
+    }
+    for (const project of projects)
+      add(project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
+    // The knowledge list is newest first, including older versions for the dialog.
+    const seen = new Set();
+    for (const entry of versions) {
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      add(entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
+    }
+    list.replaceChildren(rows.childElementCount ? rows : 'No saved workflows yet.');
+  } catch {
+    if (current === listRequest) list.textContent = 'Could not load saved workflows.';
+  }
+}
 $('save').onclick = () => {
   const saved = { format: 'casewright/v1', ...snapshot() };
   const source = JSON.stringify(saved, null, 2) + '\n';
@@ -755,6 +797,7 @@ $('approve').onclick = () =>
   );
 function showHistory(result, history) {
   if (!history) return;
+  if (history.issue) refreshWorkflows();
   const { repo, path, pull, issue, status } = history;
   result.append('\nGitHub · ');
   if (status === 'unconfigured') {
@@ -914,6 +957,7 @@ try {
   $('mode').textContent = info.provider.enabled ? 'Model configured' : 'Local mode';
   $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
   example();
+  refreshWorkflows();
 } catch {
   $('preview').textContent = 'Start the local server with npm start and refresh this page.';
 }

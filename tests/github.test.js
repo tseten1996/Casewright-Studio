@@ -13,7 +13,7 @@ const pr = { number: 42, merged_at: '2026-01-01', base: { repo: { full_name: rep
 
 test('latest file commit leads to a merged PR and verified closing issue using GET only', async () => {
   const calls = [];
-  const replies = [[{ sha }], [{ ...pr, body: 'Closes #13', html_url: 'javascript:bad' }], { number: 13 }];
+  const replies = [[{ sha }], [{ ...pr, body: 'Closes #13', html_url: 'javascript:bad' }], { number: 13, title: 'Cart <fix>' }];
   const result = await githubHistory(false, env, async (url, options) => {
     calls.push([url, options.method, options.redirect, options.headers.Authorization]);
     return Response.json(replies.shift());
@@ -22,7 +22,7 @@ test('latest file commit leads to a merged PR and verified closing issue using G
     '/commits?path=tests%2Fcart.spec.ts&per_page=1&sha=release%2F2',
     '/commits/' + sha + '/pulls?per_page=100', '/issues/13',
   ].map(endpoint => ['https://api.github.com/repos/acme/store' + endpoint, 'GET', 'error', 'Bearer private-value']));
-  assert.deepEqual(result, { repo, path, pull: 42, issue: { repo, number: 13 } });
+  assert.deepEqual(result, { repo, path, pull: 42, issue: { repo, number: 13, title: 'Cart <fix>' } });
 });
 
 test('ignore code, missing references and PRs before a cross-repository issue', async () => {

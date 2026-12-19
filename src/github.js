@@ -55,6 +55,7 @@ export async function githubHistory(demo, env = process.env, request = fetch) {
       // GitHub's issues endpoint also returns pull requests.
       if (issue?.number === ref.number && !issue.pull_request) {
         history.issue = ref;
+        if (typeof issue.title === 'string') ref.title = issue.title.slice(0, 256);
         break;
       }
     }

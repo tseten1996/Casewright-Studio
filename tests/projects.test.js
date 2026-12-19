@@ -262,3 +262,18 @@ test('request matches rank distinct words across saved versions without changing
   assert.deepEqual(search('Please verify the workflow'), []);
   assert.deepEqual(store.listKnowledge(), before);
 });
+
+test('workflow summaries expose only issue metadata supplied by the server for that version', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const issue = { repo: 'org/app', number: 17, title: '<b>Drivers</b>' };
+  const draft = store.request('save', { ...initial, issue });
+  assert.equal(store.request('list').projects[0].issue, undefined);
+  store.request('save', { ...initial, id: draft.id, base: 1 }, 'Approved', issue);
+  assert.deepEqual(store.request('list').projects[0].issue, issue);
+  const saved = store.saveKnowledge(plan);
+  store.linkIssue(saved, issue);
+  store.saveKnowledge(plan, saved.id);
+  assert.deepEqual(store.listKnowledge().map(row => row.issue), [undefined, issue]);
+  assert.deepEqual(store.readKnowledge(saved).plan, plan);
+});
