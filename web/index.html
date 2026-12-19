@@ -52,6 +52,16 @@
           <button id="save-revision" data-icon="plus" disabled>Save revision</button>
         </div>
       </section>
+      <form id="request-form" class="card">
+        <label for="request">Test request</label>
+        <div class="row">
+          <input id="request" maxlength="1000" autocomplete="off" aria-describedby="request-help"
+            placeholder="Test the invoice approval flow" />
+          <button type="submit" class="soft" id="send-request">Submit request</button>
+        </div>
+        <small id="request-help">Saved locally for later processing. Leave out secrets and personal data.</small>
+        <div id="request-status" role="status"></div>
+      </form>
       <div class="layout">
         <div class="stack">
           <section class="card setup">

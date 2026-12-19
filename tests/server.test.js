@@ -384,3 +384,12 @@ test('spec saves refuse symlink files and swapped directories', async (t) => {
   await post('/api/save-spec', { ...request, confirmation: second.confirmation, confirm: true }, 400);
   assert.deepEqual(await readdir(outside), []);
 });
+
+test('request submission requires workspace headers and stays local', async t => {
+  const { post } = await workspace(t);
+  const body = { text: 'test the invoice approval flow' };
+  await post('/api/requests', body, 403, { origin: 'https://other.example.test' });
+  await post('/api/requests', body, 403, { 'x-casewright': null });
+  await post('/api/requests', { text: '  ' }, 400);
+  assert.deepEqual(await post('/api/requests', body), { received: true });
+});

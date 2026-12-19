@@ -191,3 +191,21 @@ test('credential-shaped values in URLs, headers and assignments stay out of stor
   }
   assert.deepEqual(db.request('list').projects, []);
 });
+
+test('only valid requests persist independently of project revisions', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  try {
+    for (const value of [null, 42, '', '  ', 'a'.repeat(1001), 'a\0b', 'password=abc', 'sk-abcdefgh123456'])
+      assert.throws(() => store.submitRequest(value), { status: 400 });
+    store.submitRequest('  test the invoice approval flow  ');
+    store.submitRequest("check the user's <button>");
+    assert.deepEqual(store.request('list').projects, []);
+  } finally {
+    store.close();
+  }
+  const db = new DatabaseSync(file, { readOnly: true });
+  t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT body FROM requests ORDER BY id').all().map(row => row.body),
+    ['test the invoice approval flow', "check the user's <button>"]);
+});

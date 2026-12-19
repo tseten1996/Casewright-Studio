@@ -95,6 +95,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/requests') {
+        projects ??= openProjects(projectFile);
+        return send(projects.submitRequest(data.text));
+      }
       if (path === '/api/cancel') {
         if (!active || active.token !== data.token) fail('No matching run.', 409);
         active.controller.abort();
@@ -122,7 +126,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         recording = true;
         try {
           const url = data.url === '/demo' ? base + '/demo' : data.url;
-          return send(parseRecording(await record(url, launchRecorder)));
+          const { source, sessionId } = await record(url, launchRecorder);
+          return send(parseRecording(source, { sessionId, start: data.url }));
         } finally {
           recording = false;
         }

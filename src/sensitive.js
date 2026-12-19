@@ -1,0 +1,12 @@
+// Heuristic only. Use synthetic data even when recording on a private device.
+export function sensitive(name, value) {
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return (
+    /password|passwd|passphrase|passcode|pwd|token|secret|apikey|privatekey|authcode|securitycode|verificationcode|onetime|otp|mfacode|2facode|creditcard|cardnumber|cardno|cvv|cvc|socialsecurity|ssn|bankaccount|routingnumber|email|phone|dateofbirth/.test(
+      key,
+    ) ||
+    /^(pin|dob|pan|cc|card|codepin)$/.test(key) ||
+    /^(?:bearer |basic |sk-[a-z0-9_-]{12}|gh[pousr]_|github_pat_|eyJ[\w-]+\.[\w-]+\.)/i.test(value) ||
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}-\d{2}-\d{4}$|^(?:\d[ -]?){13,19}$/.test(value)
+  );
+}
