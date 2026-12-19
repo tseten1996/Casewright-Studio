@@ -96,6 +96,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/knowledge/list' || path === '/api/knowledge/read') {
+        projects ??= openProjects(projectFile);
+        return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
+      }
       if (path === '/api/requests') {
         projects ??= openProjects(projectFile);
         return send(projects.submitRequest(data.text));
@@ -147,7 +151,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -160,6 +164,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/knowledge/save') {
+        if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
+        projects ??= openProjects(projectFile);
+        const saved = projects.saveKnowledge(plan, data.id);
+        approval.savedWorkflow = true;
+        return send(saved);
+      }
       if (path === '/api/spec-path' || path === '/api/save-spec') {
         checkSaveData(plan);
         if (path === '/api/spec-path') {

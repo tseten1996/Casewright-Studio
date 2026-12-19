@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { fileName } from '../web/filename.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sensitive } from './sensitive.js';
-import { validatePlan } from './plan.js';
+import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status });
@@ -48,6 +49,10 @@ function credentialPath(rawPath) {
     if (!segment || !label.test(segments[i - 1])) return false;
     return credentialValue(segment) || /^reset$/i.test(segments[i - 2]);
   });
+}
+
+function hasCredential(text) {
+  return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
 }
 
 function checkSecret(field, value) {
@@ -120,6 +125,10 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     db.exec(`CREATE TABLE IF NOT EXISTS requests (
       id INTEGER PRIMARY KEY, received TEXT NOT NULL, body TEXT NOT NULL
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS knowledge (
+      id TEXT, version INTEGER, title TEXT NOT NULL, content TEXT NOT NULL,
+      PRIMARY KEY (id, version)
+    ) STRICT`);
   } catch (error) {
     db.close();
     throw error;
@@ -186,11 +195,63 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     if (text.length > 1000 || !text.isWellFormed() || text.includes('\0'))
       fail('Use valid text up to 1,000 characters.');
     checkSecret('Request', text);
-    if (/\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text))
+    if (hasCredential(text))
       fail('Remove possible credentials from the request before submitting.');
     db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
     return { received: true };
   }
 
-  return { request, submitRequest, close: () => db.close() };
+  function knowledgePlan(input) {
+    const plan = validatePlan(input);
+    checkSaveData(plan);
+    for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
+      step => [step.locator.name, step.value, step.provenance?.environment, step.provenance?.sessionId],
+    )]) {
+      if (!value) continue;
+      checkSecret('Workflow', value);
+      if (sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value))
+        fail('Remove possible credentials before saving this workflow.');
+    }
+    return plan;
+  }
+
+  function specRevision(code) {
+    return createHash('sha256').update(code).digest('hex');
+  }
+
+  function saveKnowledge(input, id) {
+    const plan = knowledgePlan(input);
+    const code = compilePlan(plan);
+    const spec = {
+      file: fileName(plan.title) + '.spec.ts',
+      revision: specRevision(code),
+      code,
+    };
+    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec });
+    const create = id === undefined;
+    if (create) id = randomUUID();
+    if (typeof id !== 'string') fail('Choose a workflow.');
+    // Allocate the next version and append it in one SQLite write.
+    const saved = db.prepare(`INSERT INTO knowledge (id, version, title, content)
+      SELECT ?, coalesce(max(version), 0) + 1, ?, ? FROM knowledge WHERE id = ?
+      HAVING ? OR count(*) > 0 RETURNING id, version`).get(id, plan.title, content, id, Number(create));
+    if (!saved) fail('Workflow not found.', 404);
+    return saved;
+  }
+
+  function listKnowledge() {
+    return db.prepare('SELECT id, version, title FROM knowledge ORDER BY rowid DESC').all();
+  }
+
+  function readKnowledge({ id, version }) {
+    if (typeof id !== 'string') fail('Choose a workflow.');
+    const row = db.prepare('SELECT content FROM knowledge WHERE id = ? AND version = ?')
+      .get(id, positive(version));
+    if (!row) fail('Workflow version not found.', 404);
+    const { plan, spec, expectedOutcome } = JSON.parse(row.content);
+    if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
+    return { plan: knowledgePlan(plan), spec, expectedOutcome };
+  }
+
+  return { request, submitRequest, saveKnowledge, listKnowledge, readKnowledge, close: () => db.close() };
 }

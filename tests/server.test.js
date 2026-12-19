@@ -404,6 +404,29 @@ test('request submission requires workspace headers and stays local', async t =>
   assert.deepEqual(await post('/api/requests', body), { received: true });
 });
 
+test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const save = '/api/knowledge/save';
+  const approve = plan => post('/api/approve', { plan, reviewed: true });
+  await post(save, { plan, reviewed: true }, 403);
+  const { token, code } = await approve(plan);
+  const edited = { ...plan, title: 'Updated' };
+  await post(save, { plan: edited, token }, 403);
+  const unsafe = { ...plan, title: 'token=abc' };
+  await post(save, { plan: unsafe, token: (await approve(unsafe)).token }, 400);
+  assert.deepEqual(await post('/api/knowledge/list', {}), []);
+  const first = await post(save, { plan, token, spec: 'untrusted' });
+  await post(save, { plan, token, id: first.id }, 409);
+  const next = await post(save, { plan: edited, id: first.id, token: (await approve(edited)).token });
+  assert.deepEqual(next, { id: first.id, version: 2 });
+  const old = await post('/api/knowledge/read', first);
+  assert.deepEqual(old.plan, plan);
+  assert.deepEqual(old.expectedOutcome, plan.steps.slice(1));
+  assert.equal(old.spec.code, code);
+  assert.notEqual(old.spec.revision, (await post('/api/knowledge/read', next)).spec.revision);
+});
+
 test('project review preserves manifests and detects existing projects without executing them', async t => {
   const { get, post } = await workspace(t);
   const plan = await get('/sample.json');
