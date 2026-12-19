@@ -183,6 +183,14 @@ test('app execution requires configuration, an exact approved plan and separate 
   assert.equal((await get('/api/info')).target, target);
   const plan = { ...(await get('/sample.json')), url: target + '/form' };
   const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/local-confirm', { plan, token }, 403);
+  await post('/api/local-confirm', { plan: { ...plan, title: 'Edited' }, token, confirm: true }, 403);
+  const input = { plan, token, confirm: true };
+  await post('/api/local', input, 403);
+  const first = await post('/api/local-confirm', input);
+  const second = await post('/api/local-confirm', input);
+  assert.notEqual(first.confirmation, second.confirmation);
+  await post('/api/local', { ...input, ...first }, 403);
   await post('/api/local', { plan, token }, 403);
   await post('/api/local', { plan, token, confirm: 'true' }, 403);
   await post('/api/local', { plan, confirm: true }, 403);

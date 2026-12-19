@@ -46,7 +46,7 @@ export async function runLocal(input, origin, signal, timeout = 25000) {
       const child = fork(new URL('./local-worker.js', import.meta.url), [], {
         cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       });
-      let result, stopped, force;
+      let result, stopped, force, step;
       function stop(reason) {
         if (stopped) return;
         stopped = reason;
@@ -54,10 +54,15 @@ export async function runLocal(input, origin, signal, timeout = 25000) {
         force = setTimeout(() => child.kill('SIGKILL'), 1500);
       }
       const cancel = () => stop('Run cancelled.');
-      const limit = setTimeout(() => stop('Local application run timed out.'), timeout);
+      const limit = setTimeout(() => stop(step
+        ? 'Local application run timed out during step ' + step + '.'
+        : 'Local application run timed out before the first step.'), timeout);
       signal.addEventListener('abort', cancel, { once: true });
       child.on('error', () => stop('Could not start the local worker.'));
-      child.on('message', data => { result = data; });
+      child.on('message', data => {
+        if (Number.isInteger(data.step)) step = data.step;
+        else result = data;
+      });
       child.once('close', code => {
         clearTimeout(limit);
         clearTimeout(force);

@@ -12,10 +12,13 @@ async function stop() {
 process.on('disconnect', stop);
 
 async function execute(input, origin) {
-  const sink = createServer(socket => socket.destroy());
   let blocked = false, step = 0;
+  const sink = createServer(socket => {
+    blocked = true;
+    socket.destroy();
+  });
   let message = 'Could not launch Chromium. Check your Playwright installation.';
-  const denied = { passed: false, message: 'Blocked network request. Use one origin without redirects or WebSockets.' };
+  const denied = { passed: false, message: 'Blocked network request. Use one origin without redirects, WebSockets, SharedWorkers or WebRTC.' };
   try {
     const plan = checkTarget(input, origin);
     // Chromium has no working outbound proxy. Only the handler below fetches HTTP
@@ -31,6 +34,23 @@ async function execute(input, origin) {
     if (stopping) return;
     const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
     context.setDefaultTimeout(4000);
+    // These APIs can initiate traffic outside Playwright's page routes. Refuse
+    // them up front as well as keeping the browser-level network restrictions.
+    await context.exposeBinding('__casewrightBlocked', () => { blocked = true; });
+    await context.addInitScript(() => {
+      const report = window.__casewrightBlocked;
+      for (const name of ['SharedWorker', 'RTCPeerConnection', 'webkitRTCPeerConnection']) {
+        if (!(name in window)) continue;
+        Object.defineProperty(window, name, {
+          value: class {
+            constructor() {
+              void report();
+              throw new DOMException('Unavailable in local tests', 'SecurityError');
+            }
+          },
+        });
+      }
+    });
     await context.routeWebSocket('**/*', socket => {
       blocked = true;
       void socket.close().catch(() => {});
@@ -60,6 +80,7 @@ async function execute(input, origin) {
     for (const item of plan.steps) {
       if (blocked) return denied;
       step++;
+      if (process.connected) process.send({ step });
       message = 'Step ' + step + ' failed. Check the locator and expected result.';
       await performStep(page, expect.configure({ timeout: 2000 }), item);
     }

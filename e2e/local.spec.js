@@ -33,6 +33,8 @@ async function fixture(fn) {
       if (req.url === '/save') return res.end('Pear');
       res.setHeader('Content-Type', 'text/html');
       const extras = {
+        '/shared': '<script>new SharedWorker("/worker.js")</script>',
+        '/rtc': '<script>new RTCPeerConnection()</script>',
         '/image': '<img src="' + other + '/pixel">',
         '/socket': '<script>new WebSocket("' + other.replace('http:', 'ws:') + '/ws")</script>',
         '/fetch': '<script>fetch("' + other + '/data")</script>',
@@ -78,10 +80,16 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     }
     await approve();
     expect(visits).toEqual([]);
+    const starting = page.waitForRequest('**/api/local');
     await run();
+    const original = (await starting).postDataJSON();
     await expect.poll(() => visits.includes('/wait')).toBe(true);
     await page.locator('#cancel-local').click();
     await expect(page.locator('#report')).toContainText('Run cancelled');
+    const replay = await page.request.post(studio + '/api/local', {
+      headers: { Origin: studio, 'X-Casewright': 'studio' }, data: original,
+    });
+    expect(replay.status()).toBe(403);
     await page.locator('#target').fill(target + '/form');
     await expect(page.locator('#run-local')).toBeDisabled();
     await approve();
@@ -93,9 +101,9 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
   });
 });
 
-test('rejects redirects, cross-port subresources, fetch and sockets without contacting the other app', async () => {
+test('rejects redirects, cross-port requests, sockets, SharedWorkers and WebRTC without contacting the other app', async () => {
   await fixture(async ({ target, hits }) => {
-    for (const path of ['/redirect', '/image', '/fetch', '/socket']) {
+    for (const path of ['/redirect', '/image', '/fetch', '/socket', '/shared', '/rtc']) {
       const result = await runLocal(plan(target + path), target, new AbortController().signal);
       expect(result.passed, path).toBe(false);
       expect(result.message, path).toContain('Blocked network');
@@ -108,6 +116,9 @@ test('worker deadline and failure messages stay bounded', async () => {
   await fixture(async ({ target }) => {
     const signal = new AbortController().signal;
     await expect(runLocal(plan(target + '/wait'), target, signal, 250)).rejects.toThrow('timed out');
+    const slow = plan(target + '/form');
+    slow.steps[1].locator.name = 'Nonexistent';
+    await expect(runLocal(slow, target, signal, 3000)).rejects.toThrow('timed out during step 2');
     const invalid = plan(target + '/form');
     invalid.steps.at(-1).value = 'private expected value';
     const result = await runLocal(invalid, target, signal);

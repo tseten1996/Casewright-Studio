@@ -590,7 +590,10 @@ $('run-local').onclick = () => {
     '<code id="run-target"></code><p>This can change application data. Use a disposable test environment. Cancelling cannot undo actions already taken.</p>' +
       '<label class="inline"><input type="checkbox" required> I control this test app and authorize this run.</label>',
     'Start run',
-    () => { void runApplication(input); },
+    async () => {
+      const { confirmation } = await api('/api/local-confirm', input);
+      void runApplication({ ...input, confirmation });
+    },
   );
   $('run-target').textContent = input.plan.url;
 };
