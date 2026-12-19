@@ -188,11 +188,16 @@ function sync() {
   $('badge').classList.toggle('ok', approved);
   $('filename').textContent = fileName() + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
+  const local = info?.target && (plan().url === info.target || plan().url.startsWith(info.target + '/'));
+  $('run-local').hidden = !local;
+  $('run-local').disabled = !approved || busy;
   $('how').textContent = demo
     ? approved
       ? 'Run both builds. The example should pass on healthy and fail on faulty.'
       : 'Approve the test to run it against both versions of the sample form.'
-    : 'For your own app, export the approved test and run it in your Playwright project. Studio runs only the bundled sample.';
+    : local
+      ? 'Local app · ' + info.target + ' · Review and approve before running. Redirects and other origins are blocked.'
+      : 'For your own app, export the approved test or restart Studio with CASEWRIGHT_APP_ORIGIN set to your local test server (http://127.0.0.1:PORT).';
   $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
 }
 function changed() {
@@ -560,6 +565,54 @@ function showComparison(result, data) {
   }
   if (data.outcome === 'missed' && info.provider.enabled)
     offer('Suggest assertions with AI', () => model(data.advice));
+}
+
+$('run-local').onclick = () => {
+  const input = { plan: plan(), token, confirm: true };
+  dialog(
+    'Run against this local app?',
+    '<code id="run-target"></code><p>This can change application data. Use a disposable test environment. Cancelling cannot undo actions already taken.</p>' +
+      '<label class="inline"><input type="checkbox" required> I control this test app and authorize this run.</label>',
+    'Start run',
+    () => { void runApplication(input); },
+  );
+  $('run-target').textContent = input.plan.url;
+};
+
+async function runApplication(input) {
+  const current = version;
+  const cancel = $('cancel-local');
+  const result = document.createElement('div');
+  busy = true;
+  sync();
+  result.className = 'result';
+  result.textContent = 'Local app · Launching Chromium…';
+  $('report').append(result);
+  cancel.hidden = false;
+  cancel.disabled = false;
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try {
+      await api('/api/cancel', { token: input.token });
+    } catch (error) {
+      toast(error.message);
+      cancel.disabled = false;
+    }
+  };
+  try {
+    const data = await api('/api/local', input);
+    if (current !== version) return;
+    result.className = 'result ' + (data.passed ? 'ok' : 'fail');
+    result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
+      ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+  } catch (error) {
+    result.className = 'result fail';
+    result.textContent = error.message;
+  } finally {
+    cancel.hidden = true;
+    busy = false;
+    sync();
+  }
 }
 
 async function run(faulty, compare = false) {

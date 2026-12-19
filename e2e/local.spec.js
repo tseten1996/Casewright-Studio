@@ -1,0 +1,117 @@
+import { test, expect } from '@playwright/test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { makeServer } from '../src/server.js';
+import { runLocal } from '../src/local-runner.js';
+
+const plan = url => ({
+  title: 'Local application', url,
+  steps: [
+    { action: 'fill', locator: { by: 'label', name: 'Item' }, value: 'Pear' },
+    { action: 'click', locator: { by: 'role', role: 'button', name: 'Save' } },
+    { action: 'text', locator: { by: 'testId', name: 'saved' }, value: 'Pear' },
+  ],
+});
+
+async function fixture(fn) {
+  const servers = [];
+  async function bind(server) {
+    servers.push(server.listen(0, '127.0.0.1'));
+    await once(server, 'listening');
+    return 'http://127.0.0.1:' + server.address().port;
+  }
+  const hits = [], visits = [];
+  try {
+    const other = await bind(createServer((req, res) => {
+      hits.push(req.url);
+      res.end('Unexpected request');
+    }));
+    const target = await bind(createServer((req, res) => {
+      visits.push(req.url);
+      if (req.url === '/wait') return;
+      if (req.url === '/redirect') return res.writeHead(302, { location: other + '/away' }).end();
+      if (req.url === '/save') return res.end('Pear');
+      res.setHeader('Content-Type', 'text/html');
+      const extras = {
+        '/image': '<img src="' + other + '/pixel">',
+        '/socket': '<script>new WebSocket("' + other.replace('http:', 'ws:') + '/ws")</script>',
+        '/fetch': '<script>fetch("' + other + '/data")</script>',
+      };
+      res.end(`<label>Item<input></label><button>Save</button><div data-testid="saved"></div>
+        <script>
+        const button = document.querySelector('button');
+        if (localStorage.seen) button.remove();
+        localStorage.seen = '1';
+        button.onclick = async () => {
+          const answer = await fetch('/save', {method:'POST', body:document.querySelector('input').value});
+          document.querySelector('div').textContent = await answer.text();
+        };
+        </script>${extras[req.url] || ''}`);
+    }));
+    const studio = await bind(makeServer(':memory:', target));
+    await fn({ target, studio, hits, visits });
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+}
+
+test('explicit local run, cancellation and clean browser state on rerun', async ({ page }) => {
+  await fixture(async ({ studio, target, visits }) => {
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(plan(target + '/wait')));
+    await page.locator('#submit').click();
+    await expect(page.locator('#run-local')).toBeDisabled();
+    async function approve() {
+      await page.locator('#approve').click();
+      await page.locator('#reviewed').check();
+      await page.locator('#submit').click();
+    }
+    async function run() {
+      await page.locator('#run-local').click();
+      await expect(page.locator('#run-target')).toContainText(target);
+      await page.getByRole('checkbox').check();
+      await page.locator('#submit').click();
+    }
+    await approve();
+    expect(visits).toEqual([]);
+    await run();
+    await expect.poll(() => visits.includes('/wait')).toBe(true);
+    await page.locator('#cancel-local').click();
+    await expect(page.locator('#report')).toContainText('Run cancelled');
+    await page.locator('#target').fill(target + '/form');
+    await expect(page.locator('#run-local')).toBeDisabled();
+    await approve();
+    for (let i = 1; i <= 2; i++) {
+      await run();
+      await expect(page.locator('#report .ok')).toHaveCount(i, { timeout: 12000 });
+    }
+    expect(visits.filter(url => url === '/save')).toHaveLength(2);
+  });
+});
+
+test('rejects redirects, cross-port subresources, fetch and sockets without contacting the other app', async () => {
+  await fixture(async ({ target, hits }) => {
+    for (const path of ['/redirect', '/image', '/fetch', '/socket']) {
+      const result = await runLocal(plan(target + path), target, new AbortController().signal);
+      expect(result.passed, path).toBe(false);
+      expect(result.message, path).toContain('Blocked network');
+    }
+    expect(hits).toEqual([]);
+  });
+});
+
+test('worker deadline and failure messages stay bounded', async () => {
+  await fixture(async ({ target }) => {
+    const signal = new AbortController().signal;
+    await expect(runLocal(plan(target + '/wait'), target, signal, 250)).rejects.toThrow('timed out');
+    const invalid = plan(target + '/form');
+    invalid.steps.at(-1).value = 'private expected value';
+    const result = await runLocal(invalid, target, signal);
+    expect(result.passed).toBe(false);
+    expect(result.message).toBe('Step 3 failed. Check the locator and expected result.');
+  });
+});
