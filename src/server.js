@@ -159,7 +159,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
-        approvals.set(token, { digest: hash(plan), missed: false });
+        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0 } });
         return send({ token, code });
       }
       const approval = approvals.get(data.token);
@@ -167,8 +167,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);
-        const saved = projects.saveKnowledge(plan, data.id);
-        approval.savedWorkflow = true;
+        const saved = projects.saveKnowledge(plan, data.id, approval.runs);
+        approval.savedWorkflow = saved;
         return send(saved);
       }
       if (path === '/api/spec-path' || path === '/api/save-spec') {
@@ -188,6 +188,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         await saveSpec(pending.target, code);
         return send({ path: pending.target.path });
       }
+      // Only this approval can save or update its workflow version.
+      function recordRun(result) {
+        if (result.passed) approval.runs.clean++;
+        else approval.runs.failures++;
+        if (approval.savedWorkflow) projects.updateRuns(approval.savedWorkflow, approval.runs);
+        return result;
+      }
       if (path === '/api/local' || path === '/api/local-confirm') {
         if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
           fail('Confirm the configured local application before running.', 403);
@@ -206,7 +213,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
-          const result = await runLocal(plan, target, controller.signal);
+          const result = recordRun(await runLocal(plan, target, controller.signal));
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
           if (!result.passed) result.history = await githubHistory(false);
           return send(result);
@@ -236,7 +243,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       try {
         if (path === '/api/compare') {
           approval.missed = false;
-          const comparison = await compareBuilds(plan, base, comparisonRunner);
+          const comparison = await compareBuilds(plan, base, async (...args) =>
+            recordRun(await (comparisonRunner ?? runDemo)(...args)));
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
@@ -244,7 +252,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           return send(comparison);
         }
         const faulty = data.faulty === true;
-        const result = await runDemo(plan, base, faulty);
+        const result = recordRun(await runDemo(plan, base, faulty));
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await githubHistory(true);

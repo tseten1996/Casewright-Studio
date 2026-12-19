@@ -230,6 +230,7 @@ test('knowledge entries survive restart and distinguish workflows with the same 
   const first = openProjects(file);
   const original = first.saveKnowledge(plan);
   const copy = first.saveKnowledge(plan);
+  first.updateRuns(original, { clean: 2, failures: 1 });
   first.close();
   const db = openProjects(file);
   t.after(() => db.close());
@@ -237,6 +238,9 @@ test('knowledge entries survive restart and distinguish workflows with the same 
   assert.equal(edited.version, 2);
   assert.notEqual(original.id, copy.id);
   assert.deepEqual(db.readKnowledge(original).plan, plan);
+  assert.deepEqual(db.readKnowledge(original).runs, { clean: 2, failures: 1 });
+  assert.deepEqual(db.readKnowledge(copy).runs, { clean: 0, failures: 0 });
+  assert.deepEqual(db.readKnowledge(edited).runs, { clean: 0, failures: 0 });
   assert.deepEqual(db.readKnowledge(copy).spec, db.readKnowledge(original).spec);
   assert.throws(() => db.readKnowledge({ ...copy, version: 2 }), { status: 404 });
 });

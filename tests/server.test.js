@@ -404,6 +404,24 @@ test('request submission requires workspace headers and stays local', async t =>
   assert.deepEqual(await post('/api/requests', body), { received: true });
 });
 
+test('confidence counts only completed runs under the saved approval', async t => {
+  const { get, post } = await workspace(t, undefined, {
+    runner: async (_, base, faulty) => ({ passed: !faulty }),
+  });
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token };
+  await post('/api/compare', body);
+  const saved = await post('/api/knowledge/save', { ...body, runs: { clean: 99, failures: 0 } });
+  const counts = async () => (await post('/api/knowledge/read', saved)).runs;
+  assert.deepEqual(await counts(), { clean: 1, failures: 1 });
+  await post('/api/compare', body);
+  assert.deepEqual(await counts(), { clean: 2, failures: 2 });
+  const other = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/compare', { plan, token: other.token, ...saved });
+  assert.deepEqual(await counts(), { clean: 2, failures: 2 });
+});
+
 test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {
   const { get, post } = await workspace(t);
   const plan = await get('/sample.json');

@@ -79,6 +79,14 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       await page.locator('#submit').click();
     }
     await approve();
+    async function checkSavedRuns(expected) {
+      await page.locator('#save-knowledge').click();
+      await page.getByRole('button', { name: 'Save workflow' }).click();
+      await expect(page.locator('#save-knowledge')).toBeHidden();
+      await page.locator('#knowledge').click();
+      await expect(page.locator('#workflow-detail')).toContainText(expected);
+      await page.keyboard.press('Escape');
+    }
     expect(visits).toEqual([]);
     const starting = page.waitForRequest('**/api/local');
     await run();
@@ -90,6 +98,7 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       headers: { Origin: studio, 'X-Casewright': 'studio' }, data: original,
     });
     expect(replay.status()).toBe(403);
+    await checkSavedRuns('Confidence: Not enough history');
     await page.locator('#target').fill(target + '/form');
     await expect(page.locator('#run-local')).toBeDisabled();
     await approve();
@@ -98,6 +107,7 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       await expect(page.locator('#report .ok')).toHaveCount(i, { timeout: 12000 });
     }
     expect(visits.filter(url => url === '/save')).toHaveLength(2);
+    await checkSavedRuns('Confidence: 100% · 2 clean runs · 0 failures');
   });
 });
 
