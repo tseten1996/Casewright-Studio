@@ -396,6 +396,20 @@ test('only a consumed revision removes the suggestion and asks for another compa
   expect(calls).toBe(failures.length);
 });
 
+test('a failed recording leaves the current steps available for review', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#record').click();
+  await page.locator('#record-url').fill('invalid');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).not.toBeEmpty();
+  await expect(page.locator('#record-url')).toHaveValue('invalid');
+  await page.locator('#cancel').click();
+  await expect(page.locator('#record-status')).toHaveText('Not recording');
+  await expect(page.locator('#steps li')).toHaveCount(5);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await expect(page.locator('#steps li')).toHaveCount(4);
+});
+
 test('closing the recorder replaces an approved scenario with a draft', async ({ page }) => {
   const child = new EventEmitter();
   const started = Promise.withResolvers();
@@ -409,20 +423,31 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
   try {
     await page.goto(origin);
     await approve(page);
+    const review = page.getByRole('region', { name: /Test steps/ });
+    const status = review.getByRole('status');
+    await expect(status).toHaveText('Not recording');
     await page.locator('#record').click();
     await page.locator('#submit').click();
-    await expect(page.locator('#record-status')).toContainText('Recording in progress');
+    await expect(status).toContainText('Recording in progress');
+    await expect(status).toBeInViewport();
+    await expect(page.locator('#dialog')).toBeHidden();
     file = await started.promise;
     await writeFile(file, (await readFile('examples/recording.txt', 'utf8')).replace('http://127.0.0.1:4317', origin));
     child.emit('close', 0);
     await expect(page.locator('#toast')).toContainText('imported as a draft');
     await expect(page.locator('#target')).toHaveValue('/demo');
-    await expect(page.locator('#steps li')).toHaveCount(2);
+    await expect(status).toHaveText('Not recording');
+    await expect(review.locator('li')).toHaveCount(2);
     const session = file.match(/recording-([a-f0-9-]+)\.ts$/)[1];
     await expect(page.locator('#steps .provenance')).toContainText([
       'Recorded · /demo · Click · button #1 · Session ' + session,
       'Session ' + session,
     ]);
+    await review.getByRole('button', { name: 'Move down step 1' }).click();
+    await expect(review.locator('li').last()).toContainText('Add driver');
+    await review.getByRole('button', { name: 'Delete step 2' }).click();
+    await expect(review.locator('li')).toHaveCount(1);
+    await expect(review.locator('li')).toContainText('Enter a license number');
     await expect(page.locator('#badge')).toHaveText('Draft');
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#good')).toBeDisabled();

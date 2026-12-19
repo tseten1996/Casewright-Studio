@@ -506,33 +506,46 @@ function loadRecording(data) {
   if (!data.title) data.title = 'Imported workflow';
   load(data, '', data.warnings);
 }
-$('record').onclick = () => {
+$('record').onclick = () => recordingDialog(plan().url || '/demo');
+function recordingDialog(initialUrl) {
   dialog(
     'Record with Playwright',
     '<label>Recording URL<input id="record-url" required /></label>' +
       '<p>Use synthetic data. The raw file stays in recordings/ until you delete it.</p>' +
-      '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>' +
-      '<p id="record-status" role="status"></p>',
+      '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>',
     'Start recording',
     async () => {
-      const input = $('record-url');
-      input.disabled = $('close').disabled = $('cancel').disabled = true;
-      $('record-status').textContent = 'Recording in progress. Close Playwright to import your draft.';
+      const url = $('record-url').value.trim();
+      const status = $('record-status');
+      $('dialog').close();
+      // Keep the pending import from overwriting edits while the recorder is open.
+      const controls = document.querySelectorAll(
+        'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
+      );
+      controls.forEach((element) => (element.inert = true));
+      status.classList.add('active');
+      status.textContent = 'Recording in progress. Close Playwright to import your draft.';
+      status.focus();
+      status.scrollIntoView({ block: 'center' });
       try {
-        loadRecording(await api('/api/record', { url: input.value.trim() }));
+        loadRecording(await api('/api/record', { url }));
         toast('Recording imported as a draft. Review each step.');
+      } catch (error) {
+        recordingDialog(url);
+        throw error;
       } finally {
-        input.disabled = $('close').disabled = $('cancel').disabled = false;
-        $('record-status').textContent = '';
+        controls.forEach((element) => (element.inert = false));
+        status.classList.remove('active');
+        status.textContent = 'Not recording';
       }
     },
   );
-  $('record-url').value = plan().url || '/demo';
-};
+  $('record-url').value = initialUrl;
+}
 $('guide').onclick = () =>
   dialog(
     'Try the sample',
-    '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps on the left and the generated test on the right.</p>' +
+    '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps in the center and the generated test on the right.</p>' +
       '<p><strong>2. Approve and run.</strong> Install Chromium first with <strong>npx playwright install chromium</strong>. Run both builds. The faulty form adds a driver despite showing the right error.</p>' +
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
