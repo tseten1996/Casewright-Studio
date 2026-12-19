@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
 import { sensitive } from './sensitive.js';
-import { roles, validateUrl, recordingEnvironment } from './plan.js';
+import { roles, supportedKey, validateUrl, recordingEnvironment } from './plan.js';
 
 const targets = new Map([
   ['getByRole', 'role'],
@@ -13,6 +13,8 @@ const targets = new Map([
 const actions = new Map([
   ['click', 'click'],
   ['setInputFiles', 'setInputFiles'],
+  ['dblclick', 'dblclick'],
+  ['hover', 'hover'],
   ['fill', 'fill'],
   ['press', 'press'],
   ['check', 'check'],
@@ -29,15 +31,21 @@ const assertions = new Map([
   ['toBeEmpty', 'empty'],
   ['not.toBeChecked', 'unchecked'],
 ]);
-const pressKeys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
 const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count']);
 const isId = (node, name) => ts.isIdentifier(node) && node.text === name;
 const isCall = (node) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments;
 
+class RecordingError extends Error {
+  constructor(line, message) {
+    super(message);
+    this.line = line;
+  }
+}
+
 function fail(node, message) {
   const file = node.getSourceFile();
   const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
-  throw new Error(`Line ${line + 1}: ${message}`);
+  throw new RecordingError(line + 1, message);
 }
 
 function literal(node, max = 512) {
@@ -88,10 +96,27 @@ function startUrl(node, warnings) {
   return base;
 }
 
-function locatorFrom(node, warnings) {
+function locatorFrom(node, warnings, reviewOnly = false) {
+  const { receiver, method, args } = unpack(node);
+  if (method === 'first' || method === 'nth') {
+    let position = 'first';
+    if (method === 'first') {
+      if (args.length) fail(node, 'Use first() without arguments.');
+    } else {
+      if (args.length !== 1 || !ts.isNumericLiteral(args[0]) ||
+          !/^\d+$/.test(args[0].getText()) || !Number.isSafeInteger(Number(args[0].text)))
+        fail(node, 'Use nth() with one nonnegative integer literal.');
+      position = Number(args[0].text);
+    }
+    return { ...directLocator(receiver, warnings, reviewOnly), position };
+  }
+  return directLocator(node, warnings, reviewOnly);
+}
+
+function directLocator(node, warnings, reviewOnly) {
   const { receiver, method, args } = unpack(node);
   const by = targets.get(method);
-  if (!by || !isId(receiver, 'page') || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
+  if (!by || (!reviewOnly && !isId(receiver, 'page')) || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
     fail(node, 'Use one direct page locator by role, label, text or test ID.');
   }
   const first = literal(args[0]);
@@ -144,7 +169,62 @@ function clickAction(options) {
   fail(prop, 'Only right-click and Shift-click options are supported.');
 }
 
-function stepFrom(call, warnings) {
+function reviewNote(node, kind, warnings) {
+  const file = node.getSourceFile();
+  const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
+  warnings.add(`Line ${line + 1}, column ${character + 1}: ${kind} step needs review. This operation was omitted. Review it before approval.`);
+}
+
+function popupDeclaration(node, promises, popups) {
+  const list = node.declarationList;
+  const [decl] = list.declarations;
+  if (node.modifiers || list.flags & ts.NodeFlags.Using || !(list.flags & ts.NodeFlags.Const) ||
+      list.declarations.length !== 1 || !ts.isIdentifier(decl.name) || decl.type ||
+      decl.exclamationToken || !decl.initializer) fail(node, 'Expected a recorder popup declaration.');
+  const name = decl.name.text;
+  if (['page', 'expect', 'test'].includes(name) || promises.has(name) || popups.has(name))
+    fail(node, 'Use a distinct popup variable.');
+  const init = decl.initializer;
+  if (ts.isAwaitExpression(init) && ts.isIdentifier(init.expression)) {
+    if (!promises.has(init.expression.text)) fail(node, 'Expected a recorded popup promise.');
+    popups.add(name);
+    return false; // The wait already has a review note.
+  }
+  const awaited = ts.isAwaitExpression(init);
+  const { receiver, method, args } = unpack(awaited ? init.expression : init);
+  if (!ts.isIdentifier(receiver) || (receiver.text !== 'page' && !popups.has(receiver.text)) ||
+      method !== 'waitForEvent' || args.length !== 1 || literal(args[0]) !== 'popup')
+    fail(node, 'Expected a popup event.');
+  if (awaited) popups.add(name);
+  else promises.add(name);
+  return true;
+}
+
+// Only walk the receiver chain. Arguments must never establish a frame or popup scope.
+function reviewScope(target, popups) {
+  if (isCall(target) && ['first', 'nth'].includes(unpack(target).method)) {
+    target = unpack(target).receiver;
+  }
+  let root = isCall(target) ? unpack(target).receiver : target;
+  let frame = false;
+  while (isCall(root)) {
+    const { receiver, method, args } = unpack(root);
+    if (method === 'frameLocator' && args.length === 1) {
+      literal(args[0]);
+      root = receiver;
+    } else if (method === 'contentFrame' && !args.length) {
+      const locator = unpack(receiver);
+      if (locator.method === 'locator' && locator.args.length === 1) literal(locator.args[0]);
+      else locatorFrom(receiver, new Set(), true);
+      root = locator.receiver;
+    } else return null;
+    frame = true;
+  }
+  if (ts.isIdentifier(root) && popups.has(root.text)) return 'Popup';
+  return frame && isId(root, 'page') ? 'Frame' : null;
+}
+
+function stepFrom(call, warnings, popups) {
   let { receiver, method, args } = call;
   if (method === 'toBeChecked' && ts.isPropertyAccessExpression(receiver) &&
       !receiver.questionDotToken && isId(receiver.name, 'not')) {
@@ -152,16 +232,38 @@ function stepFrom(call, warnings) {
     method = 'not.toBeChecked';
   }
   const asserting = isCall(receiver) && isId(receiver.expression, 'expect');
+  if (asserting && receiver.arguments.length !== 1) fail(receiver, 'Expected one assertion target.');
+  const target = asserting ? receiver.arguments[0] : receiver;
+  const scope = reviewScope(target, popups);
+  if (scope) {
+    // Validate the same literal arguments, but never return a scoped step to the compiler.
+    reviewNote(receiver, scope, warnings);
+    const discarded = new Set();
+    if (!asserting && ts.isIdentifier(target)) {
+      if (method === 'close' && !args.length) return null;
+      if (method === 'goto' && args.length === 1) {
+        startUrl(args[0], discarded);
+        return null;
+      }
+      fail(target, 'Unsupported popup operation.');
+    }
+    checkedStep(receiver, method, args, asserting, target, discarded, true);
+    return null;
+  }
+  return checkedStep(receiver, method, args, asserting, target, warnings, false);
+}
+
+function checkedStep(receiver, method, args, asserting, target, warnings, reviewOnly) {
   if (asserting && method === 'toMatchAriaSnapshot') {
-    if (receiver.arguments.length !== 1 || args.length !== 1 || !ts.isStringLiteralLike(args[0]))
+    if (args.length !== 1 || !ts.isStringLiteralLike(args[0]))
       fail(receiver, 'Expected a target and a literal ARIA snapshot.');
     // Validate the target but retain neither its text nor the snapshot.
-    const target = receiver.arguments[0];
+    if (reviewOnly && ts.isIdentifier(target)) return null;
     if (!isId(target, 'page')) {
       const locator = unpack(target);
-      if (isId(locator.receiver, 'page') && locator.method === 'locator' && locator.args.length === 1)
+      if ((reviewOnly || isId(locator.receiver, 'page')) && locator.method === 'locator' && locator.args.length === 1)
         literal(locator.args[0]);
-      else locatorFrom(target, new Set());
+      else locatorFrom(target, new Set(), reviewOnly);
     }
     const file = receiver.getSourceFile();
     const { line, character } = file.getLineAndCharacterOfPosition(receiver.getStart(file));
@@ -169,9 +271,12 @@ function stepFrom(call, warnings) {
     return null;
   }
   const action = (asserting ? assertions : actions).get(method);
-  if (!action || (asserting && receiver.arguments.length !== 1))
+  if (!action)
     fail(receiver, 'Unsupported action or assertion.');
-  const locator = locatorFrom(asserting ? receiver.arguments[0] : receiver, warnings);
+  const locator = reviewOnly && isCall(target) && unpack(target).method === 'locator' &&
+    target.arguments.length === 1
+    ? { name: literal(target.arguments[0]) }
+    : locatorFrom(target, warnings, reviewOnly);
   if (action === 'click' && args.length === 1) return { action: clickAction(args[0]), locator };
   if (action === 'setInputFiles') {
     if (args.length !== 1) fail(receiver, 'Expected one filename or array of filenames.');
@@ -196,7 +301,7 @@ function stepFrom(call, warnings) {
     return { action, locator, value: arg.text };
   }
   let value = literal(arg);
-  if (action === 'press' && !pressKeys.includes(value)) fail(arg, 'Unsupported key.');
+  if (action === 'press' && !supportedKey(value)) fail(arg, 'Unsupported key.');
   if (!value.trim() && !['fill', 'value'].includes(action)) fail(arg, 'Expected a nonblank value.');
   if (['fill', 'value'].includes(action) && value && sensitive(locator.name, value)) {
     value = '[REDACTED]';
@@ -205,7 +310,7 @@ function stepFrom(call, warnings) {
   return { action, locator, value };
 }
 
-function testBody(call) {
+function testTitle(call) {
   const [title, fn] = call.arguments;
   if (
     call.arguments.length !== 2 ||
@@ -240,7 +345,7 @@ function testBody(call) {
   ) {
     fail(fixture, 'Use the page fixture without aliases or defaults.');
   }
-  return { title: literal(title, 160), statements: fn.body.statements };
+  return literal(title, 160);
 }
 
 function checkImport(node) {
@@ -273,13 +378,59 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
   } catch {
     throw new Error('Line 1: Cannot parse the recording. Simplify nested expressions.');
   }
-  if (file.parseDiagnostics.length) {
-    const { line } = file.getLineAndCharacterOfPosition(file.parseDiagnostics[0].start ?? 0);
-    throw new Error(`Line ${line + 1}: Invalid TypeScript syntax.`);
+  const errors = new Map();
+  for (const diagnostic of file.parseDiagnostics) {
+    const { line } = file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+    errors.set(line + 1, 'Invalid TypeScript syntax.');
   }
+
+  // Recover only at statement boundaries. Never expose source text or unexpected errors.
+  function validateStatements(statements, validate) {
+    for (const node of statements) {
+      try {
+        validate(node);
+      } catch (error) {
+        if (!(error instanceof RecordingError)) throw error;
+        if (!errors.has(error.line)) errors.set(error.line, error.message);
+      }
+    }
+  }
+
+  function readActions(statements) {
+    const warnings = new Set();
+    const steps = [];
+    const promises = new Set();
+    const popups = new Set();
+    let stepCount = 0;
+    let url = '';
+    validateStatements(statements, (node) => {
+      if (ts.isVariableStatement(node)) {
+        if (popupDeclaration(node, promises, popups)) {
+          if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
+          reviewNote(node, 'Popup', warnings);
+        }
+        return;
+      }
+      if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
+        fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
+      }
+      const call = unpack(node.expression.expression);
+      if (isId(call.receiver, 'page') && call.method === 'goto') {
+        if (url || stepCount || call.args.length !== 1)
+          fail(node, 'Use one initial page.goto with a literal URL.');
+        url = startUrl(call.args[0], warnings);
+      } else {
+        if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
+        const step = stepFrom(call, warnings, popups);
+        if (step) steps.push(step);
+      }
+    });
+    return { steps, url, warnings, stepCount };
+  }
+
   const body = [];
   let wrapped;
-  for (const node of file.statements) {
+  validateStatements(file.statements, (node) => {
     if (ts.isImportDeclaration(node) && !body.length && !wrapped) {
       checkImport(node);
     } else if (
@@ -287,31 +438,22 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
       isCall(node.expression) &&
       isId(node.expression.expression, 'test')
     ) {
+      // Inspect recognizable test bodies even if the wrapper itself is rejected.
+      const callback = node.expression.arguments[1];
+      const actions = callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)
+        ? readActions(callback.body.statements)
+        : undefined;
       if (wrapped || body.length) fail(node, 'Import one test at a time without extra statements.');
-      wrapped = testBody(node.expression);
+      wrapped = { title: testTitle(node.expression), ...actions };
     } else {
       if (wrapped) fail(node, 'Unexpected statement after test.');
       body.push(node);
     }
-  }
-  const warnings = new Set();
-  const steps = [];
-  let stepCount = 0;
-  let url = '';
-  for (const node of wrapped?.statements ?? body) {
-    if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
-      fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
-    }
-    const call = unpack(node.expression.expression);
-    if (isId(call.receiver, 'page') && call.method === 'goto') {
-      if (url || stepCount || call.args.length !== 1)
-        fail(node, 'Use one initial page.goto with a literal URL.');
-      url = startUrl(call.args[0], warnings);
-    } else {
-      if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
-      const step = stepFrom(call, warnings);
-      if (step) steps.push(step);
-    }
+  });
+  const { steps, url, warnings, stepCount } = wrapped ?? readActions(body);
+  if (errors.size) {
+    const lines = [...errors.keys()].sort((a, b) => a - b);
+    throw new Error(lines.map((line) => `Line ${line}: ${errors.get(line)}`).join('\n'));
   }
   if (!stepCount && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
   // Identify repeated targets within this session without retaining any locator text or values.

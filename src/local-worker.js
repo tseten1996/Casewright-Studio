@@ -3,6 +3,27 @@ import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
 import { performStep } from './plan.js';
 import { checkTarget } from './local-runner.js';
+import { sensitive } from './sensitive.js';
+
+// Keep only bounded metadata from the untrusted app. Never decode paths for display.
+function requestSummary(method, pathname) {
+  let path = '[redacted]';
+  if (pathname.length <= 512) {
+    try {
+      const decoded = decodeURIComponent(pathname);
+      if (!/[?#%;=\x00-\x1f]/.test(decoded) && !decoded.split('/').some(part =>
+        sensitive(part, part) || /^(session|auth|magic[-_]?link|reset|key)$/i.test(part)))
+        path = pathname;
+    } catch {
+      // Malformed escapes stay redacted.
+    }
+  }
+  return {
+    method: /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(method) ? method : 'OTHER',
+    path,
+    status: null,
+  };
+}
 
 let browser, stopping = false;
 async function stop() {
@@ -11,7 +32,7 @@ async function stop() {
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin) {
+async function execute(input, origin, report) {
   let blocked = false, step = 0;
   const sink = createServer(socket => {
     blocked = true;
@@ -61,8 +82,12 @@ async function execute(input, origin) {
         if (url.origin !== origin || url.username || url.password || blocked) {
           blocked = true;
         } else {
+          const entry = requestSummary(route.request().method(), url.pathname);
+          if (report.requests.length < 500) report.requests.push(entry);
+          else report.omitted++;
           const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
-          if (response.status() < 300 || response.status() >= 400) {
+          entry.status = response.status();
+          if (entry.status < 300 || entry.status >= 400) {
             await route.fulfill({ response });
             return;
           }
@@ -95,9 +120,10 @@ async function execute(input, origin) {
 
 process.on('message', async data => {
   if (data.stop) return stop();
-  const result = await execute(data.plan, data.origin);
+  const report = { requests: [], omitted: 0 };
+  const result = await execute(data.plan, data.origin, report);
   if (process.connected) {
-    process.send(result || { passed: false, message: 'Run cancelled.' });
+    process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
     process.disconnect();
   }
 });

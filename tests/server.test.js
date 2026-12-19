@@ -10,7 +10,7 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t, target, { runner, provider, launch } = {}) {
+async function workspace(t, target, { runner, provider, launch, recordingsDir } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
   delete process.env.MODEL_BASE_URL;
@@ -30,7 +30,7 @@ async function workspace(t, target, { runner, provider, launch } = {}) {
     assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer(':memory:', target, runner, launch).listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner, launch, recordingsDir).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -331,6 +331,26 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.equal((await post(route, body)).url, '/demo');
 });
 
+test('folder picker requires approval and lists only real directories without authorizing a save', async t => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const plan = await get('/sample.json');
+  await post('/api/folders', { plan, folder }, 403);
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const request = { plan, token, folder };
+  const child = join(folder, 'My project');
+  await mkdir(child);
+  writeFileSync(join(folder, 'file'), '');
+  await symlink(child, join(folder, 'link'));
+  const listing = await post('/api/folders', request);
+  assert.deepEqual(listing.children, [{ name: 'My project', path: child }]);
+  assert.equal((await post('/api/folders', { ...request, folder: child })).parent, folder);
+  await post('/api/folders', { ...request, folder: join(folder, 'link') }, 400);
+  await post('/api/folders', { ...request, folder: child + '/..' }, 400);
+  await post('/api/save-spec', { ...request, confirm: true }, 403);
+  assert.deepEqual(await readdir(child), []);
+});
+
 test('only the matching recording can be cancelled and a stuck recorder is forced closed', async (t) => {
   const started = Promise.withResolvers();
   const child = new EventEmitter();
@@ -416,6 +436,50 @@ async function temporaryFolder(t) {
   return folder;
 }
 
+test('Git initialization requires an eligible, unchanged project creation review', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const folder = await temporaryFolder(t);
+  const request = { plan, token, folder };
+  const review = await post('/api/spec-path', request);
+  assert.equal(review.canInitGit, true);
+  const save = { plan, token, confirmation: review.confirmation, confirm: true, createProject: true, initGit: true };
+  await post('/api/save-spec', { ...save, confirm: false }, 403);
+  assert.deepEqual(await readdir(folder), []);
+
+  const git = join(folder, '.git');
+  await mkdir(git);
+  const config = '[remote "origin"]\n  url = example\n';
+  writeFileSync(join(git, 'config'), config);
+  await post('/api/save-spec', save, 409);
+  assert.deepEqual(await readdir(folder), ['.git']);
+  const next = await post('/api/spec-path', request);
+  assert.equal(next.canInitGit, false);
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation }, 403);
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation, initGit: false });
+  assert.deepEqual(await readdir(git), ['config']);
+  assert.equal(await readFile(join(git, 'config'), 'utf8'), config);
+
+  const nested = join(folder, 'nested');
+  await mkdir(nested);
+  assert.equal((await post('/api/spec-path', { ...request, folder: nested })).canInitGit, false);
+});
+
+test('declining Git leaves no repository and subsequent spec saves cannot initialize one', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const folder = await temporaryFolder(t);
+  const request = { plan, token, folder };
+  const { confirmation } = await post('/api/spec-path', request);
+  await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true, initGit: false });
+  const next = await post('/api/spec-path', request);
+  assert.equal(next.canInitGit, false);
+  await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, replace: true, initGit: true }, 403);
+  assert.ok(!(await readdir(folder)).includes('.git'));
+});
+
 test('spec saves refuse symlink files and swapped directories', async (t) => {
   const { get, post } = await workspace(t);
   const root = await temporaryFolder(t);
@@ -448,13 +512,19 @@ test('spec saves refuse symlink files and swapped directories', async (t) => {
   assert.deepEqual(await readdir(outside), []);
 });
 
-test('request submission requires workspace headers and stays local', async t => {
+test('request management requires workspace headers and stays local', async t => {
   const { post } = await workspace(t);
   const body = { text: 'test the invoice approval flow' };
   await post('/api/requests', body, 403, { origin: 'https://other.example.test' });
   await post('/api/requests', body, 403, { 'x-casewright': null });
   await post('/api/requests', { text: '  ' }, 400);
   assert.deepEqual(await post('/api/requests', body), { received: true, matches: [] });
+  await post('/api/requests/list', {}, 403, { origin: 'https://other.example.test' });
+  const { requests: [saved] } = await post('/api/requests/list', {});
+  assert.equal(saved.body, body.text);
+  await post('/api/requests/delete', saved, 403, { 'x-casewright': null });
+  assert.deepEqual(await post('/api/requests/delete', saved), { deleted: true });
+  assert.deepEqual(await post('/api/requests/list', {}), { requests: [] });
 });
 
 test('confidence counts only completed runs under the saved approval', async t => {
@@ -492,6 +562,29 @@ test('a completed healthy failure counts even if the faulty run is interrupted',
   await post('/api/compare', { plan, token }, 400);
   const { runs } = await post('/api/knowledge/read', saved);
   assert.deepEqual(runs, { clean: 0, failures: 1, expectedFaultyFailures: 0 });
+});
+
+test('reviewed summaries match requests locally without changing the approved spec', async t => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const save = '/api/knowledge/save';
+  const search = async text => (await post('/api/requests', { text })).matches;
+  await post(save, { plan, summary: 'Reconcile invoices' }, 403);
+  const { token, code } = await post('/api/approve', { plan, reviewed: true });
+  for (const summary of [null, {}, 'x'.repeat(281), 'Use token=abc', 'Notify qa@example.com', 'Call (555) 555-0100'])
+    await post(save, { plan, token, summary }, 400);
+  assert.deepEqual(await post('/api/knowledge/list', {}), []);
+  const first = await post(save, { plan, token, summary: '  Reconcile invoices  ' });
+  assert.deepEqual(await search('INVOICES'), [{ ...first, title: plan.title }]);
+  const approval = await post('/api/approve', { plan, reviewed: true });
+  const next = await post(save, { plan, token: approval.token, id: first.id, summary: 'Track shipments' });
+  assert.deepEqual(await search('invoices'), []);
+  assert.deepEqual(await search('shipments'), [{ ...next, title: plan.title }]);
+  const old = await post('/api/knowledge/read', first);
+  assert.equal(old.summary, 'Reconcile invoices');
+  assert.deepEqual(old.plan, plan);
+  assert.equal(old.spec.code, code);
+  assert.deepEqual(old.spec, (await post('/api/knowledge/read', next)).spec);
 });
 
 test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {
@@ -552,4 +645,52 @@ test('project creation refuses changes after review and symlinked tests director
   await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, createProject: true }, 400);
   await post('/api/spec-path', request, 400);
   assert.deepEqual(await readdir(outside), []);
+});
+
+test('raw recording management requires confirmation and excludes links and unrelated files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-files-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const recordingsDir = join(root, 'recordings');
+  const { get, post } = await workspace(t, undefined, { recordingsDir });
+  const list = () => post('/api/recordings/list', {});
+  assert.deepEqual(await list(), []);
+  await mkdir(recordingsDir);
+  const name = 'recording-12345678.ts';
+  const link = 'recording-abcdef00.ts';
+  writeFileSync(join(recordingsDir, name), 'private');
+  writeFileSync(join(recordingsDir, 'other.ts'), 'keep');
+  await symlink(join(recordingsDir, 'other.ts'), join(recordingsDir, link));
+  assert.deepEqual(await list(), [name]);
+  const route = '/api/recordings/delete';
+  await post(route, { name }, 400);
+  await post(route, { name, confirm: 'true' }, 400);
+  await post(route, { name, confirm: true }, 403, { origin: null });
+  for (const invalid of [link, 'other.ts', '../' + name, [name]])
+    await post(route, { name: invalid, confirm: true }, 400);
+  assert.equal(await readFile(join(recordingsDir, name), 'utf8'), 'private');
+  const plan = await get('/sample.json');
+  const saved = await post('/api/projects/save', { plan, notes: '', requirement: 'Demo' });
+  await post(route, { name, confirm: true });
+  assert.deepEqual(await post('/api/projects/read', { id: saved.id, revision: 1 }), saved);
+  assert.equal(await readFile(join(recordingsDir, link), 'utf8'), 'keep');
+});
+
+test('mock agent needs a consented missed comparison and cannot authorize its draft', async t => {
+  const { get, post } = await workspace(t, undefined, { runner: async () => ({ passed: true }) });
+  const sample = await get('/sample.json');
+  const plan = { ...sample, steps: sample.steps.slice(0, -1) };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token, consent: true };
+  await post('/api/agent', body, 403);
+  await post('/api/compare', body);
+  await post('/api/agent', { ...body, consent: false }, 403);
+  const draft = await post('/api/agent', body);
+  assert.deepEqual(draft, { status: 'draft', plan: sample });
+  await post('/api/agent', body, 403);
+  for (const path of ['/api/run', '/api/compare', '/api/save-spec']) {
+    await post(path, { plan: draft.plan }, 403);
+    await post(path, { plan: draft.plan, token }, 403);
+  }
+  const approved = await post('/api/approve', { plan: draft.plan, reviewed: true });
+  await post('/api/compare', { plan: draft.plan, token: approved.token });
 });
