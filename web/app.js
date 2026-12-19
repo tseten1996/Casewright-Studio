@@ -681,14 +681,24 @@ $('save-spec').onclick = () => {
     if (!pending) {
       folder = $('folder').value;
       pending = await api('/api/spec-path', { plan: plan(), token, folder });
-      $('dialog-title').textContent = 'Save this approved spec?';
+      $('dialog-title').textContent = pending.createProject ? 'Create a Playwright project and save?' : 'Save this approved spec?';
       $('content').innerHTML = '<code id="destination"></code><p>Existing files will never be overwritten. Check that the test contains only synthetic data.</p>';
       $('destination').textContent = pending.path;
-      $('submit').textContent = 'Save spec';
+      const additions = [...pending.files];
+      if (pending.createTests) additions.push('tests/');
+      if (additions.length) {
+        const details = document.createElement('p');
+        details.textContent = 'Studio will create ' + additions.join(', ') + ' in the selected folder before saving.';
+        if (pending.createProject) details.textContent += ' No dependencies will be installed.';
+        if (pending.createProject && !pending.files.includes('package.json'))
+          details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
+        $('content').prepend(details);
+      }
+      $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
       return false;
     }
     try {
-      await api('/api/save-spec', { plan: plan(), token, confirmation: pending.confirmation, confirm: true });
+      await api('/api/save-spec', { plan: plan(), token, confirmation: pending.confirmation, confirm: true, createProject: pending.createProject });
       toast('Saved ' + pending.path);
     } catch (error) {
       pending = undefined;

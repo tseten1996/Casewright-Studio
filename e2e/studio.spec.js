@@ -441,7 +441,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await expect(save).toBeHidden();
     await approve(page);
     const exported = await download(page, 'Export test');
-    const path = join(folder, 'reject-a-blank-license-number.spec.ts');
+    const path = join(folder, 'tests', 'reject-a-blank-license-number.spec.ts');
     async function review() {
       await save.click();
       await page.getByLabel('Destination folder').fill(folder);
@@ -449,10 +449,11 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
       await expect(page.locator('#destination')).toHaveText(path);
     }
     await review();
+    await expect(page.locator('#content')).toContainText('package.json, playwright.config.ts, tests/');
     await page.locator('#cancel').click();
     expect(await readdir(folder)).toEqual([]);
     await review();
-    await page.getByRole('button', { name: 'Save spec', exact: true }).click();
+    await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
     await review();
