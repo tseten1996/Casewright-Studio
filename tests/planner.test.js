@@ -174,3 +174,27 @@ test('rejects oversized, truncated, unavailable or malformed provider responses 
   await assert.rejects(draftPlan(input), /timed out/);
   assert.equal(timer.mock.calls[0].arguments[0], 45_000);
 });
+
+test('revision shares a neutral observation and accepts only additional assertions', async (t) => {
+  const stub = provider(t);
+  const plan = { ...input, title: 'Original', url: '/demo', steps: [click, check], token: 'private' };
+  const draft = await draftPlan(plan, true);
+  assert.equal(draft.plan.title, plan.title);
+  assert.deepEqual(draft.plan.steps, [click, check, check]);
+  const payload = JSON.parse(stub.mock.calls[0].arguments[1].body);
+  const prompt = JSON.parse(payload.messages[1].content);
+  assert.equal(prompt.observation, 'Both demo builds passed.');
+  assert.deepEqual(Object.keys(prompt).sort(), ['observation', 'path', 'requirement', 'steps']);
+  for (const append of [[], [click, check]]) {
+    stub.mock.mockImplementation(() => chat({ ...answer, append }));
+    await assert.rejects(draftPlan(plan, true), /invalid draft/);
+  }
+});
+
+test('revisions validate the original title while new drafts require a valid model title', async t => {
+  provider(t, () => chat({ ...answer, title: 'x'.repeat(161) }));
+  const plan = { ...input, title: 'Original' };
+  assert.equal((await draftPlan(plan, true)).plan.title, 'Original');
+  await assert.rejects(draftPlan({ ...plan, title: '' }, true), /invalid draft/);
+  await assert.rejects(draftPlan(plan), /invalid draft/);
+});

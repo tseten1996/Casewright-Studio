@@ -1,0 +1,177 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { sensitive } from './importer.js';
+import { validatePlan } from './plan.js';
+
+function fail(message, status = 400) {
+  throw Object.assign(new Error(message), { status });
+}
+
+// Ordinary route names and validation messages can contain credential labels.
+// Look at the associated value, including common sequences used as weak secrets.
+function credentialValue(value) {
+  if (!value || value.length < 8) return false;
+  return /^[a-f\d]{8,}$/i.test(value) ||
+    'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
+    /\d|[_+/=~@#$%&*!]|\w\.\w/.test(value) ||
+    (/[A-Z]/.test(value.slice(1)) && /[a-z]/.test(value)) ||
+    value.length >= 24;
+}
+
+function containsSecret(text) {
+  if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
+    return true;
+  // A standalone authorization header can contain even a short opaque token.
+  if (/^(?:authorization:\s*bearer\s+[\w.+/~=-]+|bearer\s+[\w.+/~=-]{8,})$/im.test(text.trim())) return true;
+  for (const [, encoded] of text.matchAll(/\bBasic\s+([a-z\d+/]{10,}={0,2})/gi)) {
+    if (encoded.length >= 12 && (Buffer.from(encoded, 'base64').includes(':') ||
+        /[A-Z\d+/=]/.test(encoded))) return true;
+  }
+  const fields = /(?:\bBearer\s+|(?:password|token|secret|api[-_]?key)\s*[:=]\s*["']?)([^\s"',;]+)/gi;
+  for (const [, value] of text.matchAll(fields)) {
+    if (credentialValue(value)) return true;
+  }
+  return false;
+}
+
+function credentialPath(rawPath) {
+  const segments = decodeURIComponent(rawPath).split('/');
+  const label = /^(?:access[-_]?token|token|secret|password|api[-_]?key|reset[-_]?password|magic[-_]?link)$/i;
+  // Treat obfuscated credential labels conservatively even for short values.
+  if (rawPath.split('/').some(part => part.includes('%') && label.test(decodeURIComponent(part))))
+    return true;
+  return segments.some((segment, i) => {
+    if (sensitive('', segment)) return true;
+    if (!segment || !label.test(segments[i - 1])) return false;
+    return credentialValue(segment) || /^reset$/i.test(segments[i - 2]);
+  });
+}
+
+function snapshot(data) {
+  const plan = validatePlan(data.plan);
+  const { requirement, notes } = data;
+  for (const [value, max] of [[requirement, 4000], [notes, 24000]]) {
+    if (typeof value !== 'string' || value.length > max || !value.isWellFormed() || value.includes('\0'))
+      fail('Check the requirement and notes before saving.');
+  }
+  const result = { plan, requirement, notes };
+  const key = process.env.MODEL_API_KEY?.trim();
+  function check(field, value) {
+    if ((key && value.includes(key)) || containsSecret(value))
+      fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
+  }
+  check('Title', plan.title);
+  check('Requirement', requirement);
+  check('Notes', notes);
+  let url;
+  try {
+    url = decodeURIComponent(plan.url);
+  } catch {
+    fail('Start URL contains invalid percent encoding. Check the address before saving.');
+  }
+  check('Start URL', plan.url);
+  check('Start URL', url);
+  const rawPath = plan.url.replace(/^https?:\/\/[^/]+/i, '');
+  if (credentialPath(rawPath))
+    fail('Start URL contains a possible credential. Use a test URL without secrets.');
+  for (const [i, { action, locator, value = '' }] of plan.steps.entries()) {
+    const label = 'Step ' + (i + 1);
+    check(label + ' locator', locator.name);
+    check(label + ' value', value);
+    const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
+    if (sensitive(field, ''))
+      fail(label + ' targets a sensitive field. Projects exclude email and phone fields even with synthetic values.');
+    if (!/^(?:basic|bearer)\s/i.test(value.trim()) && sensitive('', value.trim()))
+      fail(label + ' contains a sensitive value. Replace it before saving.');
+  }
+  return result;
+}
+
+function positive(value) {
+  if (!Number.isSafeInteger(value) || value < 1) fail('Choose a valid revision.');
+  return value;
+}
+
+// Keep the transaction synchronous and short. No browser or model work runs inside it.
+export function openProjects(file = join(homedir(), '.casewright', 'projects.sqlite')) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file);
+  try {
+    if (file !== ':memory:') chmodSync(file, 0o600);
+    db.exec('PRAGMA busy_timeout = 2000; PRAGMA secure_delete = ON;');
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version === 0) {
+      db.exec(`BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS revisions (
+          id TEXT, revision INTEGER, title TEXT NOT NULL, saved TEXT NOT NULL,
+          restoredFrom INTEGER, review TEXT NOT NULL, content TEXT NOT NULL,
+          PRIMARY KEY (id, revision)
+        ) STRICT;
+        PRAGMA user_version = 1;
+        COMMIT;`);
+    } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const fields = 'id, revision, title, saved, restoredFrom, review';
+  function read(id, revision) {
+    const row = db.prepare('SELECT * FROM revisions WHERE id = ? AND revision = ?')
+      .get(id, positive(revision));
+    if (!row) fail('Revision not found. Reopen Projects.', 404);
+    const { content, ...metadata } = row;
+    try {
+      return { ...metadata, ...snapshot(JSON.parse(content)) };
+    } catch {
+      fail('This revision contains invalid or sensitive data. Choose another revision.');
+    }
+  }
+
+  function request(action, data, review = 'Draft') {
+    if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
+      fail('Unknown project action.', 404);
+    if (action === 'list') {
+      return { projects: db.prepare(`SELECT ${fields} FROM revisions AS r
+        WHERE revision = (SELECT max(revision) FROM revisions WHERE id = r.id)
+        ORDER BY saved DESC, id`).all() };
+    }
+    const create = action === 'save' && data.id === undefined;
+    const id = create ? randomUUID() : data.id;
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) fail('Choose a project.');
+    if (action === 'history')
+      return { revisions: db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id) };
+    if (action === 'read' || action === 'open') return read(id, data.revision);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const head = db.prepare('SELECT max(revision) AS head FROM revisions WHERE id = ?').get(id).head;
+      if (!create && (!head || head !== data.base))
+        fail('Project changed or was deleted. Save a copy or reopen Projects.', 409);
+      let result;
+      if (action === 'delete') {
+        db.prepare('DELETE FROM revisions WHERE id = ?').run(id);
+        result = { deleted: true };
+      } else {
+        const restoredFrom = action === 'restore' ? positive(data.revision) : null;
+        if (restoredFrom && restoredFrom >= head) fail('Choose an earlier revision.');
+        const content = snapshot(restoredFrom ? read(id, restoredFrom) : data);
+        const revision = (head ?? 0) + 1;
+        db.prepare('INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+          id, revision, content.plan.title, new Date().toISOString(), restoredFrom,
+          restoredFrom ? 'Draft' : review, JSON.stringify(content),
+        );
+        result = read(id, revision);
+      }
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  return { request, close: () => db.close() };
+}

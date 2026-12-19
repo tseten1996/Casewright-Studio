@@ -6,18 +6,26 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t) {
-  const previous = process.env.MODEL_BASE_URL;
+async function workspace(t, target, { runner, provider } = {}) {
+  const previous = { ...process.env };
   delete process.env.MODEL_BASE_URL;
-  const outbound = t.mock.method(globalThis, 'fetch', () => {
+  if (provider) {
+    process.env.MODEL_BASE_URL = 'https://mock.example.test/v1';
+    process.env.MODEL_NAME = 'mock';
+    delete process.env.MODEL_API_KEY;
+  }
+  const outbound = t.mock.method(globalThis, 'fetch', provider ?? (() => {
     throw new Error('Unexpected fetch');
-  });
+  }));
   t.after(() => {
-    if (previous !== undefined) process.env.MODEL_BASE_URL = previous;
-    assert.equal(outbound.mock.callCount(), 0);
+    for (const key of ['MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY']) {
+      if (key in previous) process.env[key] = previous[key];
+      else delete process.env[key];
+    }
+    assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer().listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -119,6 +127,7 @@ test('an approved external plan is exportable but cannot run on the server', asy
   const plan = { ...(await get('/sample.json')), url: 'https://qa.example.test/form' };
   const { code, token } = await post('/api/approve', { plan, reviewed: true });
   assert.ok(code.includes(plan.url));
+  await post('/api/local', { plan, token, confirm: true }, 403);
   const result = await post('/api/run', { plan, token }, 403);
   assert.match(result.error, /bundled|demo/i);
 });
@@ -131,4 +140,141 @@ test('invalid request bodies and unlisted paths fail without exposing source fil
   await post('/api/import', [], 400);
   await post('/api/import', { source: 'x'.repeat(256 * 1024) }, 413);
   await get('/api/info');
+});
+
+test('comparison and revision require the exact approved demo and real comparison evidence', async (t) => {
+  const { post } = await workspace(t);
+  const plan = { title: 'Demo', url: '/demo', steps: [
+    { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
+  ] };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/compare', { plan }, 403);
+  await post('/api/compare', { plan: { ...plan, title: 'Edit' }, token }, 403);
+  await post('/api/revise', { plan, token, consent: true, missed: true }, 403);
+  const external = { ...plan, url: 'https://example.org/' };
+  const approval = await post('/api/approve', { plan: external, reviewed: true });
+  await post('/api/compare', { plan: external, token: approval.token }, 403);
+});
+
+test('project snapshots keep review metadata without persisting authority or arbitrary input', async t => {
+  const { post, get } = await workspace(t);
+  const plan = { title: 'Demo', url: '/demo', steps: [
+    { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
+  ] };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const save = { plan, notes: '', requirement: 'List', token, report: 'private data' };
+  await post('/api/projects/save', save, 403, { origin: null });
+  await get('/api/projects/list', 404);
+  const saved = await post('/api/projects/save', save);
+  assert.equal(saved.review, 'Approved');
+  const read = await post('/api/projects/read', { id: saved.id, revision: 1 });
+  assert.deepEqual(read, saved);
+  assert.ok(!('token' in read || 'report' in read));
+  await post('/api/run', read, 403);
+  const edited = await post('/api/projects/save', {
+    ...save, id: saved.id, base: 1, plan: { ...plan, title: 'Edited' }, review: 'Approved',
+  });
+  assert.equal(edited.review, 'Draft');
+});
+
+test('app execution requires configuration, an exact approved plan and separate confirmation', async t => {
+  const target = 'http://127.0.0.1:3100';
+  const { post, get } = await workspace(t, target);
+  assert.equal((await get('/api/info')).target, target);
+  const plan = { ...(await get('/sample.json')), url: target + '/form' };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/local-confirm', { plan, token }, 403);
+  await post('/api/local-confirm', { plan: { ...plan, title: 'Edited' }, token, confirm: true }, 403);
+  const input = { plan, token, confirm: true };
+  await post('/api/local', input, 403);
+  const first = await post('/api/local-confirm', input);
+  const second = await post('/api/local-confirm', input);
+  assert.notEqual(first.confirmation, second.confirmation);
+  await post('/api/local', { ...input, ...first }, 403);
+  await post('/api/local', { plan, token }, 403);
+  await post('/api/local', { plan, token, confirm: 'true' }, 403);
+  await post('/api/local', { plan, confirm: true }, 403);
+  await post('/api/local', { plan: { ...plan, title: 'Changed' }, token, confirm: true }, 403);
+  await post('/api/run', { plan, token, confirm: true }, 403);
+  await post('/api/compare', { plan, token, confirm: true }, 403);
+  await post('/api/cancel', { token }, 409);
+  const other = { ...plan, url: target + '1/form' };
+  const approved = await post('/api/approve', { plan: other, reviewed: true });
+  await post('/api/local', { plan: other, token: approved.token, confirm: true }, 403);
+});
+
+test('each missed comparison grants one consented revision and no authority over the new plan', async t => {
+  let healthy = true, faulty = true;
+  const assertion = { action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' };
+  const { get, post } = await workspace(t, undefined, {
+    runner: async (_, base, bad) => ({ passed: bad ? faulty : healthy }),
+    provider: () => Response.json({ choices: [{ message: { content: JSON.stringify({
+      append: [assertion], questions: [], warnings: [],
+    }) } }] }),
+  });
+  const plan = await get('/sample.json');
+  plan.steps.pop();
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token, consent: true, requirement: 'Keep the list empty.' };
+  const compare = async outcome => {
+    const result = await post('/api/compare', { plan, token });
+    assert.equal(result.outcome, outcome);
+  };
+  await compare('missed');
+  const denied = await post('/api/revise', { ...body, consent: false }, 403);
+  assert.equal(denied.revisionConsumed, false);
+  for (const requirement of ['', '   ', 'x'.repeat(4001)]) {
+    const invalid = await post('/api/revise', { ...body, requirement }, 400);
+    assert.match(invalid.error, /Enter a requirement/);
+    assert.equal(invalid.revisionConsumed, false);
+  }
+  const draft = await post('/api/revise', body);
+  assert.deepEqual(draft.plan, { ...plan, steps: [...plan.steps, assertion] });
+  assert.ok(!('token' in draft));
+  await post('/api/revise', body, 403);
+  for (const path of ['/api/run', '/api/compare'])
+    await post(path, { plan: draft.plan, token }, 403);
+  await compare('missed');
+  faulty = false;
+  await compare('difference');
+  await post('/api/revise', body, 403);
+  faulty = true;
+  await compare('missed');
+  healthy = false;
+  await compare('baseline');
+  await post('/api/revise', body, 403);
+});
+
+test('a provider failure consumes one revision while a concurrent busy response consumes none', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { post, get } = await workspace(t, undefined, {
+    runner: async () => ({ passed: true }),
+    provider: async () => {
+      started.resolve();
+      await finish.promise;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const plan = await get('/sample.json');
+  plan.steps.pop();
+  async function eligible() {
+    const { token } = await post('/api/approve', { plan, reviewed: true });
+    await post('/api/compare', { plan, token });
+    return { plan, token, consent: true, requirement: 'Check the list.' };
+  }
+  const first = await eligible();
+  const second = await eligible();
+  const pending = post('/api/revise', first, 400);
+  await started.promise;
+  try {
+    const busy = await post('/api/revise', second, 409);
+    assert.equal(busy.revisionConsumed, false);
+  } finally {
+    finish.resolve();
+  }
+  assert.equal((await pending).revisionConsumed, true);
+  assert.equal((await post('/api/revise', first, 403)).revisionConsumed, false);
+  const invalid = await post('/api/revise', { ...second, requirement: '' }, 400);
+  assert.match(invalid.error, /Enter a requirement/);
 });

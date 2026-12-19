@@ -1,3 +1,5 @@
+import { projectLibrary } from './projects.js';
+
 const $ = (id) => document.getElementById(id);
 const icons = {
   book: 'M12 6c-3-2-6-2-10-1v14q5-2 10 0 5-2 10 0V5q-6-2-10 1v13',
@@ -74,7 +76,11 @@ async function api(route, data) {
       : {},
   );
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || 'The server could not complete the request.');
+  if (!response.ok) {
+    const error = new Error(body.error || 'The server could not complete the request.');
+    error.revisionConsumed = body.revisionConsumed === true;
+    throw error;
+  }
   return body;
 }
 function toast(text) {
@@ -89,6 +95,7 @@ function dialog(title, content, submitText, fn) {
   $('dialog-title').textContent = title;
   $('content').innerHTML = content;
   $('error').textContent = '';
+  $('submit').disabled = false;
   $('submit').textContent = submitText || 'Done';
   $('cancel').hidden = !fn;
   applyDialog = fn;
@@ -178,23 +185,32 @@ function sync() {
   $('approve').disabled = !code;
   $('export').hidden = !approved;
   $('save').disabled = !code;
+  $('save-revision').disabled = !code || busy;
+  $('projects').disabled = busy;
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
   $('badge').classList.toggle('ok', approved);
   $('filename').textContent = fileName() + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
+  const local = info?.target && (plan().url === info.target || plan().url.startsWith(info.target + '/'));
+  $('run-local').hidden = !local;
+  $('run-local').disabled = !approved || busy;
   $('how').textContent = demo
     ? approved
       ? 'Run both builds. The example should pass on healthy and fail on faulty.'
       : 'Approve the test to run it against both versions of the sample form.'
-    : 'For your own app, export the approved test and run it in your Playwright project. Studio runs only the bundled sample.';
-  $('good').disabled = $('bad').disabled = !approved || busy;
+    : local
+      ? 'Local app · ' + info.target + ' · Review and approve before running. Redirects and other origins are blocked.'
+      : 'For your own app, export the approved test or restart Studio with CASEWRIGHT_APP_ORIGIN set to your local test server (http://127.0.0.1:PORT).';
+  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
 }
 function changed() {
   const current = ++version;
+  library.changed();
   code = '';
   token = '';
   $('report').replaceChildren();
+  $('comparison-actions').replaceChildren();
   sync();
   clearTimeout(timer);
   $('preview').textContent = 'Checking plan…';
@@ -266,7 +282,8 @@ function renderSteps() {
   $('add').disabled = steps.length >= 80;
   changed();
 }
-function load(data, requirement = '', notes = []) {
+function load(data, requirement = '', notes = [], keepProject = false) {
+  if (!keepProject) library.detach();
   $('name').value = data.title;
   $('target').value = data.url;
   $('goal').value = requirement;
@@ -280,6 +297,7 @@ function example() {
     sample,
     'Click Add driver with the license number blank. Show “Enter a license number” and keep the driver list empty.',
   );
+  library.markClean();
 }
 function replace(title, fn) {
   dialog(
@@ -427,10 +445,10 @@ $('guide').onclick = () =>
     'Try the sample',
     '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps on the left and the generated test on the right.</p>' +
       '<p><strong>2. Approve and run.</strong> Install Chromium first with <strong>npx playwright install chromium</strong>. Run both builds. The faulty form adds a driver despite showing the right error.</p>' +
-      '<p><strong>3. Try removing the last assertion.</strong> Approve again and rerun the faulty build. The test can now miss the defect.</p>' +
+      '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
-function model() {
+function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
     return dialog(
@@ -439,6 +457,7 @@ function model() {
         '<code>export MODEL_BASE_URL=http://127.0.0.1:11434/v1\nexport MODEL_NAME=your-installed-model\nnpm start</code>' +
         '<p>See docs/model.md for credentials and data handling. Manual editing, importing and running the sample work without a model.</p>',
     );
+  const current = version;
   const input = { requirement: $('goal').value, url: plan().url, steps, consent: true };
   dialog(
     'Review model request',
@@ -447,30 +466,45 @@ function model() {
       '</strong> using ' +
       escapeHTML(provider.model) +
       '? Review the data below. Your provider may log or charge for this request.</p>' +
-      '<code id="payload"></code><p>The model can add steps. You review the new draft before approval.</p>',
+      '<code id="payload"></code><p>' +
+      (observation
+        ? 'The model can only append assertions. Each comparison allows one request to the model, even if the provider fails.'
+        : 'The model can add steps.') +
+      ' Review the new draft before approval.</p>',
     'Send and draft',
     async () => {
       $('submit').textContent = 'Drafting…';
       try {
-        const draft = await api('/api/draft', input);
+        const draft = observation
+          ? await api('/api/revise', { plan: plan(), token, requirement: input.requirement, consent: true })
+          : await api('/api/draft', input);
+        if (current !== version) return;
         load(
           draft.plan,
           input.requirement,
           [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
+          true,
         );
         toast('Draft ready. Verify all targets and expected results.');
-      } finally {
+      } catch (error) {
+        if (observation && error.revisionConsumed) {
+          $('suggest-assertions')?.remove();
+          applyDialog = null;
+          $('submit').textContent = 'Done';
+          throw new Error(error.message + ' Compare both builds again to request another revision.');
+        }
         $('submit').textContent = 'Send and draft';
+        throw error;
       }
     },
   );
   $('payload').textContent = JSON.stringify(
-    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps },
+    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps, observation },
     null,
     2,
   );
 }
-$('ai').onclick = model;
+$('ai').onclick = () => model();
 $('connection').onclick = () =>
   info.provider.enabled
     ? dialog(
@@ -479,16 +513,19 @@ $('connection').onclick = () =>
           escapeHTML(info.provider.model) +
           ' at ' +
           escapeHTML(info.provider.origin) +
-          '. Only the Draft with AI action can send a request after your review.</p>',
+          '. Drafting and assertion suggestions each require your consent before sending.</p>',
       )
     : model();
-$('save').onclick = () => {
-  const saved = {
-    format: 'casewright/v1',
+function snapshot() {
+  return {
     plan: plan(),
     requirement: $('goal').value,
     notes: $('notes').textContent,
   };
+}
+const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token });
+$('save').onclick = () => {
+  const saved = { format: 'casewright/v1', ...snapshot() };
   const source = JSON.stringify(saved, null, 2) + '\n';
   if (new Blob([source]).size > 250000 || saved.notes.length > 24000)
     return toast('Plan too large to reopen. Split it into smaller scenarios.');
@@ -519,11 +556,93 @@ $('approve').onclick = () =>
       toast('Approved. Your Playwright test is ready to export.');
     },
   );
-async function run(faulty) {
+function showComparison(result, data) {
+  result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
+  const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
+    ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + run.message;
+  result.textContent = [
+    describe('Healthy', data.healthy),
+    describe('Faulty', data.faulty),
+    data.advice,
+  ].join('\n');
+  function offer(label, action) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = action;
+    $('comparison-actions').append(button);
+    return button;
+  }
+  if (data.suggestion) {
+    offer('Review missing check', () => dialog(
+      'Check the driver list',
+      '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',
+      'Add to draft',
+      () => {
+        steps.push(data.suggestion);
+        renderSteps();
+      },
+    ));
+  }
+  if (data.outcome === 'missed' && info.provider.enabled)
+    offer('Suggest assertions with AI', () => model(data.advice)).id = 'suggest-assertions';
+}
+
+$('run-local').onclick = () => {
+  const input = { plan: plan(), token, confirm: true };
+  dialog(
+    'Run against this local app?',
+    '<code id="run-target"></code><p>This can change application data. Use a disposable test environment. Cancelling cannot undo actions already taken.</p>' +
+      '<label class="inline"><input type="checkbox" required> I control this test app and authorize this run.</label>',
+    'Start run',
+    async () => {
+      const { confirmation } = await api('/api/local-confirm', input);
+      void runApplication({ ...input, confirmation });
+    },
+  );
+  $('run-target').textContent = input.plan.url;
+};
+
+async function runApplication(input) {
+  const current = version;
+  const cancel = $('cancel-local');
+  const result = document.createElement('div');
+  busy = true;
+  sync();
+  result.className = 'result';
+  result.textContent = 'Local app · Launching Chromium…';
+  $('report').append(result);
+  cancel.hidden = false;
+  cancel.disabled = false;
+  cancel.onclick = async () => {
+    cancel.disabled = true;
+    try {
+      await api('/api/cancel', { token: input.token });
+    } catch (error) {
+      toast(error.message);
+      cancel.disabled = false;
+    }
+  };
+  try {
+    const data = await api('/api/local', input);
+    if (current !== version) return;
+    result.className = 'result ' + (data.passed ? 'ok' : 'fail');
+    result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
+      ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+  } catch (error) {
+    result.className = 'result fail';
+    result.textContent = error.message;
+  } finally {
+    cancel.hidden = true;
+    busy = false;
+    sync();
+  }
+}
+
+async function run(faulty, compare = false) {
   if (!token || busy) return;
   const current = version,
-    target = faulty ? 'Faulty' : 'Healthy',
-    button = $(faulty ? 'bad' : 'good'),
+    target = compare ? 'Both builds' : faulty ? 'Faulty' : 'Healthy',
+    button = $(compare ? 'compare' : faulty ? 'bad' : 'good'),
     original = button.innerHTML;
   busy = true;
   sync();
@@ -531,10 +650,17 @@ async function run(faulty) {
   const result = document.createElement('div');
   result.className = 'result';
   result.textContent = target + ' · Launching Chromium…';
+  if (compare) {
+    $('report').replaceChildren();
+    $('comparison-actions').replaceChildren();
+  }
   $('report').append(result);
   try {
-    const data = await api('/api/run', { plan: plan(), token, faulty });
+    const data = compare
+      ? await api('/api/compare', { plan: plan(), token })
+      : await api('/api/run', { plan: plan(), token, faulty });
     if (current !== version) return;
+    if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =
       target +
@@ -553,6 +679,7 @@ async function run(faulty) {
     sync();
   }
 }
+$('compare').onclick = () => run(false, true);
 $('bad').onclick = () => run(true);
 $('good').onclick = () => run(false);
 try {

@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import plan from '../examples/sample.json' with { type: 'json' };
+import { openProjects } from '../src/projects.js';
+
+const initial = { plan, requirement: 'No drivers', notes: 'Synthetic' };
+
+function database(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'casewright-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'projects.sqlite');
+}
+
+test('saved revisions survive restart, rollback preserves later work and stale tabs cannot write', t => {
+  const file = database(t);
+  const first = openProjects(file);
+  const { id } = first.request('save', initial);
+  first.close();
+  const db = openProjects(file);
+  const other = openProjects(file);
+  t.after(() => { db.close(); other.close(); });
+  const edit = { ...initial, id, base: 1, requirement: 'Changed', notes: '', plan: { ...plan, title: 'Second' } };
+  db.request('save', edit);
+  for (const action of ['save', 'restore', 'delete'])
+    assert.throws(() => other.request(action, { ...edit, revision: 1 }), { status: 409 });
+  assert.throws(() => db.request('restore', { id, base: 2, revision: 9 }));
+  const restored = db.request('restore', { id, base: 2, revision: 1 });
+  assert.equal(restored.review, 'Draft');
+  assert.equal(restored.restoredFrom, 1);
+  assert.equal(restored.revision, 3);
+  assert.deepEqual(restored.plan, plan);
+  assert.equal(restored.notes, initial.notes);
+  assert.equal(restored.requirement, initial.requirement);
+  assert.equal(db.request('read', { id, revision: 2 }).requirement, 'Changed');
+  assert.deepEqual(db.request('history', { id }).revisions.map(r => r.revision), [3, 2, 1]);
+  const copy = db.request('save', initial);
+  db.request('delete', { id, base: 3 });
+  assert.deepEqual(db.request('list').projects.map(p => p.id), [copy.id]);
+  assert.throws(() => db.request('read', { id, revision: 1 }), { status: 404 });
+  assert.throws(() => db.request('save', { ...edit, base: 3 }), { status: 409 });
+});
+
+test('invalid and sensitive snapshots never enter history', t => {
+  const db = openProjects(':memory:');
+  t.after(db.close);
+  for (const patch of [
+    { notes: 'a'.repeat(24001) }, { requirement: 'Bearer synthetic' },
+    { plan: { ...plan, url: 'https://example.org/reset/token/abc' } },
+    { plan: { ...plan, steps: [] } },
+    { plan: { ...plan, steps: [
+      { action: 'fill', locator: { by: 'label', name: 'Password' }, value: 'synthetic' },
+      plan.steps.at(-1),
+    ] } },
+  ]) assert.throws(() => db.request('save', { ...initial, ...patch }));
+  assert.deepEqual(db.request('list').projects, []);
+});
+
+test('rejects corrupt stored plans and refuses future schemas without overwriting them', t => {
+  const file = database(t);
+  const db = openProjects(file);
+  const saved = db.request('save', initial);
+  db.close();
+  const raw = new DatabaseSync(file);
+  raw.exec("UPDATE revisions SET content = '{}'");
+  raw.close();
+  const reopened = openProjects(file);
+  assert.throws(() => reopened.request('read', saved), /invalid/);
+  reopened.close();
+  const newer = new DatabaseSync(file);
+  newer.exec('PRAGMA user_version = 2');
+  assert.throws(() => openProjects(file), /Unsupported/);
+  assert.equal(newer.prepare('PRAGMA user_version').get().user_version, 2);
+  newer.close();
+});
+
+test('a server restart preserves the project but drops approval and raw run data', async t => {
+  const { makeServer } = await import('../src/server.js');
+  const { once } = await import('node:events');
+  const file = database(t);
+  async function start() {
+    const server = makeServer(file).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    return {
+      close: () => new Promise(resolve => server.close(resolve)),
+      async post(path, body, status = 200) {
+        const response = await fetch(origin + '/api/' + path, {
+          method: 'POST',
+          headers: { origin, 'Content-Type': 'application/json', 'X-Casewright': 'studio' },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, status);
+        return response.json();
+      },
+    };
+  }
+  const first = await start();
+  let token, saved;
+  try {
+    ({ token } = await first.post('approve', { plan, reviewed: true }));
+    saved = await first.post('projects/save', { ...initial, token, report: 'private log' });
+  } finally {
+    await first.close();
+  }
+  const second = await start();
+  try {
+    const opened = await second.post('projects/read', { id: saved.id, revision: 1 });
+    assert.deepEqual(opened.plan, plan);
+    assert.equal(opened.review, 'Approved');
+    assert.ok(!('token' in opened || 'report' in opened));
+    await second.post('run', { plan, token }, 403);
+  } finally {
+    await second.close();
+  }
+});
+
+test('project filters distinguish ordinary routes and prose from credential values', t => {
+  const db = openProjects(':memory:');
+  t.after(db.close);
+  for (const path of ['reset-password/confirm', 'settings/api-key/new']) {
+    const saved = db.request('save', {
+      ...initial, plan: { ...plan, url: 'https://example.org/' + path },
+      requirement: 'Show an error when the token: field is empty',
+    });
+    assert.equal(saved.revision, 1);
+  }
+  for (const [patch, message] of [
+    [{ requirement: 'token: abcdefgh' }, /Requirement/],
+    [{ notes: 'api-key=12345678' }, /Notes/],
+    [{ plan: { ...plan, title: 'password: abcdefgh' } }, /Title/],
+    [{ plan: { ...plan, url: 'https://example.org/%ZZ' } }, /Start URL.*percent/],
+    [{ plan: { ...plan, url: 'https://example.org/%74oken/opaque' } }, /Start URL/],
+    [{ plan: { ...plan, url: 'https://example.org/reset-password/abcdefgh' } }, /Start URL/],
+  ]) assert.throws(() => db.request('save', { ...initial, ...patch }), message);
+  for (const name of ['Email', 'Phone']) {
+    const steps = [{ action: 'fill', locator: { by: 'label', name }, value: 'synthetic' }, ...plan.steps];
+    assert.throws(() => db.request('save', { ...initial, plan: { ...plan, steps } }), /Step 1.*sensitive field/);
+  }
+  assert.equal(db.request('list').projects.length, 2);
+  assert.throws(() => db.request('unknown', {}), { status: 404 });
+});
+
+test('file-backed databases restrict permissions on creation and reopen', { skip: process.platform === 'win32' }, t => {
+  const file = database(t);
+  openProjects(file).close();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  chmodSync(file, 0o644);
+  openProjects(file).close();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+test('ordinary credential routes, validation messages and Basic labels survive reopening', t => {
+  const db = openProjects(':memory:');
+  t.after(db.close);
+  for (const path of [
+    'reset-password/request', 'reset-password/sent', 'magic-link/sent',
+    'settings/api-key/edit', 'token/refresh', 'account/password/change',
+  ]) {
+    const url = 'https://example.org/' + path;
+    const saved = db.request('save', { ...initial, plan: { ...plan, url } });
+    assert.equal(db.request('read', saved).plan.url, url);
+  }
+  for (const requirement of [
+    'Show "Password: required" when the field is blank',
+    'The api-key: optional hint should appear',
+    'Fill the Basic details section and save',
+    'Verify the Bearer token label',
+    'Bearer token',
+  ]) {
+    const steps = [{ action: 'visible', locator: { by: 'text', name: 'Basic plan' } }];
+    const saved = db.request('save', { ...initial, requirement, plan: { ...plan, steps } });
+    assert.equal(db.request('read', saved).requirement, requirement);
+  }
+});
+
+test('credential-shaped values in URLs, headers and assignments stay out of storage', t => {
+  const db = openProjects(':memory:');
+  t.after(db.close);
+  for (const path of ['magic-link/a1B2c3D4e5F6', 'token/0123456789abcdef',
+    'reset-password/eyJhbGciOiJIUzI1NiJ9.eyJ0ZXN0IjoxfQ.signature', 'api-key/ZXhhbXBsZTp0ZXN0']) {
+    const url = 'https://example.org/' + path;
+    assert.throws(() => db.request('save', { ...initial, plan: { ...plan, url } }), /Start URL/);
+  }
+  for (const requirement of ['Use Basic ZXhhbXBsZTp0ZXN0 here', 'Use Bearer test-123456789 here',
+    'password="abc12345"', 'password: P@ssword!', 'token: 0123456789abcdef']) {
+    assert.throws(() => db.request('save', { ...initial, requirement }), /Requirement/);
+  }
+  assert.deepEqual(db.request('list').projects, []);
+});

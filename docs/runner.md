@@ -27,7 +27,7 @@ The faulty version intentionally inserts a row labeled “Missing license”. A 
 
 ## How the run works
 
-The [server](../src/server.js) checks that the approval token matches the current plan. It provides the loopback origin and allows one run at a time. The [runner](../src/runner.js) accepts only the built-in `/demo` path. Tests for other URLs can be exported for review and execution in your own authorized test environment.
+The [server](../src/server.js) checks that the approval token matches the current plan. It provides the loopback origin and allows one run at a time. The [demo runner](../src/runner.js) accepts only the built-in `/demo` path. A separate worker handles explicitly configured local applications.
 
 `runDemo(plan, baseURL, faulty = false)` revalidates the [plan](plan.md) through the compiler. It writes the generated TypeScript and a separate Playwright configuration to a unique directory under `.casewright-runs/`. Selecting the faulty build adds the `X-Casewright-Fixture` header to the browser context. The server uses this header to choose the variant on the initial page request.
 
@@ -39,4 +39,21 @@ On a completed run, the UI receives a pass flag, elapsed milliseconds and a shor
 
 Use synthetic test data. The temporary spec and JSON report can contain plan values while the test runs. The runner disables screenshots, video and tracing and removes its working directory after success or failure. An abrupt shutdown can leave files in `.casewright-runs/`. After stopping the app and any active tests, you can safely remove that directory.
 
-The runner is designed for the trusted local sample. It provides no sandbox for arbitrary websites or uploaded code. Keep the server on loopback.
+Keep Studio on loopback. Never use it to run arbitrary websites or uploaded code.
+
+## Local application runs
+
+The local app runner is off by default. Set `CASEWRIGHT_APP_ORIGIN` in the Studio server environment to exactly `http://127.0.0.1:PORT`, with a port from 1024 through 65535 different from Studio’s. Omit the trailing slash. Restart Studio to change the target. The terminal shows the accepted origin or a configuration warning. Imports and model responses cannot change it.
+
+1. Start a trusted app with a disposable database. Serve all assets and APIs on that origin. Use a static or test build without hot reload, login redirects or external fonts.
+2. Use an absolute start URL on that origin. If **Run local app** is absent, compare the scheme, IP and port with the startup message. A hostname such as `localhost` is a different origin. Remote sites remain export-only.
+3. Review and approve the plan. Confirm the destination on every run. The server checks approval and the configured destination, then issues a single-use confirmation for that plan. Starting a run consumes the confirmation, even if the run fails or is cancelled. The comparison and AI revision workflow remains specific to the demo.
+4. Inspect the result. Check the failing step in the editor or consult your app’s own logs. Save a revision to retain the latest completed pass/fail label. Cancellation, timeout and browser errors cannot reverse changes to the app.
+
+### Execution boundaries
+
+The [parent](../src/local-runner.js) starts a dedicated Node process with a temporary working directory and a limited set of environment variables. Model settings, approval tokens and project history are excluded. The [worker](../src/local-worker.js) starts a fresh Chromium instance and context. It executes validated locator operations directly using the compiler’s operation table. It never runs imported source, project configuration or generated TypeScript. Exported tests use the receiving project's own Playwright environment and do not inherit these controls.
+
+Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
+
+Actions time out after four seconds and assertions after two. Initial navigation has six seconds. The parent requests shutdown at 25 seconds, on cancellation or when the run connection closes. Deadline errors identify the last step started or indicate that the first step had not begun. It allows 1.5 seconds for cleanup before forcibly stopping the worker. One run can be active at a time. Application logs, browser messages and response bodies are excluded from the result.

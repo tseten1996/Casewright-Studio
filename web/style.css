@@ -660,3 +660,43 @@ dialog textarea {
 dialog {
   overflow-wrap: anywhere;
 }
+
+.project-bar {
+  margin-bottom: 20px;
+  padding-block: 14px;
+  flex-wrap: wrap;
+}
+.project-bar strong {
+  overflow-wrap: anywhere;
+}
+.project-bar .eyebrow {
+  margin-bottom: 2px;
+}
+#project-preview {
+  max-height: 28vh;
+  overflow: auto;
+  margin-top: 14px;
+}
+#project-info {
+  margin: 12px 0;
+  color: var(--muted);
+}
+#project-delete {
+  margin-top: 14px;
+  color: #a53728;
+}
+@media (max-width: 550px) {
+  .project-bar .row {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .project-bar button {
+    flex: 1;
+  }
+}
+#comparison-actions:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}

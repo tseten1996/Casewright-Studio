@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { once } from 'node:events';
+import { makeServer } from '../src/server.js';
 import { readFile } from 'node:fs/promises';
 
 async function approve(page) {
@@ -121,4 +123,256 @@ test('mobile users can start fresh and review model data before a request', asyn
   await expect(page.locator('#notes')).toContainText('Is the list empty?');
   await expect(page.locator('#badge')).toHaveText('Draft');
   expect(count).toBe(1);
+});
+
+test('compare, repair missed coverage offline, review again and detect the regression', async ({ page }) => {
+  test.setTimeout(120000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  const compare = page.locator('#compare');
+  await expect(compare).toBeDisabled();
+  await approve(page);
+  const request = page.waitForRequest('**/api/compare');
+  await compare.click();
+  const report = page.locator('#report');
+  await expect(report).toContainText('Both demo builds passed', { timeout: 55000 });
+  const approved = (await request).postDataJSON();
+  const revise = (consent) => page.request.post('/api/revise', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' },
+    data: { ...approved, consent, requirement: 'Keep the driver list empty.' },
+  });
+  expect((await revise(false)).status()).toBe(403);
+  const disabled = await revise(true);
+  expect(disabled.status()).toBe(400);
+  expect(await disabled.json()).toMatchObject({
+    error: expect.stringMatching(/^Planner disabled/), revisionConsumed: false,
+  });
+  await page.getByText('Review missing check').click();
+  await page.getByText('Add to draft', { exact: true }).click();
+  await expect(report).toBeEmpty();
+  await expect(compare).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await approve(page);
+  await compare.click();
+  await expect(report).toContainText('Only the faulty build failed', { timeout: 55000 });
+  await expect(report).toContainText('Expected 0 matching elements, received 1.');
+});
+
+const projectTest = test.extend({
+  baseURL: async ({}, use) => {
+    const server = makeServer(':memory:').listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      await use('http://127.0.0.1:' + server.address().port);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+});
+
+projectTest('projects survive reload and rollback creates a reviewable revision without erasing edits', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  const status = page.locator('#project-status');
+  const submit = page.locator('#submit');
+  const save = page.locator('#save-revision');
+  const projects = page.locator('#projects');
+  const history = page.locator('#revision-list');
+  await page.locator('#name').fill('Drivers <draft>');
+  await approve(page);
+  await save.click();
+  await submit.click();
+  await expect(status).toContainText('v1 · Saved');
+  await page.locator('#goal').fill('New requirement');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await expect(status).toContainText('Unsaved changes');
+  await save.click();
+  await submit.click();
+  await expect(status).toContainText('v2 · Saved');
+  await page.reload();
+  await projects.click();
+  await expect(page.locator('#project-preview')).toContainText('New requirement');
+  await expect(page.locator('#project-preview')).toContainText('Step 5');
+  await submit.click();
+  await expect(page.locator('#goal')).toHaveValue('New requirement');
+  await expect(page.locator('#steps li')).toHaveCount(4);
+  await approve(page);
+  await projects.click();
+  await history.selectOption('1');
+  await expect(submit).toHaveText('Restore as new revision');
+  await expect(page.locator('#project-info')).toContainText('creates v3');
+  await submit.click();
+  await expect(status).toContainText('Drivers <draft> · v3 · Saved');
+  await expect(page.locator('#steps li')).toHaveCount(5);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#compare')).toBeDisabled();
+  await projects.click();
+  await expect(history.locator('option')).toHaveCount(3);
+  await expect(history.locator('option').first()).toContainText('v3 from v1');
+  await expect(history.locator('option').last()).toContainText('Approved');
+  await page.locator('#project-delete').click();
+  await page.getByRole('checkbox').check();
+  await submit.click();
+  await expect(status).toHaveText('Unsaved scenario');
+  await projects.click();
+  await expect(page.locator('#content')).toContainText('No projects yet');
+});
+
+projectTest('a stale tab can keep its edits as a separate project', async ({ page, context }) => {
+  const other = await context.newPage();
+  await page.goto('/');
+  await page.locator('#name').fill('Original');
+  async function save(tab) {
+    await tab.locator('#save-revision').click();
+    await tab.locator('#submit').click();
+  }
+  await save(page);
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  await other.goto('/');
+  await other.locator('#projects').click();
+  await expect(other.locator('#submit')).toHaveText('Open project');
+  await other.locator('#submit').click();
+  await page.locator('#name').fill('Latest');
+  await save(page);
+  await expect(page.locator('#project-status')).toContainText('v2 · Saved');
+  await other.locator('#name').fill('My copy');
+  await save(other);
+  await expect(other.locator('#error')).toContainText('Project changed');
+  await other.locator('#save-copy').check();
+  await other.locator('#submit').click();
+  await expect(other.locator('#project-status')).toContainText('My copy · v1 · Saved');
+  await other.locator('#projects').click();
+  await expect(other.locator('#project-list option')).toHaveCount(2);
+  await expect(other.locator('#project-list')).toContainText('Latest');
+});
+
+test('AI assertion revision requires explicit consent and returns an unapproved draft', async ({ page }) => {
+  await page.route('**/api/info', async route => {
+    const info = await (await route.fetch()).json();
+    info.provider = { enabled: true, model: 'mock', origin: 'https://mock.example.test' };
+    await route.fulfill({ json: info });
+  });
+  let revisions = 0;
+  await page.route('**/api/revise', async route => {
+    revisions++;
+    const { plan, consent, token } = route.request().postDataJSON();
+    expect(consent).toBe(true);
+    expect(token).toBeTruthy();
+    expect(plan.steps).toHaveLength(4);
+    plan.steps.push({ action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' });
+    await route.fulfill({ json: { plan, questions: [], warnings: ['Verify the list count.'] } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  const comparing = page.waitForRequest('**/api/compare');
+  await page.locator('#compare').click();
+  expect((await comparing).postDataJSON()).not.toHaveProperty('faulty');
+  const report = page.locator('#report');
+  await expect(report.locator('.fail')).toContainText(/Healthy · Passed · \d+\.\ds/, { timeout: 55000 });
+  await expect(report.getByRole('button')).toHaveCount(0);
+  const suggest = page.getByRole('button', { name: 'Suggest assertions with AI' });
+  await suggest.click();
+  await expect(page.locator('#payload')).toContainText('The faulty build adds an invalid driver.');
+  await expect(page.locator('#content')).toContainText('only append assertions');
+  await page.locator('#cancel').click();
+  expect(revisions).toBe(0);
+  await suggest.click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  expect(revisions).toBe(1);
+  await expect(page.locator('#notes')).toContainText('Verify the list count.');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#compare')).toBeDisabled();
+  await expect(suggest).toHaveCount(0);
+  await expect(report).toBeEmpty();
+});
+
+projectTest('opening the same saved head revokes approval without a reload', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#save-revision').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  const approving = page.waitForResponse('**/api/approve');
+  await approve(page);
+  const response = await approving;
+  const { plan } = response.request().postDataJSON();
+  const { token } = await response.json();
+  await page.locator('#projects').click();
+  await expect(page.locator('#submit')).toHaveText('Open project');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  for (const id of ['good', 'bad', 'compare']) await expect(page.locator('#' + id)).toBeDisabled();
+  const replay = await page.request.post('/api/run', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' },
+    data: { plan, token },
+  });
+  expect(replay.status()).toBe(403);
+});
+
+projectTest('discard confirmation protects edits before both open and restore', async ({ page }) => {
+  await page.goto('/');
+  const submit = page.locator('#submit');
+  for (const name of ['First', 'Second']) {
+    await page.locator('#name').fill(name);
+    await page.locator('#save-revision').click();
+    await submit.click();
+    await expect(page.locator('#project-status')).toContainText(name);
+  }
+  await page.locator('#name').fill('Unsaved');
+  for (const revision of ['2', '1']) {
+    await page.locator('#projects').click();
+    await page.locator('#revision-list').selectOption(revision);
+    await submit.click();
+    await expect(page.locator('#discard-edits')).toBeVisible();
+    await page.locator('#cancel').click();
+    await expect(page.locator('#name')).toHaveValue('Unsaved');
+  }
+  await page.locator('#projects').click();
+  await page.locator('#revision-list').selectOption('1');
+  await page.locator('#discard-edits').check();
+  await submit.click();
+  await expect(page.locator('#project-status')).toContainText('First · v3 · Saved');
+});
+
+test('only a consumed revision removes the suggestion and asks for another comparison', async ({ page }) => {
+  await page.route('**/api/info', async route => {
+    const info = await (await route.fetch()).json();
+    info.provider = { enabled: true, model: 'mock', origin: 'https://mock.example.test' };
+    await route.fulfill({ json: info });
+  });
+  await page.route('**/api/compare', route => {
+    const run = { passed: true, durationMs: 100, message: 'Passed' };
+    return route.fulfill({ json: { healthy: run, faulty: run, outcome: 'missed', advice: 'Both demo builds passed.' } });
+  });
+  const failures = [
+    [403, 'Review consent first.', false],
+    [409, 'Another model request is in progress.', false],
+    [400, 'Enter a requirement.', false],
+    [400, 'Provider failed.', true],
+  ];
+  let calls = 0;
+  await page.route('**/api/revise', route => {
+    const [status, error, revisionConsumed] = failures[calls++];
+    return route.fulfill({ status, json: { error, revisionConsumed } });
+  });
+  await page.goto('/');
+  await approve(page);
+  await page.locator('#compare').click();
+  const suggest = page.locator('#suggest-assertions');
+  await suggest.click();
+  for (const [, message, consumed] of failures) {
+    await page.locator('#submit').click();
+    await expect(page.locator('#error')).toHaveText(message +
+      (consumed ? ' Compare both builds again to request another revision.' : ''));
+    await expect(suggest).toHaveCount(consumed ? 0 : 1);
+    await expect(page.locator('#submit')).toHaveText(consumed ? 'Done' : 'Send and draft');
+  }
+  await page.locator('#submit').click();
+  expect(calls).toBe(failures.length);
 });

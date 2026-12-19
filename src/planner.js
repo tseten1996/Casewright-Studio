@@ -1,4 +1,5 @@
 // Optional provider adapter. No network calls occur until draftPlan is requested.
+import { comparisonObservation } from './observations.js';
 import { roles, validatePlan, validateStep, validateUrl } from './plan.js';
 import { sensitive } from './importer.js';
 
@@ -122,26 +123,29 @@ function notes(value) {
   return value;
 }
 
-function parseDraft(content, url, prefix, key) {
+function parseDraft(content, url, prefix, key, revisionInput) {
   const draft = JSON.parse(content);
   if (Object.keys(draft).some((k) => !['title', 'append', 'questions', 'warnings'].includes(k)))
     throw new Error();
   if (!Array.isArray(draft.append) || draft.append.length + prefix.length > 80) throw new Error();
+  if (revisionInput) draft.title = revisionInput.title;
   checkData(draft, key);
   const steps = [...prefix, ...draft.append.map(safeStep)];
   const plan = validatePlan({ title: draft.title, url, steps });
   return { plan, questions: notes(draft.questions), warnings: notes(draft.warnings) };
 }
 
-export async function draftPlan(input) {
+export async function draftPlan(input, revision = false, onRequest) {
   const config = configuration();
   if (!config)
     throw new Error('Planner disabled. Configure MODEL_BASE_URL and MODEL_NAME on the server.');
   const { endpoint, model, key } = config;
   const { url, prompt } = prepare(input, key);
+  if (revision) prompt.observation = comparisonObservation(prompt.steps);
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let content;
   try {
+    onRequest?.();
     const response = await fetch(endpoint, {
       method: 'POST',
       redirect: 'error',
@@ -152,7 +156,9 @@ export async function draftPlan(input) {
         stream: false,
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: INSTRUCTIONS },
+          { role: 'system', content: revision
+            ? INSTRUCTIONS + ' Based on the observation, append only assertions for missing requirements. Never weaken the existing checks.'
+            : INSTRUCTIONS },
           { role: 'user', content: JSON.stringify(prompt) },
         ],
       }),
@@ -166,7 +172,13 @@ export async function draftPlan(input) {
     );
   }
   try {
-    return parseDraft(content, url, prompt.steps, key);
+    const draft = parseDraft(content, url, prompt.steps, key, revision ? input : null);
+    if (revision) {
+      const added = draft.plan.steps.slice(prompt.steps.length);
+      if (!added.length || added.some(step => !['visible', 'checked', 'count', 'text', 'value'].includes(step.action)))
+        throw new Error();
+    }
+    return draft;
   } catch {
     throw new Error(
       'The model returned an invalid draft. Specify a final expected outcome and try again.',

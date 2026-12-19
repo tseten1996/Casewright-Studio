@@ -189,3 +189,17 @@ export function compilePlan(input) {
     '',
   ].join('\n');
 }
+
+// Execute only the same validated operations used by the TypeScript compiler.
+export async function performStep(page, expect, input) {
+  const { action, locator, value } = validateStep(input);
+  const { by, role, name } = locator;
+  const target = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
+    : by === 'testId' ? page.getByTestId(name)
+    : by === 'label' ? page.getByLabel(name, { exact: true })
+    : page.getByText(name, { exact: true });
+  const operation = operations[action];
+  const receiver = operation.assertion ? expect(target) : target;
+  const args = operation.value ? [action === 'count' ? Number(value) : value] : [];
+  await receiver[operation.method](...args);
+}

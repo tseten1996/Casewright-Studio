@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-const port = 4387;
+const port = Number(process.env.CASEWRIGHT_TEST_PORT || 4387);
 const baseURL = 'http://127.0.0.1:' + port;
 export default defineConfig({
   testDir: './e2e',
@@ -15,7 +15,7 @@ export default defineConfig({
   webServer: {
     command: 'node src/server.js',
     url: baseURL,
-    env: { PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
+    env: { CASEWRIGHT_APP_ORIGIN: '', CASEWRIGHT_DB: ':memory:', PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
     reuseExistingServer: false,
   },
 });

@@ -24,7 +24,34 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 2. Review the steps and Playwright preview. Click **Approve test**.
 3. Run **Healthy build**, then **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
 
-Try removing the count check and approving again. Both builds can now pass. That last assertion is what catches the bug.
+You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
+
+Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check** and **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. This shortcut recognizes the example’s first four steps only.
+
+With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one request to the model. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
+
+See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
+
+## Run against your own local app
+
+Start a trusted, disposable test build on a separate port. If it listens on `127.0.0.1:3000`, launch Studio like this in a POSIX shell.
+
+```sh
+CASEWRIGHT_APP_ORIGIN=http://127.0.0.1:3000 npm start
+```
+
+Create or import a plan with a matching start URL such as `http://127.0.0.1:3000/form`. Review the steps, approve the plan, choose **Run local app**, and confirm the exact destination. **Cancel run** stops the worker. It cannot undo writes to your app.
+
+Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
+
+## Save a project and roll back
+
+1. Start with the sample or any valid plan. Click **Save revision** and **Create project**. Each local project holds one scenario. You can save a draft before approval.
+2. Change the requirement or steps, then save another revision. Choose **Save as a separate project** to keep a copy with its own history.
+3. Open **Projects**, choose a project and inspect the revisions. The latest shows changes since its predecessor. Choose an older version to preview what restoring it will change.
+4. Click **Restore as new revision**. Restoring v1 when v2 is current creates v3 and keeps both earlier revisions. Opening or restoring always returns to Draft. Review again before export or execution.
+
+Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downloads one portable JSON snapshot. The local database at `~/.casewright/projects.sqlite` stores plaintext test data. Use synthetic inputs only. See [local projects](docs/projects.md) for storage, conflicts, backups and deletion.
 
 ## Create your own test
 
@@ -32,11 +59,11 @@ Try removing the count check and approving again. Both builds can now pass. That
 - **Bring existing steps.** Click **Import** to paste Playwright code, open a `.ts` or `.txt` recording, or load a saved plan in JSON. Try the [sample recording](examples/recording.txt) or [sample plan](examples/sample.json).
 - **Start with a requirement.** Click **New test**, enter the start URL and add steps manually. For **Draft with AI**, [configure a compatible model](docs/model.md) first. A draft can add steps after your recording. Review suggested locators and questions against the requirement.
 
-End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running the bundled demo. Review again after editing.
+End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 
 ## Scope and privacy
 
-Studio handles one scenario of up to 80 steps. It parses a subset of Playwright source without executing the import. The built-in Chromium runner accepts only `/demo`. For your own application, use an absolute test URL, export the spec and run it in your Playwright project with its fixtures and test data.
+Studio handles one scenario of up to 80 steps. It parses a subset of Playwright source without executing the import. Studio runs `/demo` and one optional local HTTP origin. For other destinations, export the approved spec and run it in your Playwright project with its fixtures and test data.
 
 Studio listens on loopback and collects no telemetry. Keep it local. Use synthetic data because raw recordings remain on disk and automatic masking can miss private values. AI drafting is optional. With your confirmation, Studio sends your requirement, URL path and step details to the configured provider.
 
