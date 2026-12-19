@@ -12,9 +12,13 @@ If another tab saves first, Studio rejects an outdated save, restore or deletion
 
 **Delete project** requires confirmation and removes the entire history. If that project is open, its contents remain in the tab as an unsaved scenario. Deletion cannot remove downloaded files or backups.
 
+## Test requests
+
+Use **Test request** to submit up to 1,000 characters for later processing. Studio saves each request in plaintext in the local database, separately from projects. Deleting a project leaves requests intact. Leave out secrets and personal data. Submitting a request leaves the requirement, plan and approval unchanged. It makes no model call and starts no test.
+
 ## Storage and privacy
 
-The loopback server opens a SQLite database on the first project operation. The default location is `~/.casewright/projects.sqlite`. Set `CASEWRIGHT_DB` to a dedicated file in a private directory to choose a different location. Use `:memory:` for a disposable session. Node 22.15 may print an experimental SQLite warning.
+The loopback server opens a SQLite database on the first project operation or request submission. The default location is `~/.casewright/projects.sqlite`. Set `CASEWRIGHT_DB` to a dedicated file in a private directory to choose a different location. Use `:memory:` for a disposable session. Node 22.15 may print an experimental SQLite warning.
 
 On POSIX systems Studio sets the database file to owner-only read/write permissions (0600) each time it opens the file. All revisions contain plaintext values. Studio checks for common secret patterns and sensitive fields, but cannot detect every secret. Use synthetic data. Saving applies stricter checks than approval or TypeScript export. Projects reject fill, select and value checks on fields labelled Email or Phone, even with synthetic values. Storage errors identify the field or step without repeating the suspect data. Never commit or share the database. To back up history, stop Studio and copy the database to a private location. To recover, point `CASEWRIGHT_DB` at a working copy before starting Studio. **Save plan** and **Import** transfer individual snapshots without project history.
 
