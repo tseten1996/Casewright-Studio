@@ -169,6 +169,7 @@ test('ordinary credential routes, validation messages and Basic labels survive r
     'The api-key: optional hint should appear',
     'Fill the Basic details section and save',
     'Verify the Bearer token label',
+    'Bearer token',
   ]) {
     const steps = [{ action: 'visible', locator: { by: 'text', name: 'Basic plan' } }];
     const saved = db.request('save', { ...initial, requirement, plan: { ...plan, steps } });
@@ -185,7 +186,7 @@ test('credential-shaped values in URLs, headers and assignments stay out of stor
     assert.throws(() => db.request('save', { ...initial, plan: { ...plan, url } }), /Start URL/);
   }
   for (const requirement of ['Use Basic ZXhhbXBsZTp0ZXN0 here', 'Use Bearer test-123456789 here',
-    'password="abc12345"', 'token: 0123456789abcdef']) {
+    'password="abc12345"', 'password: P@ssword!', 'token: 0123456789abcdef']) {
     assert.throws(() => db.request('save', { ...initial, requirement }), /Requirement/);
   }
   assert.deepEqual(db.request('list').projects, []);

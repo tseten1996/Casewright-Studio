@@ -16,7 +16,7 @@ function credentialValue(value) {
   if (!value || value.length < 8) return false;
   return /^[a-f\d]{8,}$/i.test(value) ||
     'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
-    /\d|[_+/=~]|\w\.\w/.test(value) ||
+    /\d|[_+/=~@#$%&*!]|\w\.\w/.test(value) ||
     (/[A-Z]/.test(value.slice(1)) && /[a-z]/.test(value)) ||
     value.length >= 24;
 }
@@ -25,7 +25,7 @@ function containsSecret(text) {
   if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
     return true;
   // A standalone authorization header can contain even a short opaque token.
-  if (/^(?:authorization:\s*)?bearer\s+[\w.+/~=-]+$/im.test(text.trim())) return true;
+  if (/^(?:authorization:\s*bearer\s+[\w.+/~=-]+|bearer\s+[\w.+/~=-]{8,})$/im.test(text.trim())) return true;
   for (const [, encoded] of text.matchAll(/\bBasic\s+([a-z\d+/]{10,}={0,2})/gi)) {
     if (encoded.length >= 12 && (Buffer.from(encoded, 'base64').includes(':') ||
         /[A-Z\d+/=]/.test(encoded))) return true;
