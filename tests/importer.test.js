@@ -12,17 +12,25 @@ const wrapper = `test('Apply changes', async ({ page }) => {
 
 test('imports a single test and round trips through the compiler', () => {
   const parsed = parseRecording(`import { test, expect } from '@playwright/test';\n${wrapper}`);
+  const sessionId = parsed.steps[0].provenance.sessionId;
+  const common = { sessionId, environment: '/demo' };
   assert.deepEqual(parsed, {
     title: 'Apply changes',
     url: '/demo',
     steps: [
-      { action: 'click', locator: { by: 'role', role: 'button', name: 'Apply' } },
-      { action: 'text', locator: { by: 'role', role: 'alert', name: '' }, value: 'Saved' },
+      { action: 'click', locator: { by: 'role', role: 'button', name: 'Apply' },
+        provenance: { ...common, action: 'click', target: 'button', targetId: 1 } },
+      { action: 'text', locator: { by: 'role', role: 'alert', name: '' }, value: 'Saved',
+        provenance: { ...common, action: 'text', target: 'alert', targetId: 2 } },
     ],
     warnings: [],
   });
   const { warnings, ...plan } = parsed;
-  assert.deepEqual(parseRecording(compilePlan(plan)), parsed);
+  const code = compilePlan(plan);
+  assert.ok(!code.includes(sessionId));
+  const next = parseRecording(code);
+  assert.notEqual(next.steps[0].provenance.sessionId, sessionId);
+  assert.deepEqual(parseRecording(code, { sessionId }), parsed);
 });
 
 test('supports raw code, missing metadata, empty fields and interleaved checks', () => {
@@ -144,4 +152,34 @@ test('never invokes recording code and rejects multiple tests, stray logic and i
     assert.throws(() => parseRecording(source), /^Error: Line \d+:/);
   }
   assert.equal(globalThis.importerRanUntrustedInput, undefined);
+});
+
+test('provenance identifies repeated data targets without copying their names or contents', () => {
+  const { steps } = parseRecording(`
+    await page.goto('https://qa.example.test/account/123?key=private');
+    await page.getByLabel('Password').fill('private');
+    await expect(page.getByLabel('Password')).toHaveValue('private');
+    await page.getByText('ghp_private').click();
+    await expect(page.getByRole('alert')).toHaveText('Bearer private');
+  `);
+  const sources = steps.map(step => step.provenance);
+  assert.deepEqual(sources.map(p => p.targetId), [1, 1, 2, 3]);
+  assert.ok(sources.every(p => p.environment === 'https://qa.example.test'));
+  assert.doesNotMatch(JSON.stringify(sources), /password|private|account|REDACTED/i);
+  assert.equal(parseRecording(click).steps[0].provenance.environment, 'unknown');
+  assert.equal(parseRecording("await page.goto('https://ghp_private.example.test');" + click)
+    .steps[0].provenance.environment, 'unknown');
+});
+
+test('saved provenance is strictly validated before use', () => {
+  const { warnings, ...plan } = parseRecording(wrapper);
+  const source = plan.steps[0].provenance;
+  for (const invalid of [
+    { environment: 'https://example.test/path?secret=x' }, { environment: 'https://ghp_private.test' },
+    { target: 'Bearer private' }, { targetId: 81 }, { action: 'eval' },
+    { sessionId: 'ghp_private' }, { value: 'private' },
+  ]) {
+    plan.steps[0].provenance = { ...source, ...invalid };
+    assert.throws(() => compilePlan(plan), /provenance/);
+  }
 });

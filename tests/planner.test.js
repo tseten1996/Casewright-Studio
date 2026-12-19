@@ -198,3 +198,17 @@ test('revisions validate the original title while new drafts require a valid mod
   await assert.rejects(draftPlan({ ...plan, title: '' }, true), /invalid draft/);
   await assert.rejects(draftPlan(plan), /invalid draft/);
 });
+
+test('recording metadata stays local and only the original prefix can carry it', async (t) => {
+  const provenance = {
+    sessionId: '12345678-1234-4567-8123-123456789abc', environment: 'https://private.example.test',
+    action: 'click', target: 'button', targetId: 1,
+  };
+  const recorded = { ...click, provenance };
+  const stub = provider(t);
+  const result = await draftPlan({ ...input, steps: [recorded] });
+  assert.deepEqual(result.plan.steps, [recorded, check]);
+  assert.doesNotMatch(stub.mock.calls[0].arguments[1].body, /private.example.test|provenance|12345678/);
+  stub.mock.mockImplementation(() => chat({ ...answer, append: [{ ...check, provenance: { ...provenance, environment: '/demo' } }] }));
+  await assert.rejects(draftPlan(input));
+});

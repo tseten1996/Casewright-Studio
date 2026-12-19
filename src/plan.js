@@ -1,3 +1,5 @@
+import { sensitive } from './sensitive.js';
+
 // The compiler consumes JSON data only. Approval is checked by the caller.
 export const roles = Object.freeze([
   'button',
@@ -103,14 +105,44 @@ function validateLocator(input) {
   return { by, name };
 }
 
+export function recordingEnvironment(start) {
+  if (start === '/demo') return start;
+  const url = URL.parse(start);
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return 'unknown';
+  const key = process.env.MODEL_API_KEY?.trim().toLowerCase();
+  if ((key && url.origin.includes(key)) ||
+      url.hostname.split('.').some(part => sensitive(part, part)) ||
+      /sk-[\w-]{12}|gh[pousr]_|github_pat_|eyj[\w-]+\.[\w-]+\./i.test(url.hostname))
+    return 'unknown';
+  return url.origin;
+}
+
+function validateProvenance(input) {
+  object(input, 'Recording provenance', ['sessionId', 'environment', 'action', 'target', 'targetId']);
+  const { sessionId, environment, action, target, targetId } = input;
+  if (typeof sessionId !== 'string' ||
+      !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(sessionId) ||
+      typeof environment !== 'string' || environment.length > 512 ||
+      environment !== recordingEnvironment(environment) ||
+      typeof action !== 'string' || !Object.hasOwn(operations, action) ||
+      ![...roles, 'label', 'text', 'testId'].includes(target) ||
+      !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
+    throw new Error('Invalid recording provenance.');
+  return { sessionId, environment, action, target, targetId };
+}
+
 export function validateStep(input) {
   const action = ownValue(input, 'action');
   if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
     throw new Error('Choose a supported action or assertion.');
   }
   const needsValue = operations[action].value;
-  object(input, 'Step', needsValue ? ['action', 'locator', 'value'] : ['action', 'locator']);
+  const fields = needsValue ? ['action', 'locator', 'value'] : ['action', 'locator'];
+  const recorded = Object.hasOwn(input, 'provenance');
+  if (recorded) fields.push('provenance');
+  object(input, 'Step', fields);
   const step = { action, locator: validateLocator(input.locator) };
+  if (recorded) step.provenance = validateProvenance(input.provenance);
   if (!needsValue) return step;
 
   const value = string(input.value, 'Value', { empty: action === 'fill' || action === 'value' });

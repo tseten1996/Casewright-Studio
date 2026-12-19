@@ -49,3 +49,11 @@ An action-only recording is a draft. Add an assertion after the last action befo
 Check the indicated line. Split multiple tests into separate recordings. For chained locators, CSS, XPath, regular expressions, dynamic inputs, negative assertions, custom helpers, popups, frames or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
 
 URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.
+
+## Recording details
+
+Each recorded step shows its original operation, target, environment and session ID. The in-app session ID matches the UUID in the capture filename. Pasted code and file imports have no verified browser ID, so Studio assigns a new UUID per import. The environment is `/demo` or the starting HTTP(S) origin. It reads `unknown` when the recording omits navigation and has no supplied start, or when the host looks sensitive.
+
+Within a session, identical locators share a target number. For example, a fill and a value check on the same field might both show `label #1`. The number stays with the original target after edits, moves and deletions. It does not indicate the step's position.
+
+Saved steps carry these details in `provenance` as `sessionId`, `environment`, `action`, `target` and `targetId`. This metadata excludes locator names, input and assertion values, URL paths outside the bundled demo, and raw source. Studio leaves it out of model prompts and generated TypeScript. Treat it as untrusted review information. It grants no approval.
