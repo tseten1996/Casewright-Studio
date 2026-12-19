@@ -86,7 +86,7 @@ function startUrl(node, warnings) {
   return base;
 }
 
-function locatorFrom(node, warnings) {
+function locatorFrom(node, warnings, reviewOnly = false) {
   const { receiver, method, args } = unpack(node);
   if (method === 'first' || method === 'nth') {
     let position = 'first';
@@ -98,15 +98,15 @@ function locatorFrom(node, warnings) {
         fail(node, 'Use nth() with one nonnegative integer literal.');
       position = Number(args[0].text);
     }
-    return { ...directLocator(receiver, warnings), position };
+    return { ...directLocator(receiver, warnings, reviewOnly), position };
   }
-  return directLocator(node, warnings);
+  return directLocator(node, warnings, reviewOnly);
 }
 
-function directLocator(node, warnings) {
+function directLocator(node, warnings, reviewOnly) {
   const { receiver, method, args } = unpack(node);
   const by = targets.get(method);
-  if (!by || !isId(receiver, 'page') || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
+  if (!by || (!reviewOnly && !isId(receiver, 'page')) || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
     fail(node, 'Use one direct page locator by role, label, text or test ID.');
   }
   const first = literal(args[0]);
@@ -146,7 +146,62 @@ function directLocator(node, warnings) {
   return by === 'role' ? { by, role: first, name } : { by, name };
 }
 
-function stepFrom(call, warnings) {
+function reviewNote(node, kind, warnings) {
+  const file = node.getSourceFile();
+  const { line, character } = file.getLineAndCharacterOfPosition(node.getStart(file));
+  warnings.add(`Line ${line + 1}, column ${character + 1}: ${kind} step needs review. This operation was omitted. Review it before approval.`);
+}
+
+function popupDeclaration(node, promises, popups) {
+  const list = node.declarationList;
+  const [decl] = list.declarations;
+  if (node.modifiers || list.flags & ts.NodeFlags.Using || !(list.flags & ts.NodeFlags.Const) ||
+      list.declarations.length !== 1 || !ts.isIdentifier(decl.name) || decl.type ||
+      decl.exclamationToken || !decl.initializer) fail(node, 'Expected a recorder popup declaration.');
+  const name = decl.name.text;
+  if (['page', 'expect', 'test'].includes(name) || promises.has(name) || popups.has(name))
+    fail(node, 'Use a distinct popup variable.');
+  const init = decl.initializer;
+  if (ts.isAwaitExpression(init) && ts.isIdentifier(init.expression)) {
+    if (!promises.has(init.expression.text)) fail(node, 'Expected a recorded popup promise.');
+    popups.add(name);
+    return false; // The wait already has a review note.
+  }
+  const awaited = ts.isAwaitExpression(init);
+  const { receiver, method, args } = unpack(awaited ? init.expression : init);
+  if (!ts.isIdentifier(receiver) || (receiver.text !== 'page' && !popups.has(receiver.text)) ||
+      method !== 'waitForEvent' || args.length !== 1 || literal(args[0]) !== 'popup')
+    fail(node, 'Expected a popup event.');
+  if (awaited) popups.add(name);
+  else promises.add(name);
+  return true;
+}
+
+// Only walk the receiver chain. Arguments must never establish a frame or popup scope.
+function reviewScope(target, popups) {
+  if (isCall(target) && ['first', 'nth'].includes(unpack(target).method)) {
+    target = unpack(target).receiver;
+  }
+  let root = isCall(target) ? unpack(target).receiver : target;
+  let frame = false;
+  while (isCall(root)) {
+    const { receiver, method, args } = unpack(root);
+    if (method === 'frameLocator' && args.length === 1) {
+      literal(args[0]);
+      root = receiver;
+    } else if (method === 'contentFrame' && !args.length) {
+      const locator = unpack(receiver);
+      if (locator.method === 'locator' && locator.args.length === 1) literal(locator.args[0]);
+      else locatorFrom(receiver, new Set(), true);
+      root = locator.receiver;
+    } else return null;
+    frame = true;
+  }
+  if (ts.isIdentifier(root) && popups.has(root.text)) return 'Popup';
+  return frame && isId(root, 'page') ? 'Frame' : null;
+}
+
+function stepFrom(call, warnings, popups) {
   let { receiver, method, args } = call;
   if (method === 'toBeChecked' && ts.isPropertyAccessExpression(receiver) &&
       !receiver.questionDotToken && isId(receiver.name, 'not')) {
@@ -154,16 +209,38 @@ function stepFrom(call, warnings) {
     method = 'not.toBeChecked';
   }
   const asserting = isCall(receiver) && isId(receiver.expression, 'expect');
+  if (asserting && receiver.arguments.length !== 1) fail(receiver, 'Expected one assertion target.');
+  const target = asserting ? receiver.arguments[0] : receiver;
+  const scope = reviewScope(target, popups);
+  if (scope) {
+    // Validate the same literal arguments, but never return a scoped step to the compiler.
+    reviewNote(receiver, scope, warnings);
+    const discarded = new Set();
+    if (!asserting && ts.isIdentifier(target)) {
+      if (method === 'close' && !args.length) return null;
+      if (method === 'goto' && args.length === 1) {
+        startUrl(args[0], discarded);
+        return null;
+      }
+      fail(target, 'Unsupported popup operation.');
+    }
+    checkedStep(receiver, method, args, asserting, target, discarded, true);
+    return null;
+  }
+  return checkedStep(receiver, method, args, asserting, target, warnings, false);
+}
+
+function checkedStep(receiver, method, args, asserting, target, warnings, reviewOnly) {
   if (asserting && method === 'toMatchAriaSnapshot') {
-    if (receiver.arguments.length !== 1 || args.length !== 1 || !ts.isStringLiteralLike(args[0]))
+    if (args.length !== 1 || !ts.isStringLiteralLike(args[0]))
       fail(receiver, 'Expected a target and a literal ARIA snapshot.');
     // Validate the target but retain neither its text nor the snapshot.
-    const target = receiver.arguments[0];
+    if (reviewOnly && ts.isIdentifier(target)) return null;
     if (!isId(target, 'page')) {
       const locator = unpack(target);
-      if (isId(locator.receiver, 'page') && locator.method === 'locator' && locator.args.length === 1)
+      if ((reviewOnly || isId(locator.receiver, 'page')) && locator.method === 'locator' && locator.args.length === 1)
         literal(locator.args[0]);
-      else locatorFrom(target, new Set());
+      else locatorFrom(target, new Set(), reviewOnly);
     }
     const file = receiver.getSourceFile();
     const { line, character } = file.getLineAndCharacterOfPosition(receiver.getStart(file));
@@ -171,9 +248,12 @@ function stepFrom(call, warnings) {
     return null;
   }
   const action = (asserting ? assertions : actions).get(method);
-  if (!action || (asserting && receiver.arguments.length !== 1))
+  if (!action)
     fail(receiver, 'Unsupported action or assertion.');
-  const locator = locatorFrom(asserting ? receiver.arguments[0] : receiver, warnings);
+  const locator = reviewOnly && isCall(target) && unpack(target).method === 'locator' &&
+    target.arguments.length === 1
+    ? { name: literal(target.arguments[0]) }
+    : locatorFrom(target, warnings, reviewOnly);
   if (args.length !== Number(hasValue.has(action))) fail(receiver, 'Unsupported arguments or options.');
   if (!args.length) return { action, locator };
   if (method === 'toContainText') {
@@ -287,9 +367,18 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
   }
   const warnings = new Set();
   const steps = [];
+  const promises = new Set();
+  const popups = new Set();
   let stepCount = 0;
   let url = '';
   for (const node of wrapped?.statements ?? body) {
+    if (ts.isVariableStatement(node)) {
+      if (popupDeclaration(node, promises, popups)) {
+        if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
+        reviewNote(node, 'Popup', warnings);
+      }
+      continue;
+    }
     if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
       fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
     }
@@ -300,7 +389,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
       url = startUrl(call.args[0], warnings);
     } else {
       if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
-      const step = stepFrom(call, warnings);
+      const step = stepFrom(call, warnings, popups);
       if (step) steps.push(step);
     }
   }
