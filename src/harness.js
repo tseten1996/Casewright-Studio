@@ -1,8 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import sample from '../examples/sample.json' with { type: 'json' };
 import { runDemo } from './runner.js';
-
-export const missed = 'Both demo builds passed. The faulty build adds an invalid driver.';
+import { comparisonObservation } from './observations.js';
 
 // No provider access here. A failed baseline cannot establish regression coverage.
 export async function compareBuilds(plan, base, run = runDemo) {
@@ -18,5 +17,5 @@ export async function compareBuilds(plan, base, run = runDemo) {
   const suggestion = isDeepStrictEqual(plan.steps, sample.steps.slice(0, -1))
     ? sample.steps.at(-1)
     : null;
-  return { ...results, outcome: 'missed', advice: missed, suggestion };
+  return { ...results, outcome: 'missed', advice: comparisonObservation(plan.steps), suggestion };
 }

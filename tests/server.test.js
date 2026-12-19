@@ -6,18 +6,26 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t, target) {
-  const previous = process.env.MODEL_BASE_URL;
+async function workspace(t, target, { runner, provider } = {}) {
+  const previous = { ...process.env };
   delete process.env.MODEL_BASE_URL;
-  const outbound = t.mock.method(globalThis, 'fetch', () => {
+  if (provider) {
+    process.env.MODEL_BASE_URL = 'https://mock.example.test/v1';
+    process.env.MODEL_NAME = 'mock';
+    delete process.env.MODEL_API_KEY;
+  }
+  const outbound = t.mock.method(globalThis, 'fetch', provider ?? (() => {
     throw new Error('Unexpected fetch');
-  });
+  }));
   t.after(() => {
-    if (previous !== undefined) process.env.MODEL_BASE_URL = previous;
-    assert.equal(outbound.mock.callCount(), 0);
+    for (const key of ['MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY']) {
+      if (key in previous) process.env[key] = previous[key];
+      else delete process.env[key];
+    }
+    assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer(':memory:', target).listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -185,4 +193,40 @@ test('app execution requires configuration, an exact approved plan and separate 
   const other = { ...plan, url: target + '1/form' };
   const approved = await post('/api/approve', { plan: other, reviewed: true });
   await post('/api/local', { plan: other, token: approved.token, confirm: true }, 403);
+});
+
+test('each missed comparison grants one consented revision and no authority over the new plan', async t => {
+  let healthy = true, faulty = true;
+  const assertion = { action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' };
+  const { get, post } = await workspace(t, undefined, {
+    runner: async (_, base, bad) => ({ passed: bad ? faulty : healthy }),
+    provider: () => Response.json({ choices: [{ message: { content: JSON.stringify({
+      append: [assertion], questions: [], warnings: [],
+    }) } }] }),
+  });
+  const plan = await get('/sample.json');
+  plan.steps.pop();
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token, consent: true, requirement: 'Keep the list empty.' };
+  const compare = async outcome => {
+    const result = await post('/api/compare', { plan, token });
+    assert.equal(result.outcome, outcome);
+  };
+  await compare('missed');
+  await post('/api/revise', { ...body, consent: false }, 403);
+  const draft = await post('/api/revise', body);
+  assert.deepEqual(draft.plan, { ...plan, steps: [...plan.steps, assertion] });
+  assert.ok(!('token' in draft));
+  await post('/api/revise', body, 403);
+  for (const path of ['/api/run', '/api/compare'])
+    await post(path, { plan: draft.plan, token }, 403);
+  await compare('missed');
+  faulty = false;
+  await compare('difference');
+  await post('/api/revise', body, 403);
+  faulty = true;
+  await compare('missed');
+  healthy = false;
+  await compare('baseline');
+  await post('/api/revise', body, 403);
 });

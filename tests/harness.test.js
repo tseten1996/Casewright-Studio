@@ -22,3 +22,17 @@ for (const [healthy, faulty, outcome] of [
     assert.ok(!result.suggestion);
   });
 }
+
+test('only the truncated sample offers the exact missing assertion', async () => {
+  const plan = { ...sample, steps: sample.steps.slice(0, -1) };
+  const passed = async () => ({ passed: true });
+  const result = await compareBuilds(plan, 'local', passed);
+  assert.deepEqual(result.suggestion, sample.steps.at(-1));
+  assert.match(result.advice, /invalid driver/);
+  const fill = { action: 'fill', locator: { by: 'label', name: 'License number' }, value: 'ABC' };
+  for (const steps of [plan.steps.slice(1), [fill, ...plan.steps]]) {
+    const neutral = await compareBuilds({ ...plan, steps }, 'local', passed);
+    assert.equal(neutral.advice, 'Both demo builds passed.');
+    assert.equal(neutral.suggestion, null);
+  }
+});

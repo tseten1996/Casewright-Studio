@@ -42,7 +42,7 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer(projectFile, configuredOrigin) {
+export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
   let projects;
   const approvals = new Map();
   let running = false;
@@ -161,6 +161,7 @@ export function makeServer(projectFile, configuredOrigin) {
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
+          approval.missed = false;
           return send(await draftPlan({ ...plan, requirement: data.requirement }, true));
         } finally {
           planning = false;
@@ -171,7 +172,7 @@ export function makeServer(projectFile, configuredOrigin) {
       try {
         if (path === '/api/compare') {
           approval.missed = false;
-          const comparison = await compareBuilds(plan, base);
+          const comparison = await compareBuilds(plan, base, comparisonRunner);
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           return send(comparison);
