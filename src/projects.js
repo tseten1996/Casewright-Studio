@@ -219,7 +219,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return createHash('sha256').update(code).digest('hex');
   }
 
-  function saveKnowledge(input, id) {
+  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }) {
     const plan = knowledgePlan(input);
     const code = compilePlan(plan);
     const spec = {
@@ -227,7 +227,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       revision: specRevision(code),
       code,
     };
-    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec });
+    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec, runs });
     const create = id === undefined;
     if (create) id = randomUUID();
     if (typeof id !== 'string') fail('Choose a workflow.');
@@ -239,6 +239,11 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return saved;
   }
 
+  function updateRuns({ id, version }, runs) {
+    db.prepare(`UPDATE knowledge SET content = json_set(content, '$.runs', json(?))
+      WHERE id = ? AND version = ?`).run(JSON.stringify(runs), id, version);
+  }
+
   function listKnowledge() {
     return db.prepare('SELECT id, version, title FROM knowledge ORDER BY rowid DESC').all();
   }
@@ -248,10 +253,10 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     const row = db.prepare('SELECT content FROM knowledge WHERE id = ? AND version = ?')
       .get(id, positive(version));
     if (!row) fail('Workflow version not found.', 404);
-    const { plan, spec, expectedOutcome } = JSON.parse(row.content);
+    const { plan, spec, expectedOutcome, runs = { clean: 0, failures: 0 } } = JSON.parse(row.content);
     if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
-    return { plan: knowledgePlan(plan), spec, expectedOutcome };
+    return { plan: knowledgePlan(plan), spec, expectedOutcome, runs };
   }
 
-  return { request, submitRequest, saveKnowledge, listKnowledge, readKnowledge, close: () => db.close() };
+  return { request, submitRequest, saveKnowledge, updateRuns, listKnowledge, readKnowledge, close: () => db.close() };
 }

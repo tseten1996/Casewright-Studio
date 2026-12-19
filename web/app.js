@@ -635,7 +635,13 @@ async function knowledgeDialog(saving) {
     try {
       const entry = await api('/api/knowledge/read', { id: list.value, version: Number(history.value) });
       if (current !== ticket || !detail.isConnected || !$('dialog').open) return;
-      const { plan, expectedOutcome, spec } = entry;
+      const { plan, expectedOutcome, spec, runs } = entry;
+      const { clean, failures } = runs;
+      const total = clean + failures;
+      const confidence = document.createElement('p');
+      confidence.textContent = total
+        ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}`
+        : 'Confidence: Not enough history';
       const describe = ({ action, locator, value }) =>
         [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
           .filter(Boolean).join(' · ');
@@ -649,7 +655,7 @@ async function knowledgeDialog(saving) {
       link.href = url;
       link.download = spec.file;
       link.textContent = 'Download ' + spec.file;
-      detail.replaceChildren(preview, link);
+      detail.replaceChildren(confidence, preview, link);
     } catch (error) {
       if (current === ticket) detail.textContent = error.message;
     }

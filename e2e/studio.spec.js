@@ -517,13 +517,27 @@ test('browse earlier approved workflows and download their original spec', async
     await save.click();
     await page.getByRole('button', { name: 'Save workflow' }).click();
     await expect(save).toBeHidden();
+    if (version === 1) {
+      for (const [button, outcome, score] of [
+        ['good', 'Healthy · Passed', '100% · 1 clean run · 0 failures'],
+        ['bad', 'Faulty · Failed', '50% · 1 clean run · 1 failure'],
+      ]) {
+        await page.locator('#' + button).click();
+        await expect(page.locator('#report')).toContainText(outcome, { timeout: 28000 });
+        await page.locator('#knowledge').click();
+        await expect(page.locator('#workflow-detail')).toContainText('Confidence: ' + score);
+        await page.keyboard.press('Escape');
+      }
+    }
   }
   await page.reload();
   await page.locator('#knowledge').click();
   const detail = page.locator('#workflow-detail');
+  await expect(detail).toContainText('Confidence: Not enough history');
   await expect(detail).toContainText('Spec revision');
   await expect(detail).not.toContainText('listitem');
   await page.locator('#workflow-version').selectOption('1');
+  await expect(detail).toContainText('Confidence: 50%');
   await expect(detail).toContainText('listitem');
   await expect(detail).toContainText('Expected outcome');
   const getting = page.waitForEvent('download');
