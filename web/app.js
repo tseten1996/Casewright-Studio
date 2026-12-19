@@ -106,9 +106,10 @@ $('request-form').onsubmit = async (event) => {
   requestInput.readOnly = true;
   requestStatus.textContent = 'Saving request…';
   try {
-    const { matches } = await api('/api/requests', { text });
+    const { matches, draft, skipped } = await api('/api/requests', { text });
     requestInput.value = '';
     requestStatus.textContent = 'Request received — ' + text;
+    if (skipped) requestStatus.append(' · Skipped invalid workflow versions: ' + skipped);
     if (!matches.length) {
       requestMatches.textContent = 'No knowledge-base workflows matched.';
       return;
@@ -120,6 +121,30 @@ $('request-form').onsubmit = async (event) => {
       list.append(item);
     }
     requestMatches.append('Matching workflows', list);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'soft';
+    retry.textContent = 'Load matching draft';
+    requestMatches.append(retry);
+    const openDraft = () => {
+      const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
+      if (notes.length > 1)
+        notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
+      load(draft.plan, text, ['Composed from', ...notes]);
+      library.markClean();
+      retry.remove();
+      toast('Draft ready. Review the steps and assertions before approving.');
+    };
+    retry.onclick = () => {
+      if (busy || $('dialog').open) {
+        toast('Finish the current action, then choose Load matching draft.');
+      } else if (library.dirty()) {
+        replace('Load the matching draft?', openDraft);
+      } else {
+        openDraft();
+      }
+    };
+    retry.click();
   } catch (error) {
     requestStatus.textContent = error.message;
   } finally {

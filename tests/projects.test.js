@@ -263,6 +263,39 @@ test('request matches rank distinct words across saved versions without changing
   assert.deepEqual(store.listKnowledge(), before);
 });
 
+test('drafts combine complete compatible workflows once in rank order', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const first = store.saveKnowledge({ ...plan, title: 'Invoice' });
+  const best = store.saveKnowledge({ ...plan, title: 'Invoice review' }, first.id);
+  const extra = store.saveKnowledge({ ...plan, title: 'Invoice', steps: plan.steps.slice(-1) });
+  store.saveKnowledge({ ...plan, title: 'Invoice', url: 'https://example.org' });
+  store.saveKnowledge({ ...plan, title: 'Invoice', steps: Array(80).fill(plan.steps.at(-1)) });
+  const { draft } = store.submitRequest('Invoice review');
+  assert.deepEqual(draft.sources, [{ ...best }, { ...extra }]);
+  assert.deepEqual(draft.plan, { ...plan, title: 'Invoice review', steps: [...plan.steps, plan.steps.at(-1)] });
+  assert.equal(store.submitRequest('unrelated').draft, undefined);
+});
+
+test('tampered steps and credentials cannot enter a request draft', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); store.close(); });
+  store.saveKnowledge(plan);
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc')");
+  const rejected = store.submitRequest('license');
+  assert.equal(rejected.skipped, 1);
+  assert.deepEqual(rejected.matches, []);
+  assert.equal(rejected.draft, undefined);
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate')");
+  const valid = store.saveKnowledge(plan);
+  const result = store.submitRequest('license');
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(result.matches, [{ ...valid, title: plan.title }]);
+  assert.deepEqual(result.draft.sources, [{ ...valid }]);
+});
+
 test('workflow summaries expose only issue metadata supplied by the server for that version', t => {
   const store = openProjects(':memory:');
   t.after(() => store.close());

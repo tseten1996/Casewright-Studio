@@ -212,27 +212,57 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     checkSecret('Request', text);
     if (hasCredential(text))
       fail('Remove possible credentials from the request before submitting.');
-    const matches = searchKnowledge(text);
+    const { candidates, skipped } = searchKnowledge(text);
+    const matches = candidates.map(candidate => candidate.entry);
+    const draft = candidates.length ? composeDraft(candidates) : undefined;
     db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
-    return { received: true, matches };
+    return { received: true, matches, draft, skipped: skipped || undefined };
+  }
+
+  function composeDraft(matches) {
+    const sources = [];
+    const steps = [];
+    const used = new Set();
+    const first = matches[0].plan;
+    for (const { entry: { id, version }, plan } of matches) {
+      if (used.has(id)) continue;
+      if (plan.url !== first.url || steps.length + plan.steps.length > 80) continue;
+      used.add(id);
+      sources.push({ id, version });
+      steps.push(...plan.steps);
+    }
+    return { plan: knowledgePlan({ title: first.title, url: first.url, steps }), sources };
   }
 
   function searchKnowledge(text) {
     const terms = keywords(text);
-    if (!terms.size) return [];
-    const matches = [];
-    const rows = db.prepare(`SELECT id, version, title, json_extract(content, '$.plan.steps') AS steps
-      FROM knowledge ORDER BY rowid DESC`);
-    for (const { id, version, title, steps } of rows.iterate()) {
+    const candidates = [];
+    let skipped = 0;
+    if (!terms.size) return { candidates, skipped };
+    const rows = db.prepare('SELECT id, version, title, content FROM knowledge ORDER BY rowid DESC');
+    for (const { id, version, title, content } of rows.iterate()) {
+      let plan;
+      try {
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+          fail('Invalid workflow identifier.');
+        positive(version);
+        checkSecret('Workflow identifier', id);
+        plan = decodeKnowledge(content).plan;
+        if (plan.title !== title) fail('Workflow title does not match its plan.');
+      } catch {
+        // Never return untrusted metadata or stored code for an invalid entry.
+        skipped++;
+        continue;
+      }
       const fields = [title];
-      for (const step of JSON.parse(steps)) {
+      for (const step of plan.steps) {
         fields.push(step.locator.name);
         if (step.action === 'text') fields.push(step.value);
       }
       const score = terms.intersection(keywords(fields.join(' '))).size;
-      if (score) matches.push({ score, entry: { id, version, title } });
+      if (score) candidates.push({ score, plan, entry: { id, version, title } });
     }
-    return matches.sort((a, b) => b.score - a.score).map(match => match.entry);
+    return { candidates: candidates.sort((a, b) => b.score - a.score), skipped };
   }
 
   function knowledgePlan(input) {
@@ -292,7 +322,11 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     const row = db.prepare('SELECT content FROM knowledge WHERE id = ? AND version = ?')
       .get(id, positive(version));
     if (!row) fail('Workflow version not found.', 404);
-    const { plan, spec, expectedOutcome, runs = { clean: 0, failures: 0 } } = JSON.parse(row.content);
+    return decodeKnowledge(row.content);
+  }
+
+  function decodeKnowledge(content) {
+    const { plan, spec, expectedOutcome, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
     if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
     return { plan: knowledgePlan(plan), spec, expectedOutcome, runs };
   }
