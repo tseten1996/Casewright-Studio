@@ -206,6 +206,7 @@ function changed() {
   code = '';
   token = '';
   $('report').replaceChildren();
+  $('comparison-actions').replaceChildren();
   sync();
   clearTimeout(timer);
   $('preview').textContent = 'Checking plan…';
@@ -439,7 +440,7 @@ $('guide').onclick = () =>
     'Try the sample',
     '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps on the left and the generated test on the right.</p>' +
       '<p><strong>2. Approve and run.</strong> Install Chromium first with <strong>npx playwright install chromium</strong>. Run both builds. The faulty form adds a driver despite showing the right error.</p>' +
-      '<p><strong>3. Try removing the last assertion.</strong> Approve again and rerun the faulty build. The test can now miss the defect.</p>' +
+      '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
 function model(observation) {
@@ -460,7 +461,11 @@ function model(observation) {
       '</strong> using ' +
       escapeHTML(provider.model) +
       '? Review the data below. Your provider may log or charge for this request.</p>' +
-      '<code id="payload"></code><p>The model can add steps. You review the new draft before approval.</p>',
+      '<code id="payload"></code><p>' +
+      (observation
+        ? 'The model can only append assertions. Each comparison allows one request, even if it fails.'
+        : 'The model can add steps.') +
+      ' Review the new draft before approval.</p>',
     'Send and draft',
     async () => {
       $('submit').textContent = 'Drafting…';
@@ -476,8 +481,15 @@ function model(observation) {
           true,
         );
         toast('Draft ready. Verify all targets and expected results.');
-      } finally {
+      } catch (error) {
+        if (observation) {
+          $('suggest-assertions')?.remove();
+          applyDialog = null;
+          $('submit').textContent = 'Done';
+          throw new Error(error.message + ' Compare both builds again to request another revision.');
+        }
         $('submit').textContent = 'Send and draft';
+        throw error;
       }
     },
   );
@@ -540,7 +552,9 @@ $('approve').onclick = () =>
     },
   );
 function showComparison(result, data) {
-  const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') + ' · ' + run.message;
+  result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
+  const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
+    ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + run.message;
   result.textContent = [
     describe('Healthy', data.healthy),
     describe('Faulty', data.faulty),
@@ -550,7 +564,8 @@ function showComparison(result, data) {
     const button = document.createElement('button');
     button.textContent = label;
     button.onclick = action;
-    result.append(document.createElement('br'), button);
+    $('comparison-actions').append(button);
+    return button;
   }
   if (data.suggestion) {
     offer('Review missing check', () => dialog(
@@ -564,7 +579,7 @@ function showComparison(result, data) {
     ));
   }
   if (data.outcome === 'missed' && info.provider.enabled)
-    offer('Suggest assertions with AI', () => model(data.advice));
+    offer('Suggest assertions with AI', () => model(data.advice)).id = 'suggest-assertions';
 }
 
 $('run-local').onclick = () => {
@@ -627,10 +642,15 @@ async function run(faulty, compare = false) {
   const result = document.createElement('div');
   result.className = 'result';
   result.textContent = target + ' · Launching Chromium…';
-  if (compare) $('report').replaceChildren();
+  if (compare) {
+    $('report').replaceChildren();
+    $('comparison-actions').replaceChildren();
+  }
   $('report').append(result);
   try {
-    const data = await api(compare ? '/api/compare' : '/api/run', { plan: plan(), token, faulty });
+    const data = compare
+      ? await api('/api/compare', { plan: plan(), token })
+      : await api('/api/run', { plan: plan(), token, faulty });
     if (current !== version) return;
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');

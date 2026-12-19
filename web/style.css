@@ -694,3 +694,9 @@ dialog {
     flex: 1;
   }
 }
+#comparison-actions:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}

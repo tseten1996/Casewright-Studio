@@ -28,7 +28,7 @@ You can also click **Compare both builds** to run them in sequence. If the healt
 
 Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check** and **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. This shortcut recognizes the example’s first four steps only.
 
-With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the payload, including the fixed comparison summary, before sending. One request can append assertions only. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
+With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each comparison allows one revision attempt, even if it fails. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 

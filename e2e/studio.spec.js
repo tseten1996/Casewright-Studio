@@ -140,7 +140,10 @@ test('compare, repair missed coverage offline, review again and detect the regre
     data: { ...approved, consent, requirement: 'Keep the driver list empty.' },
   });
   expect((await revise(false)).status()).toBe(403);
-  expect((await revise(true)).status()).toBe(400); // Provider disabled in browser tests.
+  const disabled = await revise(true);
+  expect(disabled.status()).toBe(400);
+  expect((await disabled.json()).error).toMatch(/^Planner disabled/);
+  expect((await revise(true)).status()).toBe(403);
   await page.getByText('Review missing check').click();
   await page.getByText('Add to draft', { exact: true }).click();
   await expect(report).toBeEmpty();
@@ -228,4 +231,47 @@ test('a stale tab can keep its edits as a separate project', async ({ page, cont
   await other.locator('#projects').click();
   await expect(other.locator('#project-list option')).toHaveCount(2);
   await expect(other.locator('#project-list')).toContainText('Latest');
+});
+
+test('AI assertion revision requires explicit consent and returns an unapproved draft', async ({ page }) => {
+  await page.route('**/api/info', async route => {
+    const info = await (await route.fetch()).json();
+    info.provider = { enabled: true, model: 'mock', origin: 'https://mock.example.test' };
+    await route.fulfill({ json: info });
+  });
+  let revisions = 0;
+  await page.route('**/api/revise', async route => {
+    revisions++;
+    const { plan, consent, token } = route.request().postDataJSON();
+    expect(consent).toBe(true);
+    expect(token).toBeTruthy();
+    expect(plan.steps).toHaveLength(4);
+    plan.steps.push({ action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' });
+    await route.fulfill({ json: { plan, questions: [], warnings: ['Verify the list count.'] } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  const comparing = page.waitForRequest('**/api/compare');
+  await page.locator('#compare').click();
+  expect((await comparing).postDataJSON()).not.toHaveProperty('faulty');
+  const report = page.locator('#report');
+  await expect(report.locator('.fail')).toContainText(/Healthy · Passed · \d+\.\ds/, { timeout: 55000 });
+  await expect(report.getByRole('button')).toHaveCount(0);
+  const suggest = page.getByRole('button', { name: 'Suggest assertions with AI' });
+  await suggest.click();
+  await expect(page.locator('#payload')).toContainText('The faulty build adds an invalid driver.');
+  await expect(page.locator('#content')).toContainText('only append assertions');
+  await page.locator('#cancel').click();
+  expect(revisions).toBe(0);
+  await suggest.click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  expect(revisions).toBe(1);
+  await expect(page.locator('#notes')).toContainText('Verify the list count.');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#compare')).toBeDisabled();
+  await expect(suggest).toHaveCount(0);
+  await expect(report).toBeEmpty();
 });
