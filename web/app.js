@@ -106,7 +106,7 @@ $('request-form').onsubmit = async (event) => {
   requestInput.readOnly = true;
   requestStatus.textContent = 'Saving request…';
   try {
-    const { matches } = await api('/api/requests', { text });
+    const { matches, draft } = await api('/api/requests', { text });
     requestInput.value = '';
     requestStatus.textContent = 'Request received — ' + text;
     if (!matches.length) {
@@ -120,6 +120,18 @@ $('request-form').onsubmit = async (event) => {
       list.append(item);
     }
     requestMatches.append('Matching workflows', list);
+    const openDraft = () => {
+      const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
+      load(draft.plan, text, ['Composed from', ...notes]);
+      toast('Draft ready. Review the steps and assertions before approving.');
+    };
+    if (busy || $('dialog').open) {
+      requestStatus.textContent = 'Finish the current action and submit again to load the draft.';
+    } else if (library.dirty()) {
+      replace('Load the matching draft?', openDraft);
+    } else {
+      openDraft();
+    }
   } catch (error) {
     requestStatus.textContent = error.message;
   } finally {

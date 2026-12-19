@@ -157,5 +157,5 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     };
     await refresh(true);
   };
-  return { changed, detach, markClean };
+  return { changed, detach, dirty, markClean };
 }

@@ -207,8 +207,32 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     if (hasCredential(text))
       fail('Remove possible credentials from the request before submitting.');
     const matches = searchKnowledge(text);
+    const draft = matches.length ? composeDraft(matches) : undefined;
     db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
-    return { received: true, matches };
+    return { received: true, matches, draft };
+  }
+
+  function composeDraft(matches) {
+    const sources = [];
+    const steps = [];
+    const used = new Set();
+    let first;
+    for (const { id, version, title } of matches) {
+      if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+        fail('Invalid workflow identifier.');
+      checkSecret('Workflow identifier', id);
+      checkSecret('Workflow title', title);
+      if (used.has(id)) continue;
+      // Only reuse validated plan data, never stored Playwright source.
+      const { plan } = readKnowledge({ id, version });
+      if (plan.title !== title) fail('Workflow title does not match its plan.');
+      first ??= plan;
+      if (plan.url !== first.url || steps.length + plan.steps.length > 80) continue;
+      used.add(id);
+      sources.push({ id, version });
+      steps.push(...plan.steps);
+    }
+    return { plan: knowledgePlan({ title: first.title, url: first.url, steps }), sources };
   }
 
   function searchKnowledge(text) {

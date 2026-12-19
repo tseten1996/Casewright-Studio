@@ -570,6 +570,7 @@ test('request results show saved titles as text and clear on a new search', asyn
   await page.getByRole('button', { name: 'Save workflow' }).click();
   await expect(page.locator('#save-knowledge')).toBeHidden();
   await page.reload();
+  await approve(page);
   const input = page.getByLabel('Test request');
   const results = page.locator('#request-matches');
   await input.fill('Check the invoice approval flow');
@@ -578,6 +579,14 @@ test('request results show saved titles as text and clear on a new search', asyn
   await expect(results.locator('img')).toHaveCount(0);
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#name')).toHaveValue(title);
+  await expect(page.locator('#notes')).toContainText(/Workflow [a-f0-9-]{36} · v1/);
+  await expect(page.locator('#preview')).toContainText(title);
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#save-spec')).toBeHidden();
+  await page.locator('#name').fill('Edited invoice');
+  await expect(page.locator('#preview')).toContainText('Edited invoice');
+  await approve(page);
   await input.fill('Renew subscription');
   await expect(results).toBeEmpty();
   await input.press('Enter');
