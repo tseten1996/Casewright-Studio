@@ -221,7 +221,13 @@ test('each missed comparison grants one consented revision and no authority over
     assert.equal(result.outcome, outcome);
   };
   await compare('missed');
-  await post('/api/revise', { ...body, consent: false }, 403);
+  const denied = await post('/api/revise', { ...body, consent: false }, 403);
+  assert.equal(denied.revisionConsumed, false);
+  for (const requirement of ['', '   ', 'x'.repeat(4001)]) {
+    const invalid = await post('/api/revise', { ...body, requirement }, 400);
+    assert.match(invalid.error, /Enter a requirement/);
+    assert.equal(invalid.revisionConsumed, false);
+  }
   const draft = await post('/api/revise', body);
   assert.deepEqual(draft.plan, { ...plan, steps: [...plan.steps, assertion] });
   assert.ok(!('token' in draft));
@@ -237,4 +243,38 @@ test('each missed comparison grants one consented revision and no authority over
   healthy = false;
   await compare('baseline');
   await post('/api/revise', body, 403);
+});
+
+test('a provider failure consumes one revision while a concurrent busy response consumes none', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { post, get } = await workspace(t, undefined, {
+    runner: async () => ({ passed: true }),
+    provider: async () => {
+      started.resolve();
+      await finish.promise;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const plan = await get('/sample.json');
+  plan.steps.pop();
+  async function eligible() {
+    const { token } = await post('/api/approve', { plan, reviewed: true });
+    await post('/api/compare', { plan, token });
+    return { plan, token, consent: true, requirement: 'Check the list.' };
+  }
+  const first = await eligible();
+  const second = await eligible();
+  const pending = post('/api/revise', first, 400);
+  await started.promise;
+  try {
+    const busy = await post('/api/revise', second, 409);
+    assert.equal(busy.revisionConsumed, false);
+  } finally {
+    finish.resolve();
+  }
+  assert.equal((await pending).revisionConsumed, true);
+  assert.equal((await post('/api/revise', first, 403)).revisionConsumed, false);
+  const invalid = await post('/api/revise', { ...second, requirement: '' }, 400);
+  assert.match(invalid.error, /Enter a requirement/);
 });

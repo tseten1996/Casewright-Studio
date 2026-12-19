@@ -144,8 +144,9 @@ test('compare, repair missed coverage offline, review again and detect the regre
   expect((await revise(false)).status()).toBe(403);
   const disabled = await revise(true);
   expect(disabled.status()).toBe(400);
-  expect((await disabled.json()).error).toMatch(/^Planner disabled/);
-  expect((await revise(true)).status()).toBe(403);
+  expect(await disabled.json()).toMatchObject({
+    error: expect.stringMatching(/^Planner disabled/), revisionConsumed: false,
+  });
   await page.getByText('Review missing check').click();
   await page.getByText('Add to draft', { exact: true }).click();
   await expect(report).toBeEmpty();
@@ -337,4 +338,41 @@ projectTest('discard confirmation protects edits before both open and restore', 
   await page.locator('#discard-edits').check();
   await submit.click();
   await expect(page.locator('#project-status')).toContainText('First · v3 · Saved');
+});
+
+test('only a consumed revision removes the suggestion and asks for another comparison', async ({ page }) => {
+  await page.route('**/api/info', async route => {
+    const info = await (await route.fetch()).json();
+    info.provider = { enabled: true, model: 'mock', origin: 'https://mock.example.test' };
+    await route.fulfill({ json: info });
+  });
+  await page.route('**/api/compare', route => {
+    const run = { passed: true, durationMs: 100, message: 'Passed' };
+    return route.fulfill({ json: { healthy: run, faulty: run, outcome: 'missed', advice: 'Both demo builds passed.' } });
+  });
+  const failures = [
+    [403, 'Review consent first.', false],
+    [409, 'Another model request is in progress.', false],
+    [400, 'Enter a requirement.', false],
+    [400, 'Provider failed.', true],
+  ];
+  let calls = 0;
+  await page.route('**/api/revise', route => {
+    const [status, error, revisionConsumed] = failures[calls++];
+    return route.fulfill({ status, json: { error, revisionConsumed } });
+  });
+  await page.goto('/');
+  await approve(page);
+  await page.locator('#compare').click();
+  const suggest = page.locator('#suggest-assertions');
+  await suggest.click();
+  for (const [, message, consumed] of failures) {
+    await page.locator('#submit').click();
+    await expect(page.locator('#error')).toHaveText(message +
+      (consumed ? ' Compare both builds again to request another revision.' : ''));
+    await expect(suggest).toHaveCount(consumed ? 0 : 1);
+    await expect(page.locator('#submit')).toHaveText(consumed ? 'Done' : 'Send and draft');
+  }
+  await page.locator('#submit').click();
+  expect(calls).toBe(failures.length);
 });

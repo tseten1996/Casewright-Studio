@@ -76,7 +76,11 @@ async function api(route, data) {
       : {},
   );
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || 'The server could not complete the request.');
+  if (!response.ok) {
+    const error = new Error(body.error || 'The server could not complete the request.');
+    error.revisionConsumed = body.revisionConsumed === true;
+    throw error;
+  }
   return body;
 }
 function toast(text) {
@@ -464,7 +468,7 @@ function model(observation) {
       '? Review the data below. Your provider may log or charge for this request.</p>' +
       '<code id="payload"></code><p>' +
       (observation
-        ? 'The model can only append assertions. Each comparison allows one request, even if it fails.'
+        ? 'The model can only append assertions. Each comparison allows one request to the model, even if the provider fails.'
         : 'The model can add steps.') +
       ' Review the new draft before approval.</p>',
     'Send and draft',
@@ -483,7 +487,7 @@ function model(observation) {
         );
         toast('Draft ready. Verify all targets and expected results.');
       } catch (error) {
-        if (observation) {
+        if (observation && error.revisionConsumed) {
           $('suggest-assertions')?.remove();
           applyDialog = null;
           $('submit').textContent = 'Done';

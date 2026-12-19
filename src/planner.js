@@ -135,7 +135,7 @@ function parseDraft(content, url, prefix, key, revisionInput) {
   return { plan, questions: notes(draft.questions), warnings: notes(draft.warnings) };
 }
 
-export async function draftPlan(input, revision = false) {
+export async function draftPlan(input, revision = false, onRequest) {
   const config = configuration();
   if (!config)
     throw new Error('Planner disabled. Configure MODEL_BASE_URL and MODEL_NAME on the server.');
@@ -145,6 +145,7 @@ export async function draftPlan(input, revision = false) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let content;
   try {
+    onRequest?.();
     const response = await fetch(endpoint, {
       method: 'POST',
       redirect: 'error',
