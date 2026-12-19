@@ -113,6 +113,8 @@ test('rejects rather than skips unsupported statements at their source line', ()
     'await page.getByText(/NOT_PUBLIC/).click();',
     "await page.getByText('Save').click({ force: true });",
     "await page.getByRole('button', {name:'Go', disabled:false}).click();",
+    "await page.getByText('Save').dblclick({ force: true });",
+    "await page.getByText('Save').hover(getOptions());",
     "await page.getByLabel('Name').fill(getSecret());",
     "await page.getByLabel('Name').press('Meta');",
     "await expect(page.getByRole('alert')).not.toBeVisible();",

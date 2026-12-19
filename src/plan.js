@@ -39,6 +39,8 @@ export function supportedKey(value) {
 
 const operations = {
   click: { method: 'click' },
+  dblclick: { method: 'dblclick' },
+  hover: { method: 'hover' },
   fill: { method: 'fill', value: true },
   press: { method: 'press', value: true },
   check: { method: 'check' },
