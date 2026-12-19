@@ -1,3 +1,4 @@
+import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -108,7 +109,7 @@ $('form').onsubmit = async (e) => {
     submitting = true;
     $('submit').disabled = true;
     $('error').textContent = '';
-    if (applyDialog) await applyDialog();
+    if (applyDialog && (await applyDialog()) === false) return;
     $('dialog').close();
   } catch (error) {
     $('error').textContent = error.message;
@@ -126,19 +127,10 @@ $('dialog').oncancel = (e) => {
 $('dialog').onclose = () => {
   $('content').replaceChildren();
 };
-function fileName() {
-  return (
-    plan()
-      .title.toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 55) || 'scenario'
-  );
-}
 function download(source, ext) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([source], { type: 'text/plain;charset=utf-8' }));
-  a.download = fileName() + ext;
+  a.download = fileName(plan().title) + ext;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -183,6 +175,7 @@ function sync() {
     demo = plan().url === '/demo';
   $('approve').hidden = approved;
   $('approve').disabled = !code;
+  $('save-spec').hidden = !approved;
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
@@ -190,7 +183,7 @@ function sync() {
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
   $('badge').classList.toggle('ok', approved);
-  $('filename').textContent = fileName() + '.spec.ts';
+  $('filename').textContent = fileName(plan().title) + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
   const local = info?.target && (plan().url === info.target || plan().url.startsWith(info.target + '/'));
   $('run-local').hidden = !local;
@@ -549,6 +542,33 @@ $('save').onclick = () => {
 };
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
+};
+$('save-spec').onclick = () => {
+  let pending, folder;
+  const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
+    '<p>Use the full path without symbolic links. You’ll review the filename next.</p>';
+  dialog('Save spec to folder', prompt, 'Review path', async () => {
+    if (!pending) {
+      folder = $('folder').value;
+      pending = await api('/api/spec-path', { plan: plan(), token, folder });
+      $('dialog-title').textContent = 'Save this approved spec?';
+      $('content').innerHTML = '<code id="destination"></code><p>Existing files will never be overwritten. Check that the test contains only synthetic data.</p>';
+      $('destination').textContent = pending.path;
+      $('submit').textContent = 'Save spec';
+      return false;
+    }
+    try {
+      await api('/api/save-spec', { plan: plan(), token, confirmation: pending.confirmation, confirm: true });
+      toast('Saved ' + pending.path);
+    } catch (error) {
+      pending = undefined;
+      $('dialog-title').textContent = 'Save spec to folder';
+      $('content').innerHTML = prompt;
+      $('folder').value = folder;
+      $('submit').textContent = 'Review path';
+      throw error;
+    }
+  });
 };
 $('copy').onclick = async () => {
   try {

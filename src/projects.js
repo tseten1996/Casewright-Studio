@@ -57,7 +57,11 @@ function snapshot(data) {
     if (typeof value !== 'string' || value.length > max || !value.isWellFormed() || value.includes('\0'))
       fail('Check the requirement and notes before saving.');
   }
-  const result = { plan, requirement, notes };
+  checkSaveData(plan, requirement, notes);
+  return { plan, requirement, notes };
+}
+
+export function checkSaveData(plan, requirement = '', notes = '') {
   const key = process.env.MODEL_API_KEY?.trim();
   function check(field, value) {
     if ((key && value.includes(key)) || containsSecret(value))
@@ -83,11 +87,10 @@ function snapshot(data) {
     check(label + ' value', value);
     const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
     if (sensitive(field, ''))
-      fail(label + ' targets a sensitive field. Projects exclude email and phone fields even with synthetic values.');
+      fail(label + ' targets a sensitive field. Saved files exclude email and phone fields even with synthetic values.');
     if (!/^(?:basic|bearer)\s/i.test(value.trim()) && sensitive('', value.trim()))
       fail(label + ' contains a sensitive value. Replace it before saving.');
   }
-  return result;
 }
 
 function positive(value) {

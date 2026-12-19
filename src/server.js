@@ -1,5 +1,6 @@
 import { compareBuilds } from './harness.js';
-import { openProjects } from './projects.js';
+import { destination, saveSpec } from './spec-save.js';
+import { openProjects, checkSaveData } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -14,6 +15,7 @@ import { runDemo } from './runner.js';
 const files = new Map([
   ['/', ['index.html', 'text/html']],
   ['/projects.js', ['projects.js', 'text/javascript']],
+  ['/filename.js', ['filename.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
   ['/sample.json', ['../examples/sample.json', 'application/json']],
@@ -139,7 +141,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -152,6 +154,21 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/spec-path' || path === '/api/save-spec') {
+        checkSaveData(plan);
+        if (path === '/api/spec-path') {
+          const target = await destination(data.folder, plan.title);
+          const confirmation = randomUUID();
+          approval.save = { target, confirmation };
+          return send({ path: target.path, confirmation });
+        }
+        const pending = approval.save;
+        if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation)
+          fail('Review and confirm the destination again.', 403);
+        delete approval.save;
+        await saveSpec(pending.target, code);
+        return send({ path: pending.target.path });
+      }
       if (path === '/api/local' || path === '/api/local-confirm') {
         if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
           fail('Confirm the configured local application before running.', 403);
