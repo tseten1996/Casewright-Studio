@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validatePlan } from './plan.js';
-import { sensitive } from './importer.js';
+import { sensitive } from './sensitive.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
 export function localOrigin(value, studio) {

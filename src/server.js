@@ -120,7 +120,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         recording = true;
         try {
           const url = data.url === '/demo' ? base + '/demo' : data.url;
-          return send(parseRecording(await record(url, launchRecorder)));
+          const { source, sessionId } = await record(url, launchRecorder);
+          return send(parseRecording(source, { sessionId, start: data.url }));
         } finally {
           recording = false;
         }

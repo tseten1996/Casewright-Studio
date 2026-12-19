@@ -235,7 +235,7 @@ function renderSteps() {
   $('total').textContent = steps.length;
   $('steps').innerHTML =
     steps
-      .map(({ action, locator, value }, i) => {
+      .map(({ action, locator, value, provenance }, i) => {
         const isCheck = checks.includes(action),
           name = locator.name,
           kind = locator.role || locator.by;
@@ -255,7 +255,11 @@ function renderSteps() {
           escapeHTML(desc) +
           '<small>' +
           escapeHTML(target) +
-          '</small></button>' +
+          '</small>' +
+          (provenance ? '<small class="provenance">' + escapeHTML(
+            `Recorded · ${provenance.environment} · ${actions[provenance.action]} · ${provenance.target} #${provenance.targetId} · Session ${provenance.sessionId}`
+          ) + '</small>' : '') +
+          '</button>' +
           '<div class="controls">' +
           ['up', 'down', 'trash']
             .map(
@@ -348,6 +352,7 @@ function editStep(index) {
       const locator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
       const step = { action: $('action').value, locator };
+      if (old?.provenance) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
       const data = await api('/api/step', { step });
       steps.splice(index, old ? 1 : 0, data.step);
@@ -515,7 +520,12 @@ function model(observation) {
     },
   );
   $('payload').textContent = JSON.stringify(
-    { requirement: input.requirement, path: URL.parse(input.url, location.origin)?.pathname, steps, observation },
+    {
+      requirement: input.requirement,
+      path: URL.parse(input.url, location.origin)?.pathname,
+      steps: steps.map(({ provenance, ...step }) => step),
+      observation,
+    },
     null,
     2,
   );
