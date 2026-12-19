@@ -10,6 +10,46 @@ function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status });
 }
 
+// Ordinary route names and validation messages can contain credential labels.
+// Look at the associated value, including common sequences used as weak secrets.
+function credentialValue(value) {
+  if (!value || value.length < 8) return false;
+  return /^[a-f\d]{8,}$/i.test(value) ||
+    'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
+    /\d|[_+/=~@#$%&*!]|\w\.\w/.test(value) ||
+    (/[A-Z]/.test(value.slice(1)) && /[a-z]/.test(value)) ||
+    value.length >= 24;
+}
+
+function containsSecret(text) {
+  if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
+    return true;
+  // A standalone authorization header can contain even a short opaque token.
+  if (/^(?:authorization:\s*bearer\s+[\w.+/~=-]+|bearer\s+[\w.+/~=-]{8,})$/im.test(text.trim())) return true;
+  for (const [, encoded] of text.matchAll(/\bBasic\s+([a-z\d+/]{10,}={0,2})/gi)) {
+    if (encoded.length >= 12 && (Buffer.from(encoded, 'base64').includes(':') ||
+        /[A-Z\d+/=]/.test(encoded))) return true;
+  }
+  const fields = /(?:\bBearer\s+|(?:password|token|secret|api[-_]?key)\s*[:=]\s*["']?)([^\s"',;]+)/gi;
+  for (const [, value] of text.matchAll(fields)) {
+    if (credentialValue(value)) return true;
+  }
+  return false;
+}
+
+function credentialPath(rawPath) {
+  const segments = decodeURIComponent(rawPath).split('/');
+  const label = /^(?:access[-_]?token|token|secret|password|api[-_]?key|reset[-_]?password|magic[-_]?link)$/i;
+  // Treat obfuscated credential labels conservatively even for short values.
+  if (rawPath.split('/').some(part => part.includes('%') && label.test(decodeURIComponent(part))))
+    return true;
+  return segments.some((segment, i) => {
+    if (sensitive('', segment)) return true;
+    if (!segment || !label.test(segments[i - 1])) return false;
+    return credentialValue(segment) || /^reset$/i.test(segments[i - 2]);
+  });
+}
+
 function snapshot(data) {
   const plan = validatePlan(data.plan);
   const { requirement, notes } = data;
@@ -19,10 +59,8 @@ function snapshot(data) {
   }
   const result = { plan, requirement, notes };
   const key = process.env.MODEL_API_KEY?.trim();
-  const secret = /\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:Bearer|Basic)\s+[\w.-]+|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i;
-  const assignment = /(?:password|token|secret|api[-_]?key)\s*[:=]\s*\S{8,}/i;
-  function check(field, value, prose = true) {
-    if ((key && value.includes(key)) || secret.test(value) || (prose && assignment.test(value)))
+  function check(field, value) {
+    if ((key && value.includes(key)) || containsSecret(value))
       fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
   }
   check('Title', plan.title);
@@ -34,14 +72,10 @@ function snapshot(data) {
   } catch {
     fail('Start URL contains invalid percent encoding. Check the address before saving.');
   }
-  check('Start URL', plan.url, false);
-  check('Start URL', url, false);
-  // Check credential-bearing path segments separately from ordinary route names.
-  const path = url.replace(/^https?:\/\/[^/]+/i, '');
-  if (/\/(?:access[-_]?token|token|secret|password)[:=/]\S/i.test(path)
-    || /\/api[-_]?key[:=/](?!new\/?$)\S/i.test(path)
-    || /\/(?:reset[-_]?password|magic[-_]?link)\/(?!confirm\/?$)\S/i.test(path)
-    || path.split('/').some(segment => sensitive('', segment)))
+  check('Start URL', plan.url);
+  check('Start URL', url);
+  const rawPath = plan.url.replace(/^https?:\/\/[^/]+/i, '');
+  if (credentialPath(rawPath))
     fail('Start URL contains a possible credential. Use a test URL without secrets.');
   for (const [i, { action, locator, value = '' }] of plan.steps.entries()) {
     const label = 'Step ' + (i + 1);
@@ -50,7 +84,8 @@ function snapshot(data) {
     const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
     if (sensitive(field, ''))
       fail(label + ' targets a sensitive field. Projects exclude email and phone fields even with synthetic values.');
-    if (sensitive('', value.trim())) fail(label + ' contains a sensitive value. Replace it before saving.');
+    if (!/^(?:basic|bearer)\s/i.test(value.trim()) && sensitive('', value.trim()))
+      fail(label + ' contains a sensitive value. Replace it before saving.');
   }
   return result;
 }

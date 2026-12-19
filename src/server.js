@@ -54,6 +54,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
     const host = '127.0.0.1:' + address.port;
     const base = 'http://' + host;
     const path = req.url;
+    let revisionConsumed = false;
     const target = localOrigin(configuredOrigin, base);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -171,8 +172,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
-          approval.missed = false;
-          return send(await draftPlan({ ...plan, requirement: data.requirement }, true));
+          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, () => {
+            approval.missed = false;
+            revisionConsumed = true;
+          }));
         } finally {
           planning = false;
         }
@@ -200,6 +203,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
       const internal = Boolean(error.code) || error instanceof TypeError || error instanceof RangeError;
       send(
         {
+          ...(path === '/api/revise' ? { revisionConsumed } : {}),
           error: internal
             ? 'Could not complete that operation. Check your input and local setup.'
             : error.message,
