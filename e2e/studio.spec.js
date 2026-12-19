@@ -880,3 +880,20 @@ test('recorded shortcuts and positions remain editable drafts until approval', a
   expect(spec).toContain('.first().press("Shift+Tab")');
   expect(spec).toContain('.nth(0)).toBeVisible()');
 });
+
+test('frame and popup operations remain visible as review notes in a draft', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recorder-frames-popups.txt');
+  await page.locator('#submit').click();
+  const notes = page.locator('#notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).toContainText('Frame step needs review');
+  await expect(notes).toContainText('Popup step needs review');
+  await expect(page.locator('#steps li')).toHaveCount(2);
+  await expect(page.locator('#preview')).toContainText('receipt');
+  await expect(page.locator('#preview')).toContainText('Done');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+});

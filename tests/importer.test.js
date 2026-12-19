@@ -231,3 +231,27 @@ test('only literal positions and supported shortcuts are accepted', () => {
     assert.throws(() => parseRecording(`await page.getByText('Item').${suffix};`), /^Error: Line 1:/);
   }
 });
+
+test('frame and popup notes retain locations without recording private data', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile('examples/recorder-frames-popups.txt', 'utf8');
+  const parsed = parseRecording(source);
+  assert.deepEqual(parsed.steps.map(step => step.action), ['click', 'text']);
+  assert.deepEqual(parsed.warnings.map(note => note.split(',')[0]),
+    ['Line 5', 'Line 6', 'Line 7', 'Line 10', 'Line 11']);
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC|payment|iframe/);
+  const frame = "await page.frameLocator('iframe').getByTestId('ok').click();";
+  assert.deepEqual(parseRecording(frame).steps, []);
+  assert.throws(() => parseRecording(frame.repeat(81)), /80 steps/);
+});
+
+test('review notes cannot hide custom expressions or unbound popup references', () => {
+  for (const statement of [
+    "await page.frameLocator(getSecret()).getByLabel('Code').click();",
+    "await page.locator('iframe').contentFrame().getByLabel('Code').fill(getSecret());",
+    "await page1.getByText('Go').click();",
+    "const p = page.waitForEvent('download');",
+    "const p = page.waitForEvent('popup'); const page1 = await other;",
+    "const p = page.waitForEvent('popup'); const page1 = await p; await page1.close(getSecret());",
+  ]) assert.throws(() => parseRecording(statement), /Line 1/);
+});
