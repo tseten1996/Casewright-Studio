@@ -725,3 +725,18 @@ projectTest('saved workflows show literal titles and open the selected project f
   await expect(panel).toContainText('No GitHub issue linked');
   await expect(panel).toContainText('Not enough history');
 });
+
+test('recorder checks and snapshot notes import as a draft', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recorder-assertions.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li')).toContainText(['Is empty', 'Is unchecked']);
+  await expect(page.locator('#notes')).toBeVisible();
+  await expect(page.locator('#notes')).toContainText('toMatchAriaSnapshot needs review');
+  await expect(page.locator('#preview')).toContainText('.toBeEmpty()');
+  await expect(page.locator('#preview')).toContainText('.not.toBeChecked()');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+});

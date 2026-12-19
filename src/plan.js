@@ -39,6 +39,8 @@ const operations = {
   value: { method: 'toHaveValue', assertion: true, value: true },
   count: { method: 'toHaveCount', assertion: true, value: true },
   checked: { method: 'toBeChecked', assertion: true },
+  unchecked: { method: 'toBeChecked', assertion: true, negate: true },
+  empty: { method: 'toBeEmpty', assertion: true },
 };
 
 // Read discriminators and list entries without invoking property getters.
@@ -210,7 +212,7 @@ function compileStep({ action, locator, value }) {
   const target = compileLocator(locator);
   const receiver = operation.assertion ? `expect(${target})` : target;
   const argument = operation.value ? quote(action === 'count' ? Number(value) : value) : '';
-  return `  await ${receiver}.${operation.method}(${argument});`;
+  return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
 }
 
 export function compilePlan(input) {
@@ -237,5 +239,5 @@ export async function performStep(page, expect, input) {
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
   const args = operation.value ? [action === 'count' ? Number(value) : value] : [];
-  await receiver[operation.method](...args);
+  await (operation.negate ? receiver.not : receiver)[operation.method](...args);
 }

@@ -183,3 +183,30 @@ test('saved provenance is strictly validated before use', () => {
     assert.throws(() => compilePlan(plan), /provenance/);
   }
 });
+
+test('snapshot notes retain source positions without retaining page data', () => {
+  const source = "await expect(page.locator('body')).toMatchAriaSnapshot('NOT_PUBLIC');";
+  const parsed = parseRecording(source.repeat(2));
+  assert.deepEqual(parsed.steps, []);
+  assert.equal(parsed.warnings.length, 2);
+  assert.match(parsed.warnings[0], /Line 1.*toMatchAriaSnapshot needs review/);
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC/);
+  assert.throws(() => parseRecording(source.repeat(81)), /80 steps/);
+  assert.throws(() => parseRecording(source + "await page.goto('/demo');"), /initial/);
+});
+
+test('recorder assertions reject expressions, optional chains and extra arguments', () => {
+  for (const assertion of [
+    'toBeEmpty(getSecret())',
+    'not.toBeChecked(true)',
+    '?.not.toBeChecked()',
+    'not.not.toBeChecked()',
+    'toMatchAriaSnapshot(getSecret())',
+    'toMatchAriaSnapshot(`Name: ${getSecret()}`)',
+    'toMatchAriaSnapshot("Name", {})',
+  ]) {
+    const prefix = assertion.startsWith('?') ? '' : '.';
+    assert.throws(() => parseRecording(`await expect(page.getByTestId('form'))${prefix}${assertion};`), /Line 1/);
+  }
+  assert.throws(() => parseRecording("await expect(page.locator(getSecret())).toMatchAriaSnapshot('x');"), /Line 1/);
+});

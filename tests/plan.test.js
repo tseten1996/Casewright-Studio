@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
-import { compilePlan, roles, validatePlan, validateStep, validateUrl } from '../src/plan.js';
+import { compilePlan, performStep, roles, validatePlan, validateStep, validateUrl } from '../src/plan.js';
 
 const submit = { action: 'click', locator: { by: 'role', role: 'button', name: 'Add driver' } };
 const alert = { by: 'role', role: 'alert', name: '' };
@@ -207,4 +207,16 @@ test('quotes untrusted source-like text as string literals, never as instruction
   }
   inspect(file);
   assert.deepEqual(literals, ['@playwright/test', tricky, '/demo', tricky, tricky]);
+});
+
+test('empty and unchecked steps use matching assertions in the local runner', async () => {
+  const calls = [];
+  const page = { getByTestId: name => name };
+  const expect = target => ({
+    toBeEmpty: () => calls.push(['empty', target]),
+    not: { toBeChecked: () => calls.push(['unchecked', target]) },
+  });
+  await performStep(page, expect, { action: 'empty', locator: { by: 'testId', name: 'field' } });
+  await performStep(page, expect, { action: 'unchecked', locator: { by: 'testId', name: 'box' } });
+  assert.deepEqual(calls, [['empty', 'field'], ['unchecked', 'box']]);
 });
