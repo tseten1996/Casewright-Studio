@@ -166,10 +166,12 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           const target = await destination(data.folder, plan.title);
           const confirmation = randomUUID();
           approval.save = { target, confirmation };
-          return send({ path: target.path, confirmation });
+          const { createProject, files, testsId } = target.setup;
+          return send({ path: target.path, confirmation, createProject, files, createTests: !testsId });
         }
         const pending = approval.save;
-        if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation)
+        if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
+            (pending.target.setup.createProject && data.createProject !== true))
           fail('Review and confirm the destination again.', 403);
         delete approval.save;
         await saveSpec(pending.target, code);
