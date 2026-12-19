@@ -941,6 +941,11 @@ $('save-spec').onclick = () => {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.canInitGit) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
+          '<p>Studio will not commit, push or configure a remote.</p>');
+      }
       $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
@@ -948,6 +953,7 @@ $('save-spec').onclick = () => {
     try {
       await api('/api/save-spec', {
         plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });
       toast('Saved ' + pending.path);

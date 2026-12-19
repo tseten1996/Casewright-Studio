@@ -416,6 +416,50 @@ async function temporaryFolder(t) {
   return folder;
 }
 
+test('Git initialization requires an eligible, unchanged project creation review', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const folder = await temporaryFolder(t);
+  const request = { plan, token, folder };
+  const review = await post('/api/spec-path', request);
+  assert.equal(review.canInitGit, true);
+  const save = { plan, token, confirmation: review.confirmation, confirm: true, createProject: true, initGit: true };
+  await post('/api/save-spec', { ...save, confirm: false }, 403);
+  assert.deepEqual(await readdir(folder), []);
+
+  const git = join(folder, '.git');
+  await mkdir(git);
+  const config = '[remote "origin"]\n  url = example\n';
+  writeFileSync(join(git, 'config'), config);
+  await post('/api/save-spec', save, 409);
+  assert.deepEqual(await readdir(folder), ['.git']);
+  const next = await post('/api/spec-path', request);
+  assert.equal(next.canInitGit, false);
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation }, 403);
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation, initGit: false });
+  assert.deepEqual(await readdir(git), ['config']);
+  assert.equal(await readFile(join(git, 'config'), 'utf8'), config);
+
+  const nested = join(folder, 'nested');
+  await mkdir(nested);
+  assert.equal((await post('/api/spec-path', { ...request, folder: nested })).canInitGit, false);
+});
+
+test('declining Git leaves no repository and subsequent spec saves cannot initialize one', async (t) => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const folder = await temporaryFolder(t);
+  const request = { plan, token, folder };
+  const { confirmation } = await post('/api/spec-path', request);
+  await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true, initGit: false });
+  const next = await post('/api/spec-path', request);
+  assert.equal(next.canInitGit, false);
+  await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, replace: true, initGit: true }, 403);
+  assert.ok(!(await readdir(folder)).includes('.git'));
+});
+
 test('spec saves refuse symlink files and swapped directories', async (t) => {
   const { get, post } = await workspace(t);
   const root = await temporaryFolder(t);

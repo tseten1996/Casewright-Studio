@@ -205,17 +205,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           }
           const confirmation = randomUUID();
           approval.save = { target, confirmation };
-          const { createProject, files, testsId } = target.setup;
-          return send({ path: target.path, confirmation, diff, createProject, files, createTests: !testsId });
+          const { createProject, canInitGit, files, testsId } = target.setup;
+          return send({ path: target.path, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
         }
         const pending = approval.save;
         if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
-            (pending.target.setup.createProject && data.createProject !== true))
+            (pending.target.setup.createProject && data.createProject !== true) ||
+            (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
         if (Boolean(pending.target.existing) !== (data.replace === true))
           fail('Review and confirm replacement of the existing spec.', 409);
         delete approval.save;
-        await saveSpec(pending.target, code, base);
+        await saveSpec(pending.target, code, base, data.initGit === true);
         return send({ path: pending.target.path });
       }
       // Only this approval can save or update its workflow version.
