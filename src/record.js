@@ -3,8 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, open } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
-const directory = fileURLToPath(new URL('../recordings/', import.meta.url));
+const directory = process.env.CASEWRIGHT_DESKTOP === '1'
+  ? join(homedir(), '.casewright', 'recordings')
+  : fileURLToPath(new URL('../recordings/', import.meta.url));
 
 const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
@@ -21,7 +25,7 @@ export async function record(start, launch = spawn, signal) {
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const sessionId = randomUUID();
-  const file = directory + 'recording-' + sessionId + '.ts';
+  const file = join(directory, 'recording-' + sessionId + '.ts');
   // Keep the original descriptor so a replaced path cannot redirect the import.
   const output = await open(file, 'wx+', 0o600);
   try {
