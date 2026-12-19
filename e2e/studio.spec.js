@@ -112,9 +112,13 @@ test('hover and double-click import as editable draft steps', async ({ page }) =
 test('unsupported imports and incomplete recordings stay unapproved', async ({ page }) => {
   await page.goto('/');
   await page.locator('#open').click();
-  await page.locator('#source').fill('const bad = "synthetic";');
+  await page.locator('#source').fill(`
+const bad = "synthetic";
+await page.getByRole('button').click();
+await page.waitForTimeout(500);`);
   await page.locator('#submit').click();
-  await expect(page.locator('#error')).toContainText('Line 1');
+  await expect(page.locator('#error')).toHaveText(/Line 2:.*\nLine 4:/);
+  await expect(page.locator('#source')).toBeVisible();
   await page.locator('#source').fill("await page.goto('/demo'); await page.getByRole('button').click();");
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('assertion');
