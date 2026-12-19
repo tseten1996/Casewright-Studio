@@ -50,6 +50,12 @@ function credentialPath(rawPath) {
   });
 }
 
+function checkSecret(field, value) {
+  const key = process.env.MODEL_API_KEY?.trim();
+  if ((key && value.includes(key)) || containsSecret(value))
+    fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
+}
+
 function snapshot(data) {
   const plan = validatePlan(data.plan);
   const { requirement, notes } = data;
@@ -58,29 +64,24 @@ function snapshot(data) {
       fail('Check the requirement and notes before saving.');
   }
   const result = { plan, requirement, notes };
-  const key = process.env.MODEL_API_KEY?.trim();
-  function check(field, value) {
-    if ((key && value.includes(key)) || containsSecret(value))
-      fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
-  }
-  check('Title', plan.title);
-  check('Requirement', requirement);
-  check('Notes', notes);
+  checkSecret('Title', plan.title);
+  checkSecret('Requirement', requirement);
+  checkSecret('Notes', notes);
   let url;
   try {
     url = decodeURIComponent(plan.url);
   } catch {
     fail('Start URL contains invalid percent encoding. Check the address before saving.');
   }
-  check('Start URL', plan.url);
-  check('Start URL', url);
+  checkSecret('Start URL', plan.url);
+  checkSecret('Start URL', url);
   const rawPath = plan.url.replace(/^https?:\/\/[^/]+/i, '');
   if (credentialPath(rawPath))
     fail('Start URL contains a possible credential. Use a test URL without secrets.');
   for (const [i, { action, locator, value = '' }] of plan.steps.entries()) {
     const label = 'Step ' + (i + 1);
-    check(label + ' locator', locator.name);
-    check(label + ' value', value);
+    checkSecret(label + ' locator', locator.name);
+    checkSecret(label + ' value', value);
     const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
     if (sensitive(field, ''))
       fail(label + ' targets a sensitive field. Projects exclude email and phone fields even with synthetic values.');
@@ -113,6 +114,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
         PRAGMA user_version = 1;
         COMMIT;`);
     } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
+    db.exec(`CREATE TABLE IF NOT EXISTS requests (
+      id INTEGER PRIMARY KEY, received TEXT NOT NULL, body TEXT NOT NULL
+    ) STRICT`);
   } catch (error) {
     db.close();
     throw error;
@@ -173,5 +177,17 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       throw error;
     }
   }
-  return { request, close: () => db.close() };
+  function submitRequest(value) {
+    if (typeof value !== 'string' || !value.trim()) fail('Enter a request before submitting.');
+    const text = value.trim();
+    if (text.length > 1000 || !text.isWellFormed() || text.includes('\0'))
+      fail('Use valid text up to 1,000 characters.');
+    checkSecret('Request', text);
+    if (/\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text))
+      fail('Remove possible credentials from the request before submitting.');
+    db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
+    return { received: true };
+  }
+
+  return { request, submitRequest, close: () => db.close() };
 }

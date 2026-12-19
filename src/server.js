@@ -93,6 +93,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/requests') {
+        projects ??= openProjects(projectFile);
+        return send(projects.submitRequest(data.text));
+      }
       if (path === '/api/cancel') {
         if (!active || active.token !== data.token) fail('No matching run.', 409);
         active.controller.abort();

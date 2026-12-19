@@ -661,6 +661,26 @@ dialog {
   overflow-wrap: anywhere;
 }
 
+#request-form {
+  margin-bottom: 20px;
+  padding-block: 14px;
+}
+#request-form label {
+  margin-top: 0;
+}
+#request-form .row {
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+#request {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+}
+#request-status:not(:empty) {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
 .project-bar {
   margin-bottom: 20px;
   padding-block: 14px;
