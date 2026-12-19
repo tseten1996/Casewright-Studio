@@ -14,8 +14,12 @@ export async function compareBuilds(plan, base, run = runDemo) {
     return { ...results, outcome: 'difference', advice: 'Only the faulty build failed. Verify that the failure matches the requirement.' };
 
   // This repair belongs only to the known example with its final check removed.
-  const suggestion = isDeepStrictEqual(plan.steps, sample.steps.slice(0, -1))
+  const suggestion = missingCheck(plan);
+  return { ...results, outcome: 'missed', advice: comparisonObservation(plan.steps), suggestion };
+}
+
+export function missingCheck(plan) {
+  return plan.url === '/demo' && isDeepStrictEqual(plan.steps, sample.steps.slice(0, -1))
     ? sample.steps.at(-1)
     : null;
-  return { ...results, outcome: 'missed', advice: comparisonObservation(plan.steps), suggestion };
 }

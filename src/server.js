@@ -171,7 +171,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -267,16 +267,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (plan.url !== '/demo') fail('This action is only available for the bundled demo.', 403);
-      if (path === '/api/revise') {
+      if (path === '/api/revise' || path === '/api/agent') {
         if (!approval.missed || data.consent !== true)
           fail('Compare both builds and review the model request first.', 403);
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
-          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, () => {
+          const consumeRevision = () => {
             approval.missed = false;
             revisionConsumed = true;
-          }));
+          };
+          if (path === '/api/agent') {
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            res.once('close', cancel);
+            try {
+              const { proposeCheck } = await import('./agent.js');
+              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision }));
+            } finally {
+              res.off('close', cancel);
+            }
+          }
+          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, consumeRevision));
         } finally {
           planning = false;
         }
@@ -312,7 +324,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       const internal = Boolean(error.code) || error instanceof TypeError || error instanceof RangeError;
       send(
         {
-          ...(path === '/api/revise' ? { revisionConsumed } : {}),
+          ...(path === '/api/revise' || path === '/api/agent' ? { revisionConsumed } : {}),
           error: internal
             ? 'Could not complete that operation. Check your input and local setup.'
             : error.message,
