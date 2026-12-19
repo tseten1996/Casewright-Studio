@@ -1,7 +1,9 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { readFile, writeFile, unlink } from 'node:fs/promises';
+import { mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
   await page.getByRole('button', { name: 'Approve test' }).click();
@@ -427,6 +429,38 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     child.emit('close', 1);
     server.close();
     if (file) await unlink(file);
+  }
+});
+
+test('save to folder shows the exact path and waits for confirmation', async ({ page }) => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
+  try {
+    await page.goto('/');
+    const save = page.getByRole('button', { name: 'Save to folder' });
+    await expect(save).toBeHidden();
+    await approve(page);
+    const exported = await download(page, 'Export test');
+    const path = join(folder, 'reject-a-blank-license-number.spec.ts');
+    async function review() {
+      await save.click();
+      await page.getByLabel('Destination folder').fill(folder);
+      await page.getByRole('button', { name: 'Review path' }).click();
+      await expect(page.locator('#destination')).toHaveText(path);
+    }
+    await review();
+    await page.locator('#cancel').click();
+    expect(await readdir(folder)).toEqual([]);
+    await review();
+    await page.getByRole('button', { name: 'Save spec', exact: true }).click();
+    await expect(page.locator('#dialog')).toBeHidden();
+    expect(await readFile(path, 'utf8')).toBe(exported);
+    await review();
+    await page.getByRole('button', { name: 'Save spec', exact: true }).click();
+    await expect(page.locator('#error')).toContainText('already exists');
+    await expect(page.getByLabel('Destination folder')).toHaveValue(folder);
+    expect(await readFile(path, 'utf8')).toBe(exported);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
   }
 });
 

@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
@@ -325,6 +328,62 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.match((await pending).error, /Line 2/);
   assert.match((await post(route, body, 400)).error, /recording failed/);
   assert.equal((await post(route, body)).url, '/demo');
+});
+
+test('spec saves require matching approval and a one-use destination confirmation', async (t) => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const plan = { ...await get('/sample.json'), title: '../../Example' };
+  const path = join(folder, 'example.spec.ts');
+  await post('/api/spec-path', { plan, folder }, 403);
+  await post('/api/save-spec', { plan, confirm: true }, 403);
+  const { token, code } = await post('/api/approve', { plan, reviewed: true });
+  const request = { plan, token, folder };
+  await post('/api/spec-path', { ...request, folder: folder + '/../' }, 400);
+  const review = await post('/api/spec-path', request);
+  assert.equal(review.path, path);
+  const save = { plan, token, confirmation: review.confirmation, confirm: true };
+  await post('/api/save-spec', { ...save, plan: { ...plan, title: 'Edited' } }, 403);
+  await post('/api/save-spec', { ...save, confirm: false }, 403);
+  await post('/api/save-spec', { ...save, confirmation: 'wrong' }, 403);
+  assert.deepEqual(await readdir(folder), []);
+  await post('/api/save-spec', { ...save, code: 'untrusted' });
+  assert.equal(await readFile(path, 'utf8'), code);
+  await post('/api/save-spec', save, 403);
+  writeFileSync(path, 'preserve');
+  const next = await post('/api/spec-path', request);
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation }, 409);
+  assert.equal(await readFile(path, 'utf8'), 'preserve');
+  const sensitive = { ...plan, title: 'ghp_syntheticTestValue' };
+  const approval = await post('/api/approve', { plan: sensitive, reviewed: true });
+  await post('/api/spec-path', { plan: sensitive, token: approval.token, folder }, 400);
+});
+
+async function temporaryFolder(t) {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+test('spec saves refuse symlink files and swapped directories', async (t) => {
+  const { get, post } = await workspace(t);
+  const root = await temporaryFolder(t);
+  const folder = join(root, 'chosen');
+  const outside = join(root, 'outside');
+  await mkdir(folder);
+  await mkdir(outside);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const request = { plan, token, folder };
+  const first = await post('/api/spec-path', request);
+  await symlink(join(outside, 'missing'), first.path);
+  await post('/api/save-spec', { ...request, confirmation: first.confirmation, confirm: true }, 409);
+  const second = await post('/api/spec-path', request);
+  renameSync(folder, join(root, 'original'));
+  await symlink(outside, folder);
+  await post('/api/spec-path', request, 400);
+  await post('/api/save-spec', { ...request, confirmation: second.confirmation, confirm: true }, 400);
+  assert.deepEqual(await readdir(outside), []);
 });
 
 test('request submission requires workspace headers and stays local', async t => {
