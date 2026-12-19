@@ -623,6 +623,9 @@ test('browse earlier approved workflows and download their original spec', async
     if (version === 2) await page.getByRole('button', { name: 'Delete step 5' }).click();
     await approve(page);
     await save.click();
+    const summary = page.getByLabel('Workflow summary');
+    if (version === 2) await expect(summary).toHaveValue('Reconcile invoices');
+    await summary.fill(version === 1 ? 'Reconcile invoices' : 'Review <b>payments</b>');
     await page.getByRole('button', { name: 'Save workflow' }).click();
     await expect(save).toBeHidden();
     if (version === 1) {
@@ -653,9 +656,11 @@ test('browse earlier approved workflows and download their original spec', async
   await row.click();
   const detail = page.locator('#workflow-detail');
   await expect(detail).toContainText('Confidence: Not enough history');
+  await expect(detail).toContainText('Review <b>payments</b>');
   await expect(detail).toContainText('Spec revision');
   await expect(detail).not.toContainText('listitem');
   await page.locator('#workflow-version').selectOption('1');
+  await expect(detail).toContainText('Reconcile invoices');
   await expect(detail).toContainText('Confidence: 50%');
   await expect(detail).toContainText('listitem');
   await expect(detail).toContainText('Expected outcome');

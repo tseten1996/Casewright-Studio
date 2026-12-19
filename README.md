@@ -50,13 +50,13 @@ Each run starts a fresh Chromium session. Use a self-contained build with synthe
 
 ## Save an approved workflow
 
-After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
+After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow. Add or edit the optional **Workflow summary** (up to 280 characters). Describe the business process without secrets or personal data. Review the summary and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
 
 Open **Saved requests** under the request form to see local submissions newest first. Choose **Delete request** and confirm to remove one submission. Browsing and deleting stay local and leave the current plan unchanged.
 
-Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
+Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, summaries, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
 
-Open **Knowledge base** and choose a workflow and version to inspect its start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
+Open **Knowledge base** and choose a workflow and version to inspect its summary, start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
 
 **Confidence** is the percentage of completed runs that passed, rounded to the nearest whole percent. Each version counts clean runs and failures under its own approval, including runs before saving. Each build counts separately. When the healthy build passes and the faulty build fails in the same comparison, the expected faulty-build failure is shown separately and excluded from the percentage. Standalone failures still count. Cancelled runs do not count. Versions without recorded results show **Not enough history**.
 
