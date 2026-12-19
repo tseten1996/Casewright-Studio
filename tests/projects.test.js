@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -116,4 +116,39 @@ test('a server restart preserves the project but drops approval and raw run data
   } finally {
     await second.close();
   }
+});
+
+test('project filters distinguish ordinary routes and prose from credential values', t => {
+  const db = openProjects(':memory:');
+  t.after(db.close);
+  for (const path of ['reset-password/confirm', 'settings/api-key/new']) {
+    const saved = db.request('save', {
+      ...initial, plan: { ...plan, url: 'https://example.org/' + path },
+      requirement: 'Show an error when the token: field is empty',
+    });
+    assert.equal(saved.revision, 1);
+  }
+  for (const [patch, message] of [
+    [{ requirement: 'token: abcdefgh' }, /Requirement/],
+    [{ notes: 'api-key=12345678' }, /Notes/],
+    [{ plan: { ...plan, title: 'password: abcdefgh' } }, /Title/],
+    [{ plan: { ...plan, url: 'https://example.org/%ZZ' } }, /Start URL.*percent/],
+    [{ plan: { ...plan, url: 'https://example.org/%74oken/opaque' } }, /Start URL/],
+    [{ plan: { ...plan, url: 'https://example.org/reset-password/abcdefgh' } }, /Start URL/],
+  ]) assert.throws(() => db.request('save', { ...initial, ...patch }), message);
+  for (const name of ['Email', 'Phone']) {
+    const steps = [{ action: 'fill', locator: { by: 'label', name }, value: 'synthetic' }, ...plan.steps];
+    assert.throws(() => db.request('save', { ...initial, plan: { ...plan, steps } }), /Step 1.*sensitive field/);
+  }
+  assert.equal(db.request('list').projects.length, 2);
+  assert.throws(() => db.request('unknown', {}), { status: 404 });
+});
+
+test('file-backed databases restrict permissions on creation and reopen', { skip: process.platform === 'win32' }, t => {
+  const file = database(t);
+  openProjects(file).close();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  chmodSync(file, 0o644);
+  openProjects(file).close();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
 });

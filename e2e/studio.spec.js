@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { once } from 'node:events';
+import { makeServer } from '../src/server.js';
 import { readFile } from 'node:fs/promises';
 
 async function approve(page) {
@@ -156,7 +158,20 @@ test('compare, repair missed coverage offline, review again and detect the regre
   await expect(report).toContainText('Expected 0 matching elements, received 1.');
 });
 
-test('projects survive reload and rollback creates a reviewable revision without erasing edits', async ({ page }) => {
+const projectTest = test.extend({
+  baseURL: async ({}, use) => {
+    const server = makeServer(':memory:').listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      await use('http://127.0.0.1:' + server.address().port);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  },
+});
+
+projectTest('projects survive reload and rollback creates a reviewable revision without erasing edits', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   const status = page.locator('#project-status');
@@ -205,7 +220,7 @@ test('projects survive reload and rollback creates a reviewable revision without
   await expect(page.locator('#content')).toContainText('No projects yet');
 });
 
-test('a stale tab can keep its edits as a separate project', async ({ page, context }) => {
+projectTest('a stale tab can keep its edits as a separate project', async ({ page, context }) => {
   const other = await context.newPage();
   await page.goto('/');
   await page.locator('#name').fill('Original');
@@ -274,4 +289,52 @@ test('AI assertion revision requires explicit consent and returns an unapproved 
   await expect(page.locator('#compare')).toBeDisabled();
   await expect(suggest).toHaveCount(0);
   await expect(report).toBeEmpty();
+});
+
+projectTest('opening the same saved head revokes approval without a reload', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#save-revision').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+  const approving = page.waitForResponse('**/api/approve');
+  await approve(page);
+  const response = await approving;
+  const { plan } = response.request().postDataJSON();
+  const { token } = await response.json();
+  await page.locator('#projects').click();
+  await expect(page.locator('#submit')).toHaveText('Open project');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  for (const id of ['good', 'bad', 'compare']) await expect(page.locator('#' + id)).toBeDisabled();
+  const replay = await page.request.post('/api/run', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' },
+    data: { plan, token },
+  });
+  expect(replay.status()).toBe(403);
+});
+
+projectTest('discard confirmation protects edits before both open and restore', async ({ page }) => {
+  await page.goto('/');
+  const submit = page.locator('#submit');
+  for (const name of ['First', 'Second']) {
+    await page.locator('#name').fill(name);
+    await page.locator('#save-revision').click();
+    await submit.click();
+    await expect(page.locator('#project-status')).toContainText(name);
+  }
+  await page.locator('#name').fill('Unsaved');
+  for (const revision of ['2', '1']) {
+    await page.locator('#projects').click();
+    await page.locator('#revision-list').selectOption(revision);
+    await submit.click();
+    await expect(page.locator('#discard-edits')).toBeVisible();
+    await page.locator('#cancel').click();
+    await expect(page.locator('#name')).toHaveValue('Unsaved');
+  }
+  await page.locator('#projects').click();
+  await page.locator('#revision-list').selectOption('1');
+  await page.locator('#discard-edits').check();
+  await submit.click();
+  await expect(page.locator('#project-status')).toContainText('First · v3 · Saved');
 });

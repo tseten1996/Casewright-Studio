@@ -19,20 +19,25 @@ function difference(before, after) {
 
 export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval }) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
-  let active;
+  let active, clean;
+  const dirty = () => clean !== JSON.stringify(snapshot());
+  function markClean() {
+    clean = JSON.stringify(snapshot());
+    changed();
+  }
   function changed() {
-    const dirty = active && active.content !== JSON.stringify(snapshot());
     $('project-status').textContent = active
-      ? active.title + ' · v' + active.revision + (dirty ? ' · Unsaved changes' : ' · Saved')
+      ? active.title + ' · v' + active.revision + (dirty() ? ' · Unsaved changes' : ' · Saved')
       : 'Unsaved scenario';
   }
   function detach() {
     active = null;
+    clean = undefined;
     changed();
   }
   function attach({ id, revision, plan }) {
-    active = { id, revision, title: plan.title, content: JSON.stringify(snapshot()) };
-    changed();
+    active = { id, revision, title: plan.title };
+    markClean();
   }
 
   $('save-revision').onclick = () => {
@@ -74,14 +79,14 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       '<label>Revision<select id="revision-list"></select></label>' +
       '<p id="project-info"></p><code id="project-preview"></code>' +
       '<p>Opening or restoring replaces this tab’s work and resets approval. Save unsaved changes first.</p>' +
+      (dirty() ? '<label class="inline"><input type="checkbox" id="discard-edits" required> Discard my unsaved changes</label>' : '') +
       '<button type="button" class="link small" id="project-delete">Delete project…</button>',
       'Open project',
       async () => {
         if (!selected) throw new Error('Choose a revision first.');
         const { id, revision } = selected;
-        const saved = revision === head.revision
-          ? selected
-          : await request('restore', { id, revision, base: head.revision });
+        const action = revision === head.revision ? 'open' : 'restore';
+        const saved = await request(action, { id, revision, base: head.revision, token: approval() });
         load(saved.plan, saved.requirement, saved.notes ? [saved.notes] : []);
         attach(saved);
         toast('Opened v' + saved.revision + ' as a draft.');
@@ -152,5 +157,5 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     };
     await refresh(true);
   };
-  return { changed, detach };
+  return { changed, detach, markClean };
 }

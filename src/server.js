@@ -104,7 +104,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
             review = approval.result || 'Approved';
         }
         projects ??= openProjects(projectFile);
-        return send(projects.request(action, data, review));
+        const result = projects.request(action, data, review);
+        // History previews leave the current editor intact. An actual switch retires its token.
+        if (action === 'open' || action === 'restore') approvals.delete(data.token);
+        return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
       if (path === '/api/import') {
@@ -121,7 +124,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
           planning = false;
         }
       }
-      if (!['/api/preview', '/api/approve', '/api/run', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -134,10 +137,17 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
-      if (path === '/api/local') {
+      if (path === '/api/local' || path === '/api/local-confirm') {
         if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
           fail('Confirm the configured local application before running.', 403);
         if (running) fail('A test is already running.', 409);
+        if (path === '/api/local-confirm') {
+          approval.confirmation = randomUUID();
+          return send({ confirmation: approval.confirmation });
+        }
+        if (!approval.confirmation || approval.confirmation !== data.confirmation)
+          fail('Confirm this local run again.', 403);
+        delete approval.confirmation;
         running = true;
         const controller = new AbortController();
         active = { controller, token: data.token };

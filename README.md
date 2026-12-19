@@ -42,7 +42,7 @@ CASEWRIGHT_APP_ORIGIN=http://127.0.0.1:3000 npm start
 
 Create or import a plan with a matching start URL such as `http://127.0.0.1:3000/form`. Review the steps, approve the plan, choose **Run local app**, and confirm the exact destination. **Cancel run** stops the worker. It cannot undo writes to your app.
 
-Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
+Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
 
 ## Save a project and roll back
 
