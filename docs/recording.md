@@ -4,18 +4,20 @@ Use a disposable test account and synthetic data. Playwright writes the original
 
 ## Try the bundled example
 
-1. Start Studio with `npm start`. In a second terminal on the same desktop, run the command below. If you changed the Studio port, use that port here.
+1. Start Studio with `npm start`. Save any work you want to keep. Choose **Record actions**, enter `/demo` and click **Start recording**. Keep this tab open.
 2. In the browser Playwright opens, leave **License number** empty and click **Add driver**. In the Inspector toolbar, choose the text assertion and select the validation message. Close the recorder.
-3. Import the generated TypeScript file from `recordings/`. To try the review flow without opening the recorder, import [recording.txt](../examples/recording.txt).
+3. Studio loads the recording as a draft. Review it before approval. To try the review flow without opening the recorder, import [recording.txt](../examples/recording.txt).
 4. Check the target, expected message and exact names. Use `/demo` for the bundled runner. Add a count assertion for the role `listitem` with an empty name and expected count `0`. This checks that the rejected driver was never added.
 5. Approve the reviewed plan. Try the healthy and faulty builds. Both show the same alert. The count check detects the extra row on the faulty build.
 6. Delete raw captures when you finish. Keep only reviewed tests and synthetic fixtures in source control.
+
+For a separate terminal workflow, run the following command and manually import the generated TypeScript file from `recordings/`. Adjust the port to match Studio.
 
 ```sh
 npm run record -- http://127.0.0.1:4317/demo
 ```
 
-The command opens the [Playwright test generator](https://playwright.dev/docs/codegen) on the desktop running the command. Studio imports source after recording ends. You can also import the raw action lines printed by [Playwright CLI](https://playwright.dev/agent-cli/commands/codegen). Remove the CLI headings and add a title and starting URL in Studio if missing.
+The command opens the [Playwright test generator](https://playwright.dev/docs/codegen) on the desktop running the command. You can also import the raw action lines printed by [Playwright CLI](https://playwright.dev/agent-cli/commands/codegen). Remove the CLI headings and add a title and starting URL in Studio if missing.
 
 ## Accepted recording format
 

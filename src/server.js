@@ -5,6 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { record } from './record.js';
 import { parseRecording } from './importer.js';
 import { validatePlan, validateStep, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo } from './planner.js';
@@ -42,11 +43,12 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
+export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder) {
   let projects;
   const approvals = new Map();
   let running = false;
   let active;
+  let recording = false;
   let planning = false;
   const server = http.createServer(async (req, res) => {
     const address = server.address();
@@ -111,6 +113,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
         return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
+      if (path === '/api/record') {
+        if (recording) fail('A recording is already in progress. Close the recorder first.', 409);
+        if (typeof data.url !== 'string' || Object.keys(data).length !== 1)
+          fail('Send only a start URL.');
+        recording = true;
+        try {
+          const url = data.url === '/demo' ? base + '/demo' : data.url;
+          return send(parseRecording(await record(url, launchRecorder)));
+        } finally {
+          recording = false;
+        }
+      }
       if (path === '/api/import') {
         if (typeof data.source !== 'string') fail('Choose a TypeScript recording.');
         return send(parseRecording(data.source));

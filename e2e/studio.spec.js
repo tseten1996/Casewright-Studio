@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
   await page.getByRole('button', { name: 'Approve test' }).click();
@@ -375,4 +375,36 @@ test('only a consumed revision removes the suggestion and asks for another compa
   }
   await page.locator('#submit').click();
   expect(calls).toBe(failures.length);
+});
+
+test('closing the recorder replaces an approved scenario with a draft', async ({ page }) => {
+  const child = new EventEmitter();
+  const started = Promise.withResolvers();
+  const server = makeServer(':memory:', undefined, undefined, (_, args) => {
+    started.resolve(args[args.indexOf('-o') + 1]);
+    return child;
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  let file;
+  try {
+    await page.goto(origin);
+    await approve(page);
+    await page.locator('#record').click();
+    await page.locator('#submit').click();
+    await expect(page.locator('#record-status')).toContainText('Recording in progress');
+    file = await started.promise;
+    await writeFile(file, (await readFile('examples/recording.txt', 'utf8')).replace('http://127.0.0.1:4317', origin));
+    child.emit('close', 0);
+    await expect(page.locator('#toast')).toContainText('imported as a draft');
+    await expect(page.locator('#target')).toHaveValue('/demo');
+    await expect(page.locator('#steps li')).toHaveCount(2);
+    await expect(page.locator('#badge')).toHaveText('Draft');
+    await expect(page.locator('#export')).toBeHidden();
+    await expect(page.locator('#good')).toBeDisabled();
+  } finally {
+    child.emit('close', 1);
+    server.close();
+    if (file) await unlink(file);
+  }
 });
