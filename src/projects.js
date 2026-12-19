@@ -225,6 +225,20 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return { received: true, matches, skipped: skipped || undefined };
   }
 
+  function listRequests() {
+    return { requests: db.prepare('SELECT id, received, body FROM requests ORDER BY id DESC').all() };
+  }
+
+  function deleteRequest({ id, received, body }) {
+    if (!Number.isSafeInteger(id) || id < 1 || typeof received !== 'string' || typeof body !== 'string')
+      fail('Invalid saved request.');
+    // SQLite can reuse the highest row ID after deletion. Match the displayed record too.
+    const result = db.prepare('DELETE FROM requests WHERE id = ? AND received = ? AND body = ?')
+      .run(id, received, body);
+    if (!result.changes) fail('Request no longer available. Reopen saved requests to refresh.', 404);
+    return { deleted: true };
+  }
+
   function composeDraft(value, selected) {
     if (!Array.isArray(selected) || !selected.length) fail('Select at least one workflow.');
     const versions = new Map(selected.map(item => [item?.id, item?.version]));
@@ -344,5 +358,5 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return { plan: knowledgePlan(plan), spec, expectedOutcome, issue, runs };
   }
 
-  return { request, submitRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }
