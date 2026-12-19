@@ -31,6 +31,7 @@ test('the exported spec matches the preview and catches the faulty build', async
   await expect(page.locator('#report')).toContainText('Expected 0 matching elements, received 1.', {
     timeout: 28000,
   });
+  await expect(page.locator('#report')).toContainText('No matching pull request or issue found');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#bad')).toBeDisabled();
@@ -407,4 +408,16 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     server.close();
     if (file) await unlink(file);
   }
+});
+
+test('a failed run links the verified GitHub change', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  await page.route('**/api/run', route => route.fulfill({ json: {
+    passed: false, message: 'Step 5 failed.', durationMs: 200,
+    history: { repo: 'org/app', path: 'web/demo.html', pull: 22, issue: { repo: 'org/app', number: 13 } },
+  } }));
+  await page.locator('#bad').click();
+  await expect(page.getByRole('link', { name: 'Pull request #22' })).toHaveAttribute('href', 'https://github.com/org/app/pull/22');
+  await expect(page.getByRole('link', { name: 'Issue #13' })).toHaveAttribute('href', 'https://github.com/org/app/issues/13');
 });

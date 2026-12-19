@@ -1,3 +1,4 @@
+import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
 import { openProjects } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
@@ -172,6 +173,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         try {
           const result = await runLocal(plan, target, controller.signal);
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
+          if (!result.passed) result.history = await githubHistory(false);
           return send(result);
         } finally {
           res.off('close', cancel);
@@ -202,12 +204,15 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           const comparison = await compareBuilds(plan, base, comparisonRunner);
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
+          if (!comparison.healthy.passed || !comparison.faulty.passed)
+            comparison.history = await githubHistory(true);
           return send(comparison);
         }
         const faulty = data.faulty === true;
         const result = await runDemo(plan, base, faulty);
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
+        if (!result.passed) result.history = await githubHistory(true);
         return send(result);
       } finally {
         running = false;

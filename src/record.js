@@ -29,6 +29,7 @@ export async function record(start, launch = spawn) {
     if (url) args.push(url.href);
     const env = { ...process.env };
     delete env.MODEL_API_KEY;
+    delete env.CASEWRIGHT_GITHUB_TOKEN;
     const child = launch(process.execPath, args, { stdio: 'inherit', shell: false, env });
     const [code] = await once(child, 'close');
     if (code !== 0) throw new Error('Playwright recording failed. Check the recorder and try again.');

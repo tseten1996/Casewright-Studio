@@ -572,6 +572,33 @@ $('approve').onclick = () =>
       toast('Approved. Your Playwright test is ready to export.');
     },
   );
+function showHistory(result, history) {
+  if (!history) return;
+  const { repo, path, pull, issue, status } = history;
+  result.append('\nGitHub · ');
+  if (status === 'unconfigured') {
+    result.append('No matching pull request or issue found. History is not configured for this target.');
+    return;
+  }
+  function link(repository, type, id, label) {
+    const anchor = document.createElement('a');
+    anchor.href = 'https://github.com/' + repository + '/' + type + '/' + id;
+    anchor.textContent = label + ' #' + id;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    result.append(anchor);
+  }
+  result.append(repo + ' · ' + path + ' · ');
+  if (!pull) {
+    result.append(status === 'unavailable' ? 'History unavailable.' : 'No matching pull request or issue found.');
+    return;
+  }
+  link(repo, 'pull', pull, 'Pull request');
+  result.append(' · ');
+  if (issue) link(issue.repo, 'issues', issue.number, issue.repo === repo ? 'Issue' : issue.repo + ' issue');
+  else result.append(status === 'unavailable' ? 'Issue lookup unavailable.' : 'No matching issue found.');
+}
+
 function showComparison(result, data) {
   result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
   const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
@@ -581,6 +608,7 @@ function showComparison(result, data) {
     describe('Faulty', data.faulty),
     data.advice,
   ].join('\n');
+  showHistory(result, data.history);
   function offer(label, action) {
     const button = document.createElement('button');
     button.textContent = label;
@@ -644,6 +672,7 @@ async function runApplication(input) {
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+    showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';
     result.textContent = error.message;
@@ -686,6 +715,7 @@ async function run(faulty, compare = false) {
       (data.durationMs / 1000).toFixed(1) +
       's\n' +
       data.message;
+    showHistory(result, data.history);
   } catch (e) {
     result.className = 'result fail';
     result.textContent = e.message;

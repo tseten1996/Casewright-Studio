@@ -58,9 +58,9 @@ function snapshot(data) {
       fail('Check the requirement and notes before saving.');
   }
   const result = { plan, requirement, notes };
-  const key = process.env.MODEL_API_KEY?.trim();
+  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
   function check(field, value) {
-    if ((key && value.includes(key)) || containsSecret(value))
+    if (keys.some(key => key && value.includes(key)) || containsSecret(value))
       fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
   }
   check('Title', plan.title);
