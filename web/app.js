@@ -277,10 +277,13 @@ function issueLabel(issue) {
     : 'No GitHub issue linked';
 }
 
-function confidenceLabel({ clean, failures } = { clean: 0, failures: 0 }) {
+function confidenceLabel({ clean = 0, failures = 0, expectedFaultyFailures = 0 } = {}) {
+  const expected = expectedFaultyFailures
+    ? ` · ${expectedFaultyFailures} expected faulty-build failure${expectedFaultyFailures === 1 ? '' : 's'} excluded`
+    : '';
   const total = clean + failures;
   return total
-    ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}`
+    ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}${expected}`
     : 'Confidence: Not enough history';
 }
 

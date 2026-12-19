@@ -162,7 +162,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
-        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0 } });
+        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } });
         return send({ token, code });
       }
       const approval = approvals.get(data.token);
@@ -203,8 +203,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       function sendRun(result) {
         return send({ ...result, runs: approval.runs, issue: approval.issue });
       }
-      function recordRun(result) {
+      function recordRun(result, expectedFaultyFailure = false) {
         if (result.passed) approval.runs.clean++;
+        else if (expectedFaultyFailure) approval.runs.expectedFaultyFailures++;
         else approval.runs.failures++;
         if (approval.savedWorkflow) projects.updateRuns(approval.savedWorkflow, approval.runs);
         return result;
@@ -257,8 +258,12 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       try {
         if (path === '/api/compare') {
           approval.missed = false;
-          const comparison = await compareBuilds(plan, base, async (...args) =>
-            recordRun(await (comparisonRunner ?? runDemo)(...args)));
+          const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty);
+            // Only the faulty result needs the comparison outcome to classify it.
+            return faulty ? result : recordRun(result);
+          });
+          recordRun(comparison.faulty, comparison.outcome === 'difference');
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
