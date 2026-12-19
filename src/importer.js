@@ -12,6 +12,7 @@ const targets = new Map([
 ]);
 const actions = new Map([
   ['click', 'click'],
+  ['setInputFiles', 'setInputFiles'],
   ['fill', 'fill'],
   ['press', 'press'],
   ['check', 'check'],
@@ -130,6 +131,19 @@ function locatorFrom(node, warnings) {
   return by === 'role' ? { by, role: first, name } : { by, name };
 }
 
+function clickAction(options) {
+  if (!ts.isObjectLiteralExpression(options) || options.properties.length !== 1)
+    fail(options, 'Expected one literal click option.');
+  const [prop] = options.properties;
+  if (!ts.isPropertyAssignment(prop) || (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)))
+    fail(prop, 'Use an explicit button or modifiers option.');
+  const value = prop.initializer;
+  if (prop.name.text === 'button' && literal(value) === 'right') return 'rightClick';
+  if (prop.name.text === 'modifiers' && ts.isArrayLiteralExpression(value) &&
+      value.elements.length === 1 && literal(value.elements[0]) === 'Shift') return 'shiftClick';
+  fail(prop, 'Only right-click and Shift-click options are supported.');
+}
+
 function stepFrom(call, warnings) {
   let { receiver, method, args } = call;
   if (method === 'toBeChecked' && ts.isPropertyAccessExpression(receiver) &&
@@ -158,6 +172,17 @@ function stepFrom(call, warnings) {
   if (!action || (asserting && receiver.arguments.length !== 1))
     fail(receiver, 'Unsupported action or assertion.');
   const locator = locatorFrom(asserting ? receiver.arguments[0] : receiver, warnings);
+  if (action === 'click' && args.length === 1) return { action: clickAction(args[0]), locator };
+  if (action === 'setInputFiles') {
+    if (args.length !== 1) fail(receiver, 'Expected one filename or array of filenames.');
+    const files = ts.isArrayLiteralExpression(args[0]) ? args[0].elements : args;
+    if (files.length > 80) fail(args[0], 'Use at most 80 files per upload.');
+    for (const file of files) {
+      if (!literal(file).trim()) fail(file, 'Expected a nonblank filename.');
+    }
+    if (files.length) warnings.add('Uploads use synthetic text files. Original names and contents are omitted.');
+    return { action, locator, value: String(files.length) };
+  }
   if (args.length !== Number(hasValue.has(action))) fail(receiver, 'Unsupported arguments or options.');
   if (!args.length) return { action, locator };
   if (method === 'toContainText') {

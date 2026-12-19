@@ -40,7 +40,8 @@ test('Reject a driver without a license number', async ({ page }) => {
 | --- | --- |
 | Navigation | One optional initial `page.goto` with an absolute HTTP(S) URL or `/demo`. Review the starting page after query and fragment removal. |
 | Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. |
-| Actions | `click()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
+| Actions | `click()`, `click({ button: 'right' })`, `click({ modifiers: ['Shift'] })`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. |
+| Uploads | `setInputFiles(string)` or an array of up to 80 literal filenames. Studio keeps only the editable count. Approved runs and exports use synthetic text files created in memory. Zero clears the selection. Review tests that depend on file type, name or contents. |
 | Checks | `toBeVisible()`, `toBeChecked()`, `not.toBeChecked()`, `toBeEmpty()`, `toHaveText(string)`, `toHaveValue(string)`, `toHaveCount(integer)`. Studio converts `toContainText` to a full text check and warns you to review the expected string. |
 | Review notes | `toMatchAriaSnapshot` with a literal string produces a note identifying its source location. Studio discards the snapshot. Add an equivalent check before approval. Each note counts toward the step limit. |
 | Limits | Up to 80 steps, a 160-character title and 512 characters per retained string. The importer caps source at 200,000 characters. The server also limits the JSON request to 256 KiB. |

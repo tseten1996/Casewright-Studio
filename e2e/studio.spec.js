@@ -829,3 +829,25 @@ test('recorder checks and snapshot notes import as a draft', async ({ page }) =>
   await expect(page.locator('#export')).toBeHidden();
   await expect(page.locator('#good')).toBeDisabled();
 });
+
+for (const [fixture, action, preview] of [
+  ['file-upload', 'setInputFiles', '.setInputFiles([{ name: "sample-1.txt"'],
+  ['right-click', 'rightClick', '.click({"button":"right"})'],
+  ['shift-click', 'shiftClick', '.click({"modifiers":["Shift"]})'],
+]) {
+  test(`${fixture} imports as an editable draft`, async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#open').click();
+    await page.locator('#file').setInputFiles(`examples/${fixture}.txt`);
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(preview);
+    await expect(page.locator('#badge')).toHaveText('Draft');
+    await expect(page.locator('#export')).toBeHidden();
+    await expect(page.locator('#good')).toBeDisabled();
+    await page.locator('[data-edit="0"]').click();
+    await expect(page.locator('#action')).toHaveValue(action);
+    await page.locator('#loc').fill('edited');
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText('getByTestId("edited")' + preview);
+  });
+}

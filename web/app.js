@@ -38,6 +38,9 @@ const escapeHTML = (s) =>
   );
 const actions = {
   click: 'Click',
+  rightClick: 'Right-click',
+  shiftClick: 'Shift-click',
+  setInputFiles: 'Upload synthetic files',
   fill: 'Fill',
   press: 'Press',
   check: 'Check',
@@ -52,7 +55,7 @@ const actions = {
   empty: 'Is empty',
 };
 const checks = ['visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
-const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
+const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
@@ -497,11 +500,13 @@ function editStep(index) {
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
-      action === 'press'
-        ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
-        : action === 'count'
-          ? 'Enter the expected number of matches.'
-          : 'Use synthetic values. Do not enter passwords or personal information.';
+      action === 'setInputFiles'
+        ? 'Upload 1 to 80 synthetic text files, or enter 0 to clear the selection.'
+        : action === 'press'
+          ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
+          : action === 'count'
+            ? 'Enter the expected number of matches.'
+            : 'Use synthetic values. Do not enter passwords or personal information.';
   }
   $('action').onchange = $('by').onchange = update;
   update();
