@@ -822,8 +822,15 @@ $('save-spec').onclick = () => {
       folder = $('folder').value;
       pending = await api('/api/spec-path', { plan: plan(), token, folder });
       $('dialog-title').textContent = pending.createProject ? 'Create a Playwright project and save?' : 'Save this approved spec?';
-      $('content').innerHTML = '<code id="destination"></code><p>Existing files will never be overwritten. Check that the test contains only synthetic data.</p>';
+      $('content').innerHTML = '<code id="destination"></code><p>Check that the test contains only synthetic data.</p>';
       $('destination').textContent = pending.path;
+      if (pending.diff) {
+        $('dialog-title').textContent = 'Replace the saved spec?';
+        const changes = document.createElement('pre');
+        changes.id = 'spec-diff';
+        changes.textContent = pending.diff;
+        $('content').append(changes);
+      }
       const additions = [...pending.files];
       if (pending.createTests) additions.push('tests/');
       if (additions.length) {
@@ -835,10 +842,14 @@ $('save-spec').onclick = () => {
         $('content').prepend(details);
       }
       $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
+      if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
     }
     try {
-      await api('/api/save-spec', { plan: plan(), token, confirmation: pending.confirmation, confirm: true, createProject: pending.createProject });
+      await api('/api/save-spec', {
+        plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        createProject: pending.createProject, replace: Boolean(pending.diff),
+      });
       toast('Saved ' + pending.path);
     } catch (error) {
       pending = undefined;

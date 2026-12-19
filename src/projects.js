@@ -55,7 +55,7 @@ function hasCredential(text) {
   return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
 }
 
-function checkSecret(field, value) {
+export function checkSecret(field, value) {
   const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
   if (keys.some(key => key && value.includes(key)) || containsSecret(value))
     fail(field + ' contains a possible secret or redacted data. Remove it before saving.');

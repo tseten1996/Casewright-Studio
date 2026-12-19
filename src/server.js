@@ -1,7 +1,8 @@
+import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
 import { destination, saveSpec } from './spec-save.js';
-import { openProjects, checkSaveData } from './projects.js';
+import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -178,15 +179,25 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         checkSaveData(plan);
         if (path === '/api/spec-path') {
           const target = await destination(data.folder, plan.title);
+          let diff;
+          if (target.existing) {
+            const { text } = target.existing;
+            checkSecret('Existing spec', text);
+            diff = text === code ? 'No changes. The saved spec matches the approved version.'
+              : createTwoFilesPatch('Saved spec', 'Approved spec', text, code, '', '', { maxEditLength: 2000 });
+            if (!diff) fail('Too many changes to review safely. Choose another destination.');
+          }
           const confirmation = randomUUID();
           approval.save = { target, confirmation };
           const { createProject, files, testsId } = target.setup;
-          return send({ path: target.path, confirmation, createProject, files, createTests: !testsId });
+          return send({ path: target.path, confirmation, diff, createProject, files, createTests: !testsId });
         }
         const pending = approval.save;
         if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
             (pending.target.setup.createProject && data.createProject !== true))
           fail('Review and confirm the destination again.', 403);
+        if (Boolean(pending.target.existing) !== (data.replace === true))
+          fail('Review and confirm replacement of the existing spec.', 409);
         delete approval.save;
         await saveSpec(pending.target, code, base);
         return send({ path: pending.target.path });
