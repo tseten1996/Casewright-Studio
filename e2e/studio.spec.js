@@ -877,6 +877,38 @@ test('recorder checks and snapshot notes import as a draft', async ({ page }) =>
   await expect(page.locator('#good')).toBeDisabled();
 });
 
+test('cancel keeps a raw capture and confirmation removes only that file without losing approval', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-recordings-'));
+  const server = makeServer(':memory:', undefined, undefined, undefined, root).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const name = 'recording-12345678-1234-4321-8123-123456789abc.ts';
+    const other = 'recording-aaaaaaaa.ts';
+    await writeFile(join(root, name), 'private');
+    await writeFile(join(root, other), 'keep');
+    await page.goto('http://127.0.0.1:' + server.address().port);
+    await approve(page);
+    const before = await download(page, 'Export test');
+    await page.locator('#record').click();
+    await page.getByText('Manage raw recordings').click();
+    const remove = page.getByRole('button', { name: 'Delete ' + name });
+    page.once('dialog', dialog => dialog.dismiss());
+    await remove.click();
+    expect(await readFile(join(root, name), 'utf8')).toBe('private');
+    page.once('dialog', dialog => dialog.accept());
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+    await expect(page.locator('#recordings')).toContainText(other);
+    expect(await readdir(root)).toEqual([other]);
+    await page.locator('#submit').click();
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    expect(await download(page, 'Export test')).toEqual(before);
+  } finally {
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('saved requests display as text and delete locally across reloads', async ({ page, baseURL }) => {
   await page.goto('/');
   const text = 'Review synthetic order <img src=x>';

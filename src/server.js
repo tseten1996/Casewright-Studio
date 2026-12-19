@@ -8,7 +8,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { record } from './record.js';
+import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
 import { validatePlan, validateStep, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo } from './planner.js';
@@ -47,7 +47,7 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder) {
+export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir) {
   let projects;
   const approvals = new Map();
   let running = false;
@@ -133,6 +133,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
+      if (path === '/api/recordings/list') return send(await listRecordings(recordingsDir));
+      if (path === '/api/recordings/delete') {
+        if (data.confirm !== true) fail('Confirm deletion first.');
+        if (recording) fail('Close or cancel the recorder first.', 409);
+        await deleteRecording(data.name, recordingsDir);
+        return send({ deleted: true });
+      }
       if (path === '/api/record/cancel') {
         if (!recording || !data.id || data.id !== recording.id) fail('No matching recording.', 409);
         recording.controller.abort();
@@ -149,7 +156,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         const disconnect = () => controller.abort();
         res.once('close', disconnect);
         try {
-          const result = await record(url === '/demo' ? base + '/demo' : url, launchRecorder, controller.signal);
+          const result = await record(url === '/demo' ? base + '/demo' : url, launchRecorder, controller.signal, recordingsDir);
           if (controller.signal.aborted) return send({ cancelled: true });
           return send(parseRecording(result.source, { sessionId: result.sessionId, start: url }));
         } finally {
