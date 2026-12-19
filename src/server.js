@@ -187,7 +187,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);
-        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue);
+        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue, data.summary);
         approval.savedWorkflow = saved;
         return send(saved);
       }

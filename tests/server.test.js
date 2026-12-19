@@ -500,6 +500,29 @@ test('a completed healthy failure counts even if the faulty run is interrupted',
   assert.deepEqual(runs, { clean: 0, failures: 1, expectedFaultyFailures: 0 });
 });
 
+test('reviewed summaries match requests locally without changing the approved spec', async t => {
+  const { get, post } = await workspace(t);
+  const plan = await get('/sample.json');
+  const save = '/api/knowledge/save';
+  const search = async text => (await post('/api/requests', { text })).matches;
+  await post(save, { plan, summary: 'Reconcile invoices' }, 403);
+  const { token, code } = await post('/api/approve', { plan, reviewed: true });
+  for (const summary of [null, {}, 'x'.repeat(281), 'Use token=abc', 'Notify qa@example.com', 'Call (555) 555-0100'])
+    await post(save, { plan, token, summary }, 400);
+  assert.deepEqual(await post('/api/knowledge/list', {}), []);
+  const first = await post(save, { plan, token, summary: '  Reconcile invoices  ' });
+  assert.deepEqual(await search('INVOICES'), [{ ...first, title: plan.title }]);
+  const approval = await post('/api/approve', { plan, reviewed: true });
+  const next = await post(save, { plan, token: approval.token, id: first.id, summary: 'Track shipments' });
+  assert.deepEqual(await search('invoices'), []);
+  assert.deepEqual(await search('shipments'), [{ ...next, title: plan.title }]);
+  const old = await post('/api/knowledge/read', first);
+  assert.equal(old.summary, 'Reconcile invoices');
+  assert.deepEqual(old.plan, plan);
+  assert.equal(old.spec.code, code);
+  assert.deepEqual(old.spec, (await post('/api/knowledge/read', next)).spec);
+});
+
 test('knowledge versions require fresh matching approval and exclude sensitive data', async t => {
   const { get, post } = await workspace(t);
   const plan = await get('/sample.json');

@@ -56,7 +56,7 @@ const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
-  savedToken, workflowId,
+  savedToken, workflowId, workflowSummary = '',
   token = '',
   code = '',
   version = 0,
@@ -461,6 +461,7 @@ function renderSteps() {
 function load(data, requirement = '', notes = [], keepProject = false) {
   if (!keepProject) {
     workflowId = undefined;
+    workflowSummary = '';
     library.detach();
   }
   $('name').value = data.title;
@@ -791,10 +792,14 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   let selected;
   const chooser = '<label>Workflow<select id="workflow"></select></label>';
   if (saving) {
-    dialog(title, chooser + '<p>Save the approved steps, assertions and spec locally. Use synthetic data only.</p>',
+    dialog(title, chooser +
+      '<label>Workflow summary (optional, 280 characters max)<textarea id="workflow-summary" maxlength="280" rows="3"></textarea></label>' +
+      '<p>Review the summary before saving locally. Leave out secrets and personal data. Use synthetic data only.</p>',
       'Save workflow', async () => {
         const id = $('workflow').value || undefined;
-        const saved = await api('/api/knowledge/save', { id, plan: plan(), token });
+        const summary = $('workflow-summary').value.trim();
+        const saved = await api('/api/knowledge/save', { id, plan: plan(), token, summary });
+        workflowSummary = summary;
         workflowId = saved.id;
         refreshWorkflows();
         savedToken = token;
@@ -810,6 +815,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
         if (!selected) throw new Error('Choose a workflow version first.');
         load(selected.plan);
         workflowId = list.value;
+        workflowSummary = selected.summary;
         showDetails(selected);
       });
   }
@@ -822,7 +828,10 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     list.add(new Option(title + ' · v' + version + ' · ' + id.slice(0, 6), id));
   }
   if (seen.has(selectedId)) list.value = selectedId;
-  if (saving) return;
+  if (saving) {
+    $('workflow-summary').value = workflowSummary;
+    return;
+  }
 
   const history = $('workflow-version');
   const detail = $('workflow-detail');
@@ -846,7 +855,9 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
         [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
-      preview.textContent = [plan.title, plan.url, '', 'Steps',
+      preview.textContent = [plan.title, plan.url,
+        ...(entry.summary ? ['', 'Workflow summary', entry.summary] : []),
+        '', 'Steps',
         ...plan.steps.map((step, i) => (i + 1) + '. ' + describe(step)),
         '', 'Expected outcome', ...expectedOutcome.map(describe),
         '', 'Spec revision (SHA-256)', spec.revision].join('\n');

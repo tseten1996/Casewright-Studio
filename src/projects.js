@@ -61,6 +61,18 @@ export function checkSecret(field, value) {
     fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
 }
 
+function workflowSummary(value = '') {
+  if (typeof value !== 'string' || value.length > 280 || !value.isWellFormed() || value.includes('\0'))
+    fail('Use valid summary text up to 280 characters.');
+  const text = value.trim();
+  checkSecret('Summary', text);
+  const normalized = text.normalize('NFKC');
+  if (hasCredential(normalized) || normalized.split(/\s+/).some(word => sensitive('', word)) ||
+      /\b(?:\d[ .()-]*){9,18}\d\b|\b\d{3}-\d{2}-\d{4}\b/.test(normalized))
+    fail('Remove possible credentials or personal data from the summary.');
+  return text;
+}
+
 function snapshot(data) {
   const plan = validatePlan(data.plan);
   const { requirement, notes } = data;
@@ -268,20 +280,20 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       WHERE version = (SELECT max(version) FROM knowledge WHERE id = k.id)
       ORDER BY rowid DESC`);
     for (const { id, version, title, content } of rows.iterate()) {
-      let plan;
+      let plan, summary;
       try {
         if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
           fail('Invalid workflow identifier.');
         positive(version);
         checkSecret('Workflow identifier', id);
-        plan = decodeKnowledge(content).plan;
+        ({ plan, summary } = decodeKnowledge(content));
         if (plan.title !== title) fail('Workflow title does not match its plan.');
       } catch {
         // Never return untrusted metadata or stored code for an invalid entry.
         skipped++;
         continue;
       }
-      const fields = [title];
+      const fields = [title, summary];
       for (const step of plan.steps) {
         fields.push(step.locator.name);
         if (step.action === 'text') fields.push(step.value);
@@ -310,7 +322,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return createHash('sha256').update(code).digest('hex');
   }
 
-  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }, issue) {
+  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }, issue, summary) {
     const plan = knowledgePlan(input);
     const code = compilePlan(plan);
     const spec = {
@@ -318,7 +330,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       revision: specRevision(code),
       code,
     };
-    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec, runs, issue });
+    const content = JSON.stringify({
+      plan, summary: workflowSummary(summary), expectedOutcome: expectedOutcome(plan), spec, runs, issue,
+    });
     const create = id === undefined;
     if (create) id = randomUUID();
     if (typeof id !== 'string') fail('Choose a workflow.');
@@ -353,9 +367,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
   }
 
   function decodeKnowledge(content) {
-    const { plan, spec, expectedOutcome, issue, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
+    const { plan, summary, spec, expectedOutcome, issue, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
     if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
-    return { plan: knowledgePlan(plan), spec, expectedOutcome, issue, runs };
+    return { plan: knowledgePlan(plan), summary: workflowSummary(summary), spec, expectedOutcome, issue, runs };
   }
 
   return { request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
