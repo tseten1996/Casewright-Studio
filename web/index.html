@@ -107,11 +107,12 @@
               ><button id="ai" class="soft" data-icon="spark">Draft with AI</button>
             </div>
           </section>
-          <section class="card steps">
+          <section class="card steps" aria-labelledby="steps-heading">
             <div class="row between">
-              <h2>Test steps <span id="total"></span></h2>
+              <h2 id="steps-heading">Test steps <span id="total"></span></h2>
               <button id="add" data-icon="plus" class="link small">Add step</button>
             </div>
+            <div id="record-status" role="status" tabindex="-1">Not recording</div>
             <div id="notes" hidden></div>
             <ol id="steps"></ol>
           </section>
