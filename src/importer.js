@@ -1,6 +1,8 @@
 // Recording input is data. Never import, transpile or run it.
 import ts from 'typescript';
-import { roles, validateUrl } from './plan.js';
+import { randomUUID } from 'node:crypto';
+import { sensitive } from './sensitive.js';
+import { roles, validateUrl, recordingEnvironment } from './plan.js';
 
 const targets = new Map([
   ['getByRole', 'role'],
@@ -56,19 +58,6 @@ function unpack(node) {
     method: node.expression.name.text,
     args: node.arguments,
   };
-}
-
-// Heuristic only. Use synthetic data even when recording on a private device.
-export function sensitive(name, value) {
-  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return (
-    /password|passwd|passphrase|passcode|pwd|token|secret|apikey|privatekey|authcode|securitycode|verificationcode|onetime|otp|mfacode|2facode|creditcard|cardnumber|cardno|cvv|cvc|socialsecurity|ssn|bankaccount|routingnumber|email|phone|dateofbirth/.test(
-      key,
-    ) ||
-    /^(pin|dob|pan|cc|card|codepin)$/.test(key) ||
-    /^(?:bearer |basic |sk-[a-z0-9_-]{12}|gh[pousr]_|github_pat_|eyJ[\w-]+\.[\w-]+\.)/i.test(value) ||
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}-\d{2}-\d{4}$|^(?:\d[ -]?){13,19}$/.test(value)
-  );
 }
 
 function startUrl(node, warnings) {
@@ -226,7 +215,7 @@ function checkImport(node) {
   }
 }
 
-export function parseRecording(source) {
+export function parseRecording(source, { sessionId = randomUUID(), start = '' } = {}) {
   if (typeof source !== 'string' || source.length > 200_000) {
     throw new Error('Line 1: Provide at most 200,000 characters of recording source.');
   }
@@ -275,5 +264,16 @@ export function parseRecording(source) {
     }
   }
   if (!steps.length && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
+  // Identify repeated targets within this session without retaining any locator text or values.
+  const environment = recordingEnvironment(start || url);
+  const targetsSeen = new Map();
+  for (const step of steps) {
+    const key = JSON.stringify(step.locator);
+    if (!targetsSeen.has(key)) targetsSeen.set(key, targetsSeen.size + 1);
+    step.provenance = {
+      sessionId, environment, action: step.action,
+      target: step.locator.role ?? step.locator.by, targetId: targetsSeen.get(key),
+    };
+  }
   return { title: wrapped?.title ?? '', url, steps, warnings: [...warnings] };
 }

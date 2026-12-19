@@ -20,7 +20,8 @@ export async function record(start, launch = spawn) {
     throw new Error('Use a plain HTTP(S) URL with no credentials, query or fragment.');
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const file = directory + 'recording-' + randomUUID() + '.ts';
+  const sessionId = randomUUID();
+  const file = directory + 'recording-' + sessionId + '.ts';
   // Keep the original descriptor so a replaced path cannot redirect the import.
   const output = await open(file, 'wx+', 0o600);
   try {
@@ -33,7 +34,7 @@ export async function record(start, launch = spawn) {
     const child = launch(process.execPath, args, { stdio: 'inherit', shell: false, env });
     const [code] = await once(child, 'close');
     if (code !== 0) throw new Error('Playwright recording failed. Check the recorder and try again.');
-    if (!standalone) return await output.readFile('utf8');
+    if (!standalone) return { sessionId, source: await output.readFile('utf8') };
   } finally {
     await output.close();
   }

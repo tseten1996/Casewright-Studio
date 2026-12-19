@@ -34,6 +34,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
 | `steps[].action` | One operation from the table below. |
+| `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
 | `steps[].locator` | One supported locator. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 

@@ -1,7 +1,7 @@
 // Optional provider adapter. No network calls occur until draftPlan is requested.
 import { comparisonObservation } from './observations.js';
 import { roles, validatePlan, validateStep, validateUrl } from './plan.js';
-import { sensitive } from './importer.js';
+import { sensitive } from './sensitive.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 const TIMEOUT_MS = 45_000;
@@ -85,9 +85,9 @@ function prepare(input, key) {
       'Check the target URL and remove invalid, sensitive or redacted steps before drafting.',
     );
   }
-  const prompt = { requirement: requirement.trim(), path, steps: prefix };
+  const prompt = { requirement: requirement.trim(), path, steps: prefix.map(({ provenance, ...step }) => step) };
   checkData(prompt, key);
-  return { url, prompt };
+  return { url, prompt, prefix };
 }
 
 async function readContent(response) {
@@ -131,6 +131,7 @@ function parseDraft(content, url, prefix, key, revisionInput) {
     throw new Error();
   if (!Array.isArray(draft.append) || draft.append.length + prefix.length > 80) throw new Error();
   if (revisionInput) draft.title = revisionInput.title;
+  if (draft.append.some(step => Object.hasOwn(step, 'provenance'))) throw new Error();
   checkData(draft, key);
   const steps = [...prefix, ...draft.append.map(safeStep)];
   const plan = validatePlan({ title: draft.title, url, steps });
@@ -142,7 +143,7 @@ export async function draftPlan(input, revision = false, onRequest) {
   if (!config)
     throw new Error('Planner disabled. Configure MODEL_BASE_URL and MODEL_NAME on the server.');
   const { endpoint, model, key } = config;
-  const { url, prompt } = prepare(input, key);
+  const { url, prompt, prefix } = prepare(input, key);
   if (revision) prompt.observation = comparisonObservation(prompt.steps);
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let content;
@@ -174,7 +175,7 @@ export async function draftPlan(input, revision = false, onRequest) {
     );
   }
   try {
-    const draft = parseDraft(content, url, prompt.steps, key, revision ? input : null);
+    const draft = parseDraft(content, url, prefix, key, revision ? input : null);
     if (revision) {
       const added = draft.plan.steps.slice(prompt.steps.length);
       if (!added.length || added.some(step => !['visible', 'checked', 'count', 'text', 'value'].includes(step.action)))

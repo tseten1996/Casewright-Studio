@@ -45,6 +45,14 @@ test('a codegen import can be extended and saved, then reopened without approval
   await page.locator('#file').setInputFiles('examples/recording.txt');
   await page.locator('#submit').click();
   await expect(page.locator('#steps li')).toHaveCount(2);
+  const sources = page.locator('#steps .provenance');
+  await expect(sources).toHaveCount(2);
+  const original = await sources.allTextContents();
+  expect(original[0]).toContain('http://127.0.0.1:4317');
+  await page.locator('[data-edit="0"]').click();
+  await page.locator('#loc').fill('Submit');
+  await page.locator('#submit').click();
+  await expect(sources).toHaveText(original);
   await page.locator('#add').click();
   await page.locator('#action').selectOption('count');
   await page.locator('#role').selectOption('listitem');
@@ -68,6 +76,13 @@ test('a codegen import can be extended and saved, then reopened without approval
   await expect(page.locator('#preview')).toContainText('toHaveCount(2)');
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#goal')).toHaveValue('Require a new count.');
+  await expect(sources).toHaveText(original);
+  await expect(page.locator('#steps li').nth(1).locator('.provenance')).toHaveCount(0);
+  await page.locator('[data-down="0"]').click();
+  await page.locator('[data-down="1"]').click();
+  await expect(sources).toHaveText([original[1], original[0]]);
+  await page.locator('[data-trash="2"]').click();
+  await expect(sources).toHaveText([original[1]]);
   await expect(page.locator('#runs')).toContainText('your own app');
 });
 
@@ -400,6 +415,11 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     await expect(page.locator('#toast')).toContainText('imported as a draft');
     await expect(page.locator('#target')).toHaveValue('/demo');
     await expect(page.locator('#steps li')).toHaveCount(2);
+    const session = file.match(/recording-([a-f0-9-]+)\.ts$/)[1];
+    await expect(page.locator('#steps .provenance')).toContainText([
+      'Recorded · /demo · Click · button #1 · Session ' + session,
+      'Session ' + session,
+    ]);
     await expect(page.locator('#badge')).toHaveText('Draft');
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#good')).toBeDisabled();

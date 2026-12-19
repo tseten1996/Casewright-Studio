@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { sensitive } from './importer.js';
+import { sensitive } from './sensitive.js';
 import { validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
