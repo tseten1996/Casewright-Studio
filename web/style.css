@@ -723,3 +723,49 @@ dialog {
 }
 
 .review { flex-wrap: wrap; }
+
+.workflows {
+  grid-column: 1 / -1;
+}
+#workflow-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  max-height: 34vh;
+  overflow: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+#workflow-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+#workflow-list span {
+  color: var(--accent);
+  font-size: 12px;
+}
+#workflow-list small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+@media (min-width: 1100px) {
+  .frame {
+    max-width: 1520px;
+  }
+  .layout {
+    grid-template-columns: minmax(210px, 0.55fr) minmax(0, 0.96fr) minmax(0, 1.1fr);
+  }
+  .workflows {
+    grid-column: 1;
+    padding: 16px;
+  }
+  #workflow-list {
+    max-height: 65vh;
+  }
+}

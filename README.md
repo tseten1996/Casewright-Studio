@@ -44,6 +44,10 @@ Create or import a plan with a matching start URL such as `http://127.0.0.1:3000
 
 Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
 
+## Review saved workflows
+
+**Saved workflows** lists the latest revision of each local project and the latest version of each knowledge-base entry. Select a row to review its history without replacing your work, approving a test, exporting a file or starting a run. Each row shows the saved status and any [GitHub issue](docs/runner.md#github-history-for-failed-runs) recorded for that version. Browsing the list makes no GitHub requests.
+
 ## Save an approved workflow
 
 After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.

@@ -156,13 +156,18 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     }
   }
 
-  function request(action, data, review = 'Draft') {
+  function summaries(sql) {
+    return db.prepare(sql).all().map(({ issue, ...row }) =>
+      issue ? { ...row, issue: JSON.parse(issue) } : row);
+  }
+
+  function request(action, data, review = 'Draft', issue) {
     if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
       fail('Unknown project action.', 404);
     if (action === 'list') {
-      return { projects: db.prepare(`SELECT ${fields} FROM revisions AS r
+      return { projects: summaries(`SELECT ${fields}, content -> 'issue' AS issue FROM revisions AS r
         WHERE revision = (SELECT max(revision) FROM revisions WHERE id = r.id)
-        ORDER BY saved DESC, id`).all() };
+        ORDER BY saved DESC, id`) };
     }
     const create = action === 'save' && data.id === undefined;
     const id = create ? randomUUID() : data.id;
@@ -184,6 +189,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
         const restoredFrom = action === 'restore' ? positive(data.revision) : null;
         if (restoredFrom && restoredFrom >= head) fail('Choose an earlier revision.');
         const content = snapshot(restoredFrom ? read(id, restoredFrom) : data);
+        if (issue) content.issue = issue;
         const revision = (head ?? 0) + 1;
         db.prepare('INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?)').run(
           id, revision, content.plan.title, new Date().toISOString(), restoredFrom,
@@ -247,7 +253,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return createHash('sha256').update(code).digest('hex');
   }
 
-  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }) {
+  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }, issue) {
     const plan = knowledgePlan(input);
     const code = compilePlan(plan);
     const spec = {
@@ -255,7 +261,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       revision: specRevision(code),
       code,
     };
-    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec, runs });
+    const content = JSON.stringify({ plan, expectedOutcome: expectedOutcome(plan), spec, runs, issue });
     const create = id === undefined;
     if (create) id = randomUUID();
     if (typeof id !== 'string') fail('Choose a workflow.');
@@ -272,8 +278,13 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       WHERE id = ? AND version = ?`).run(JSON.stringify(runs), id, version);
   }
 
+  function linkIssue({ id, version }, issue) {
+    db.prepare(`UPDATE knowledge SET content = json_set(content, '$.issue', json(?))
+      WHERE id = ? AND version = ?`).run(JSON.stringify(issue), id, version);
+  }
+
   function listKnowledge() {
-    return db.prepare('SELECT id, version, title FROM knowledge ORDER BY rowid DESC').all();
+    return summaries(`SELECT id, version, title, content -> 'issue' AS issue FROM knowledge ORDER BY rowid DESC`);
   }
 
   function readKnowledge({ id, version }) {
@@ -286,5 +297,5 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return { plan: knowledgePlan(plan), spec, expectedOutcome, runs };
   }
 
-  return { request, submitRequest, saveKnowledge, updateRuns, listKnowledge, readKnowledge, close: () => db.close() };
+  return { request, submitRequest, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }
