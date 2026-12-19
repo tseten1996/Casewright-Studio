@@ -549,12 +549,20 @@ test('browse earlier approved workflows and download their original spec', async
       ]) {
         await page.locator('#' + button).click();
         await expect(page.locator('#report')).toContainText(outcome, { timeout: 28000 });
+        await expect(page.locator('#workflow-confidence')).toHaveText('Confidence: ' + score);
         await page.locator('#knowledge').click();
         await expect(page.locator('#workflow-detail')).toContainText('Confidence: ' + score);
         await page.keyboard.press('Escape');
       }
     }
   }
+  await page.route('**/api/knowledge/read', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (route.request().postDataJSON().version === 1)
+      json.issue = { repo: 'org/app', number: 42, title: '<img src=x> Drivers' };
+    await route.fulfill({ response, json });
+  });
   await page.reload();
   const row = page.locator('#workflow-list button').filter({ hasText: 'Approved · Knowledge base' });
   await expect(row).toHaveCount(1);
@@ -573,6 +581,23 @@ test('browse earlier approved workflows and download their original spec', async
   const code = await readFile(await (await getting).path(), 'utf8');
   expect(code).toContain('toHaveCount(0)');
   await expect(detail).toContainText(createHash('sha256').update(code).digest('hex'));
+  const panel = page.getByRole('region', { name: 'Workflow details' });
+  await page.getByRole('button', { name: 'Open as draft' }).click();
+  await expect(panel).toContainText('org/app#42 · <img src=x> Drivers');
+  await expect(panel.getByRole('link')).toHaveAttribute('href', 'https://github.com/org/app/issues/42');
+  await expect(panel.locator('img')).toHaveCount(0);
+  await expect(panel).toContainText('Confidence: 50%');
+  await expect(panel).toContainText('toHaveCount(0)');
+  await row.click();
+  await expect(detail).toContainText('Not enough history');
+  await page.locator('#content input[type=checkbox]').check();
+  await page.getByRole('button', { name: 'Open as draft' }).click();
+  await expect(panel).toContainText('No GitHub issue linked');
+  await expect(panel).toContainText('Not enough history');
+  await expect(panel.locator('.line').first()).toBeVisible();
+  await expect(panel).not.toContainText('toHaveCount(0)');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#badge')).toHaveText('Draft');
 });
 
@@ -668,4 +693,20 @@ projectTest('saved workflows show literal titles and open the selected project f
   await expect(page.locator('#name')).toHaveValue('Other');
   await expect(page.locator('#badge')).toHaveText('Draft');
   expect(requests).toEqual(['/api/projects/list', '/api/projects/history', '/api/projects/read']);
+  await page.route('**/api/projects/open', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.issue = { repo: 'org/app', number: 17, title: '<img src=x> registration' };
+    json.runs = { clean: 3, failures: 1 };
+    await route.fulfill({ response, json });
+  });
+  await page.getByRole('button', { name: 'Open project' }).click();
+  const panel = page.getByRole('region', { name: 'Workflow details' });
+  await expect(panel).toContainText('org/app#17 · <img src=x> registration');
+  await expect(panel).toContainText('Confidence: 75%');
+  await expect(panel.locator('#preview')).toContainText('Drivers <b>test</b>');
+  await expect(panel.locator('#preview b, img')).toHaveCount(0);
+  await page.locator('#name').fill('Edited');
+  await expect(panel).toContainText('No GitHub issue linked');
+  await expect(panel).toContainText('Not enough history');
 });

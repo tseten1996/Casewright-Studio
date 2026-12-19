@@ -118,32 +118,38 @@
           </section>
         </div>
         <div class="stack right">
-          <section class="card output">
-            <div class="row between">
-              <h2>Playwright preview</h2>
-              <span class="badge" id="badge">Draft</span>
-            </div>
-            <div class="editor">
-              <div class="row between tab">
-                <span><b>TS</b> <span id="filename">scenario.spec.ts</span></span
-                ><button
-                  id="copy"
-                  class="plain"
-                  title="Copy approved code"
-                  aria-label="Copy approved code"
-                  data-icon="copy"
-                  disabled
-                ></button>
+          <div class="card output">
+            <section aria-label="Workflow details">
+              <div class="row between">
+                <h2>Playwright preview</h2>
+                <span class="badge" id="badge">Draft</span>
               </div>
-              <pre id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
-            </div>
+              <div class="workflow-meta">
+                <div id="workflow-issue"></div>
+                <div id="workflow-confidence"></div>
+              </div>
+              <div class="editor">
+                <div class="row between tab">
+                  <span><b>TS</b> <span id="filename">scenario.spec.ts</span></span
+                  ><button
+                    id="copy"
+                    class="plain"
+                    title="Copy approved code"
+                    aria-label="Copy approved code"
+                    data-icon="copy"
+                    disabled
+                  ></button>
+                </div>
+                <pre id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
+              </div>
+            </section>
             <div class="row between review">
               <button class="plain" id="save" data-icon="file">Save plan</button
               ><button class="primary" id="approve" data-icon="check" disabled>Approve test</button
               ><button id="save-spec" hidden>Save to folder</button
               ><button id="export" class="primary" data-icon="download" hidden>Export test</button>
             </div>
-          </section>
+          </div>
           <section id="runs" class="card">
             <div class="row between">
               <h2>Test runs</h2>

@@ -150,7 +150,8 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     if (!row) fail('Revision not found. Reopen Projects.', 404);
     const { content, ...metadata } = row;
     try {
-      return { ...metadata, ...snapshot(JSON.parse(content)) };
+      const saved = JSON.parse(content);
+      return { ...metadata, ...snapshot(saved), issue: saved.issue, runs: saved.runs };
     } catch {
       fail('This revision contains invalid or sensitive data. Choose another revision.');
     }
@@ -161,7 +162,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       issue ? { ...row, issue: JSON.parse(issue) } : row);
   }
 
-  function request(action, data, review = 'Draft', issue) {
+  function request(action, data, review = 'Draft', issue, runs) {
     if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
       fail('Unknown project action.', 404);
     if (action === 'list') {
@@ -190,6 +191,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
         if (restoredFrom && restoredFrom >= head) fail('Choose an earlier revision.');
         const content = snapshot(restoredFrom ? read(id, restoredFrom) : data);
         if (issue) content.issue = issue;
+        if (runs) content.runs = runs;
         const revision = (head ?? 0) + 1;
         db.prepare('INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?)').run(
           id, revision, content.plan.title, new Date().toISOString(), restoredFrom,
@@ -326,9 +328,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
   }
 
   function decodeKnowledge(content) {
-    const { plan, spec, expectedOutcome, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
+    const { plan, spec, expectedOutcome, issue, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
     if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
-    return { plan: knowledgePlan(plan), spec, expectedOutcome, runs };
+    return { plan: knowledgePlan(plan), spec, expectedOutcome, issue, runs };
   }
 
   return { request, submitRequest, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };

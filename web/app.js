@@ -250,7 +250,7 @@ function sync() {
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
-  $('record').disabled = $('projects').disabled = busy;
+  $('record').disabled = $('projects').disabled = $('knowledge').disabled = busy;
   $('workflow-list').inert = busy;
   $('copy').disabled = !approved;
   $('badge').textContent = approved ? 'Approved' : 'Draft';
@@ -269,7 +269,37 @@ function sync() {
       : 'For your own app, export the approved test or restart Studio with CASEWRIGHT_APP_ORIGIN set to your local test server (http://127.0.0.1:PORT).';
   $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
 }
+function issueLabel(issue) {
+  return issue
+    ? issue.repo + '#' + issue.number + (issue.title ? ' · ' + issue.title : '')
+    : 'No GitHub issue linked';
+}
+
+function confidenceLabel({ clean, failures } = { clean: 0, failures: 0 }) {
+  const total = clean + failures;
+  return total
+    ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}`
+    : 'Confidence: Not enough history';
+}
+
+function showDetails({ history, issue = history?.issue, runs } = {}) {
+  const container = $('workflow-issue');
+
+  if (issue && /^[\w-]+\/[\w.-]+$/.test(issue.repo) && Number.isSafeInteger(issue.number) && issue.number > 0) {
+    const link = document.createElement('a');
+    link.href = 'https://github.com/' + issue.repo + '/issues/' + issue.number;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = issueLabel(issue);
+    container.replaceChildren(link);
+  } else {
+    container.textContent = issueLabel(issue);
+  }
+  $('workflow-confidence').textContent = confidenceLabel(runs);
+}
+
 function changed() {
+  showDetails();
   const current = ++version;
   library.changed();
   code = '';
@@ -649,6 +679,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     marker.textContent = 'No workflows yet. Approve a test and choose Save to knowledge base.';
     return;
   }
+  let selected;
   const chooser = '<label>Workflow<select id="workflow"></select></label>';
   if (saving) {
     dialog(title, chooser + '<p>Save the approved steps, assertions and spec locally. Use synthetic data only.</p>',
@@ -663,7 +694,15 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       });
   } else {
     dialog(title, chooser + '<label>Version<select id="workflow-version"></select></label>' +
-      '<div id="workflow-detail"></div>');
+      '<div id="workflow-detail"></div>' +
+      '<p>Opening replaces the current plan and resets approval. Save unsaved changes first.</p>' +
+      (library.dirty() ? '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>' : ''),
+      'Open as draft', () => {
+        if (!selected) throw new Error('Choose a workflow version first.');
+        load(selected.plan);
+        workflowId = list.value;
+        showDetails(selected);
+      });
   }
   const list = $('workflow');
   if (saving) list.add(new Option('New entry', ''));
@@ -685,17 +724,15 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   history.onchange = async () => {
     const current = ++ticket;
     release();
+    selected = undefined;
+    $('submit').disabled = true;
     detail.textContent = 'Loading…';
     try {
       const entry = await api('/api/knowledge/read', { id: list.value, version: Number(history.value) });
       if (current !== ticket || !detail.isConnected || !$('dialog').open) return;
       const { plan, expectedOutcome, spec, runs } = entry;
-      const { clean, failures } = runs;
-      const total = clean + failures;
       const confidence = document.createElement('p');
-      confidence.textContent = total
-        ? `Confidence: ${Math.round(100 * clean / total)}% · ${clean} clean run${clean === 1 ? '' : 's'} · ${failures} failure${failures === 1 ? '' : 's'}`
-        : 'Confidence: Not enough history';
+      confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value }) =>
         [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
           .filter(Boolean).join(' · ');
@@ -710,6 +747,8 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       link.download = spec.file;
       link.textContent = 'Download ' + spec.file;
       detail.replaceChildren(confidence, preview, link);
+      selected = entry;
+      $('submit').disabled = false;
     } catch (error) {
       if (current === ticket) detail.textContent = error.message;
     }
@@ -723,7 +762,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   list.onchange();
 }
 
-const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows });
+const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails });
 
 let listRequest = 0;
 async function refreshWorkflows() {
@@ -744,9 +783,7 @@ async function refreshWorkflows() {
       const state = document.createElement('span');
       state.textContent = status;
       const link = document.createElement('small');
-      link.textContent = issue
-        ? issue.repo + '#' + issue.number + (issue.title ? ' · ' + issue.title : '')
-        : 'No GitHub issue linked';
+      link.textContent = issueLabel(issue);
       button.append(name, state, link);
       rows.append(button);
     }
@@ -931,6 +968,7 @@ async function runApplication(input) {
   try {
     const data = await api('/api/local', input);
     if (current !== version) return;
+    showDetails(data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
@@ -967,6 +1005,7 @@ async function run(faulty, compare = false) {
       ? await api('/api/compare', { plan: plan(), token })
       : await api('/api/run', { plan: plan(), token, faulty });
     if (current !== version) return;
+    showDetails(data);
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =
