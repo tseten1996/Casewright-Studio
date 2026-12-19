@@ -293,6 +293,7 @@ function example() {
     sample,
     'Click Add driver with the license number blank. Show “Enter a license number” and keep the driver list empty.',
   );
+  library.markClean();
 }
 function replace(title, fn) {
   dialog(

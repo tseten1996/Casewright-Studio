@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sensitive } from './importer.js';
@@ -19,15 +19,39 @@ function snapshot(data) {
   }
   const result = { plan, requirement, notes };
   const key = process.env.MODEL_API_KEY?.trim();
-  const text = [plan.title, decodeURIComponent(plan.url), requirement, notes];
-  for (const { action, locator, value = '' } of plan.steps) {
-    text.push(locator.name, value);
-    const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
-    if (sensitive(field, value.trim())) fail('Remove sensitive inputs before saving.');
+  const secret = /\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:Bearer|Basic)\s+[\w.-]+|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i;
+  const assignment = /(?:password|token|secret|api[-_]?key)\s*[:=]\s*\S{8,}/i;
+  function check(field, value, prose = true) {
+    if ((key && value.includes(key)) || secret.test(value) || (prose && assignment.test(value)))
+      fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
   }
-  const secret = /\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:Bearer|Basic)\s+[\w.-]+|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)|(?:password|token|secret|api[-_]?key)\s*[:=/]\s*\S/i;
-  if (text.some(value => (key && value.includes(key)) || secret.test(value)))
-    fail('Remove secrets or redacted data before saving.');
+  check('Title', plan.title);
+  check('Requirement', requirement);
+  check('Notes', notes);
+  let url;
+  try {
+    url = decodeURIComponent(plan.url);
+  } catch {
+    fail('Start URL contains invalid percent encoding. Check the address before saving.');
+  }
+  check('Start URL', plan.url, false);
+  check('Start URL', url, false);
+  // Check credential-bearing path segments separately from ordinary route names.
+  const path = url.replace(/^https?:\/\/[^/]+/i, '');
+  if (/\/(?:access[-_]?token|token|secret|password)[:=/]\S/i.test(path)
+    || /\/api[-_]?key[:=/](?!new\/?$)\S/i.test(path)
+    || /\/(?:reset[-_]?password|magic[-_]?link)\/(?!confirm\/?$)\S/i.test(path)
+    || path.split('/').some(segment => sensitive('', segment)))
+    fail('Start URL contains a possible credential. Use a test URL without secrets.');
+  for (const [i, { action, locator, value = '' }] of plan.steps.entries()) {
+    const label = 'Step ' + (i + 1);
+    check(label + ' locator', locator.name);
+    check(label + ' value', value);
+    const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
+    if (sensitive(field, ''))
+      fail(label + ' targets a sensitive field. Projects exclude email and phone fields even with synthetic values.');
+    if (sensitive('', value.trim())) fail(label + ' contains a sensitive value. Replace it before saving.');
+  }
   return result;
 }
 
@@ -41,6 +65,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   try {
+    if (file !== ':memory:') chmodSync(file, 0o600);
     db.exec('PRAGMA busy_timeout = 2000; PRAGMA secure_delete = ON;');
     const version = db.prepare('PRAGMA user_version').get().user_version;
     if (version === 0) {
@@ -72,6 +97,8 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
   }
 
   function request(action, data, review = 'Draft') {
+    if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
+      fail('Unknown project action.', 404);
     if (action === 'list') {
       return { projects: db.prepare(`SELECT ${fields} FROM revisions AS r
         WHERE revision = (SELECT max(revision) FROM revisions WHERE id = r.id)
@@ -82,8 +109,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) fail('Choose a project.');
     if (action === 'history')
       return { revisions: db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id) };
-    if (action === 'read') return read(id, data.revision);
-    if (!['save', 'restore', 'delete'].includes(action)) fail('Unknown project action.', 404);
+    if (action === 'read' || action === 'open') return read(id, data.revision);
 
     db.exec('BEGIN IMMEDIATE');
     try {

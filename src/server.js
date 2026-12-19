@@ -104,7 +104,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner) {
             review = approval.result || 'Approved';
         }
         projects ??= openProjects(projectFile);
-        return send(projects.request(action, data, review));
+        const result = projects.request(action, data, review);
+        // History previews leave the current editor intact. An actual switch retires its token.
+        if (action === 'open' || action === 'restore') approvals.delete(data.token);
+        return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
       if (path === '/api/import') {
