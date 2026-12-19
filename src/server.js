@@ -1,7 +1,7 @@
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
-import { destination, saveSpec } from './spec-save.js';
+import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
@@ -101,6 +101,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         projects ??= openProjects(projectFile);
         return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
       }
+      if (path === '/api/requests/list' || path === '/api/requests/delete') {
+        projects ??= openProjects(projectFile);
+        return send(path === '/api/requests/list' ? projects.listRequests() : projects.deleteRequest(data));
+      }
       if (path === '/api/requests' || path === '/api/requests/compose') {
         projects ??= openProjects(projectFile);
         return send(path === '/api/requests' ? projects.submitRequest(data.text)
@@ -174,7 +178,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -187,10 +191,11 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/folders') return send(await listFolders(data.folder));
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);
-        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue);
+        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue, data.summary);
         approval.savedWorkflow = saved;
         return send(saved);
       }
@@ -208,17 +213,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           }
           const confirmation = randomUUID();
           approval.save = { target, confirmation };
-          const { createProject, files, testsId } = target.setup;
-          return send({ path: target.path, confirmation, diff, createProject, files, createTests: !testsId });
+          const { createProject, canInitGit, files, testsId } = target.setup;
+          return send({ path: target.path, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
         }
         const pending = approval.save;
         if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
-            (pending.target.setup.createProject && data.createProject !== true))
+            (pending.target.setup.createProject && data.createProject !== true) ||
+            (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
         if (Boolean(pending.target.existing) !== (data.replace === true))
           fail('Review and confirm replacement of the existing spec.', 409);
         delete approval.save;
-        await saveSpec(pending.target, code, base);
+        await saveSpec(pending.target, code, base, data.initGit === true);
         return send({ path: pending.target.path });
       }
       // Only this approval can save or update its workflow version.
@@ -269,16 +275,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (plan.url !== '/demo') fail('This action is only available for the bundled demo.', 403);
-      if (path === '/api/revise') {
+      if (path === '/api/revise' || path === '/api/agent') {
         if (!approval.missed || data.consent !== true)
           fail('Compare both builds and review the model request first.', 403);
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
-          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, () => {
+          const consumeRevision = () => {
             approval.missed = false;
             revisionConsumed = true;
-          }));
+          };
+          if (path === '/api/agent') {
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            res.once('close', cancel);
+            try {
+              const { proposeCheck } = await import('./agent.js');
+              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision }));
+            } finally {
+              res.off('close', cancel);
+            }
+          }
+          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, consumeRevision));
         } finally {
           planning = false;
         }
@@ -314,7 +332,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       const internal = Boolean(error.code) || error instanceof TypeError || error instanceof RangeError;
       send(
         {
-          ...(path === '/api/revise' ? { revisionConsumed } : {}),
+          ...(path === '/api/revise' || path === '/api/agent' ? { revisionConsumed } : {}),
           error: internal
             ? 'Could not complete that operation. Check your input and local setup.'
             : error.message,

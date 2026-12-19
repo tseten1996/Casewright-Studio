@@ -6,6 +6,8 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 ![Casewright Studio showing a test plan, the generated Playwright code and the sample test runner](docs/studio.png)
 
+[Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
+
 ## Start locally
 
 Use Node.js 22.15 or later and npm. From the project directory, run
@@ -17,6 +19,8 @@ npm start
 ```
 
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address printed in the terminal if you set a different `PORT`. The example works without a model or account.
+
+[Write your first Studio test](docs/tutorial.md) to build the sample from scratch, approve and export it, compare both builds and review the saved workflow.
 
 ## Catch a bug in the sample form
 
@@ -50,11 +54,13 @@ Each run starts a fresh Chromium session. Use a self-contained build with synthe
 
 ## Save an approved workflow
 
-After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
+After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow. Add or edit the optional **Workflow summary** (up to 280 characters). Describe the business process without secrets or personal data. Review the summary and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.
 
-Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
+Open **Saved requests** under the request form to see local submissions newest first. Choose **Delete request** and confirm to remove one submission. Browsing and deleting stay local and leave the current plan unchanged.
 
-Open **Knowledge base** and choose a workflow and version to inspect its start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
+Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, summaries, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
+
+Open **Knowledge base** and choose a workflow and version to inspect its summary, start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
 
 **Confidence** is the percentage of completed runs that passed, rounded to the nearest whole percent. Each version counts clean runs and failures under its own approval, including runs before saving. Each build counts separately. When the healthy build passes and the faulty build fails in the same comparison, the expected faulty-build failure is shown separately and excluded from the percentage. Standalone failures still count. Cancelled runs do not count. Versions without recorded results show **Not enough history**.
 
@@ -77,9 +83,9 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 
 End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 
-After approval, choose **Save to folder** and enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then confirm the save into `tests/`. Studio uses the same filename and TypeScript as **Export test**. Studio applies the same sensitive-data checks as saved projects. If the spec already exists, review the diff (− saved lines, + approved lines). Choose **Replace spec** to update it or **Cancel** to leave it unchanged. If the file changes after review, review the path again.
+After approval, choose **Save to folder** and select **Browse folders**. Navigate from your home folder and select **Use this folder**, or enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then confirm the save into `tests/`. Studio uses the same filename and TypeScript as **Export test**. Studio applies the same sensitive-data checks as saved projects. If the spec already exists, review the diff (− saved lines, + approved lines). Choose **Replace spec** to update it or **Cancel** to leave it unchanged. If the file changes after review, review the path again.
 
-Studio recognizes a Playwright config file or an `@playwright/test` dependency in package.json. Otherwise, **Create project and save** adds a `playwright.config.ts` pointing to Studio’s current loopback URL and a `package.json` if missing. To run the saved example, keep Studio running on that port, install the project dependencies and Chromium if needed, then run `npx playwright test` in the new folder. Studio creates the tests directory if needed. Existing manifests stay unchanged, so you may need to add `@playwright/test` yourself. Studio never runs an initializer, installs dependencies, commits, or pushes during export.
+Studio recognizes a Playwright config file or an `@playwright/test` dependency in package.json. Otherwise, **Create project and save** adds a `playwright.config.ts` pointing to Studio’s current loopback URL and a `package.json` if missing. To run the saved example, keep Studio running on that port, install the project dependencies and Chromium if needed, then run `npx playwright test` in the new folder. Studio creates the tests directory if needed. Existing manifests stay unchanged, so you may need to add `@playwright/test` yourself. When creating a project outside an existing repository, select **Initialize a Git repository in this folder** to run Git during the confirmed save. Leave it unchecked to skip Git. Studio never installs dependencies, commits, pushes or changes remotes during export.
 
 ## Scope and privacy
 

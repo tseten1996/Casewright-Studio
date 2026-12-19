@@ -16,8 +16,10 @@
     "record": "node src/record.js"
   },
   "dependencies": {
+    "@openai/agents-core": "^0.24.0",
     "@playwright/test": "1.62.1",
     "diff": "^9.0.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "zod": "^4.6.7"
   }
 }

@@ -38,6 +38,8 @@ const escapeHTML = (s) =>
   );
 const actions = {
   click: 'Click',
+  dblclick: 'Double-click',
+  hover: 'Hover',
   fill: 'Fill',
   press: 'Press',
   check: 'Check',
@@ -56,7 +58,7 @@ const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
-  savedToken, workflowId,
+  savedToken, workflowId, workflowSummary = '',
   token = '',
   code = '',
   version = 0,
@@ -90,14 +92,59 @@ async function api(route, data) {
 const requestInput = $('request');
 const requestStatus = $('request-status');
 const requestMatches = $('request-matches');
-requestInput.oninput = () => {
+const savedRequests = $('saved-requests');
+const historyList = $('request-history');
+let historyVersion = 0;
+let displayedRequest;
+function clearRequestResult() {
+  displayedRequest = undefined;
   requestMatches.replaceChildren();
   requestStatus.textContent = '';
-};
+}
+savedRequests.ontoggle = refreshRequests;
+async function refreshRequests() {
+  const version = ++historyVersion;
+  if (!savedRequests.open) return;
+  historyList.textContent = 'Loading requests…';
+  try {
+    const { requests } = await api('/api/requests/list', {});
+    if (version !== historyVersion) return;
+    historyList.textContent = requests.length ? '' : 'No saved requests.';
+    for (const request of requests) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const text = document.createElement('p');
+      text.textContent = request.body;
+      const date = document.createElement('small');
+      date.textContent = new Date(request.received).toLocaleString();
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'soft';
+      remove.textContent = 'Delete request';
+      remove.onclick = async () => {
+        if (!confirm('Delete this saved request? This cannot be undone.')) return;
+        remove.disabled = true;
+        try {
+          await api('/api/requests/delete', request);
+          if (displayedRequest === request.body) clearRequestResult();
+          refreshRequests();
+        } catch (error) {
+          remove.disabled = false;
+          toast(error.message);
+        }
+      };
+      row.append(text, date, remove);
+      historyList.append(row);
+    }
+  } catch (error) {
+    if (version === historyVersion) historyList.textContent = error.message;
+  }
+}
+requestInput.oninput = clearRequestResult;
 $('request-form').onsubmit = async (event) => {
   event.preventDefault();
   if ($('send-request').disabled) return;
-  requestMatches.replaceChildren();
+  clearRequestResult();
   const text = requestInput.value.trim();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
@@ -109,7 +156,9 @@ $('request-form').onsubmit = async (event) => {
   requestStatus.textContent = 'Saving request…';
   try {
     const { matches, skipped } = await api('/api/requests', { text });
+    if (savedRequests.open) refreshRequests();
     requestInput.value = '';
+    displayedRequest = text;
     requestStatus.textContent = 'Request received — ' + text;
     if (skipped) requestStatus.append(' · Skipped invalid workflow versions: ' + skipped);
     if (!matches.length) {
@@ -365,7 +414,7 @@ function renderSteps() {
           name = locator.name,
           kind = locator.role || locator.by;
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = kind + (name ? ' · ' + name : '');
+        const target = [kind, name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
           String(i + 1).padStart(2, '0') +
@@ -414,6 +463,7 @@ function renderSteps() {
 function load(data, requirement = '', notes = [], keepProject = false) {
   if (!keepProject) {
     workflowId = undefined;
+    workflowSummary = '';
     library.detach();
   }
   $('name').value = data.title;
@@ -457,6 +507,10 @@ function options(entries, selected) {
     )
     .join('');
 }
+function positionLabel({ position }) {
+  return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
+}
+
 function editStep(index) {
   const old = steps[index],
     loc = old?.locator || { by: 'role', role: 'button', name: '' };
@@ -473,12 +527,15 @@ function editStep(index) {
       options(Object.fromEntries(info.roles.map((x) => [x, x])), loc.role) +
       '</select></label>' +
       '<label>Target name<input id="loc" maxlength="512" autocomplete="off"></label>' +
+      '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
       '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
     async () => {
       const locator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
+      const position = $('position').value;
+      if (position) locator.position = position === 'first' ? position : Number(position);
       const step = { action: $('action').value, locator };
       if (old?.provenance) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
@@ -488,6 +545,7 @@ function editStep(index) {
     },
   );
   $('loc').value = loc.name;
+  $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
   function update() {
     const action = $('action').value,
@@ -498,7 +556,7 @@ function editStep(index) {
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
       action === 'press'
-        ? 'Enter, Escape, Tab, Space, ArrowDown or ArrowUp.'
+        ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
         : action === 'count'
           ? 'Enter the expected number of matches.'
           : 'Use synthetic values. Do not enter passwords or personal information.';
@@ -531,7 +589,8 @@ $('open').onclick = () => {
     async () => {
       const file = $('file').files[0];
       if (file?.size > 250000) throw new Error('Choose a file smaller than 250 KB.');
-      const raw = ($('source').value || (await file?.text()) || '').trim();
+      const source = $('source').value || (await file?.text()) || '';
+      const raw = source.trim();
       if (!raw) throw new Error('Select a file or paste a recording.');
       if (raw.startsWith('{')) {
         let data;
@@ -555,7 +614,7 @@ $('open').onclick = () => {
         await api('/api/preview', { plan: saved });
         load(saved, requirement, notes ? [notes] : []);
       } else {
-        loadRecording(await api('/api/import', { source: raw }));
+        loadRecording(await api('/api/import', { source }));
       }
       toast('Imported as a draft. Review each step.');
     },
@@ -669,6 +728,13 @@ $('guide').onclick = () =>
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
+function finishRevision() {
+  $('suggest-assertions')?.remove();
+  $('mock-agent')?.remove();
+  applyDialog = null;
+  $('submit').textContent = 'Done';
+}
+
 function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
@@ -709,9 +775,7 @@ function model(observation) {
         toast('Draft ready. Verify all targets and expected results.');
       } catch (error) {
         if (observation && error.revisionConsumed) {
-          $('suggest-assertions')?.remove();
-          applyDialog = null;
-          $('submit').textContent = 'Done';
+          finishRevision();
           throw new Error(error.message + ' Compare both builds again to request another revision.');
         }
         $('submit').textContent = 'Send and draft';
@@ -771,10 +835,14 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   let selected;
   const chooser = '<label>Workflow<select id="workflow"></select></label>';
   if (saving) {
-    dialog(title, chooser + '<p>Save the approved steps, assertions and spec locally. Use synthetic data only.</p>',
+    dialog(title, chooser +
+      '<label>Workflow summary (optional, 280 characters max)<textarea id="workflow-summary" maxlength="280" rows="3"></textarea></label>' +
+      '<p>Review the summary before saving locally. Leave out secrets and personal data. Use synthetic data only.</p>',
       'Save workflow', async () => {
         const id = $('workflow').value || undefined;
-        const saved = await api('/api/knowledge/save', { id, plan: plan(), token });
+        const summary = $('workflow-summary').value.trim();
+        const saved = await api('/api/knowledge/save', { id, plan: plan(), token, summary });
+        workflowSummary = summary;
         workflowId = saved.id;
         refreshWorkflows();
         savedToken = token;
@@ -790,6 +858,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
         if (!selected) throw new Error('Choose a workflow version first.');
         load(selected.plan);
         workflowId = list.value;
+        workflowSummary = selected.summary;
         showDetails(selected);
       });
   }
@@ -802,7 +871,10 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     list.add(new Option(title + ' · v' + version + ' · ' + id.slice(0, 6), id));
   }
   if (seen.has(selectedId)) list.value = selectedId;
-  if (saving) return;
+  if (saving) {
+    $('workflow-summary').value = workflowSummary;
+    return;
+  }
 
   const history = $('workflow-version');
   const detail = $('workflow-detail');
@@ -823,10 +895,12 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value }) =>
-        [actions[action], locator.role || locator.by, locator.name, JSON.stringify(value)]
+        [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
-      preview.textContent = [plan.title, plan.url, '', 'Steps',
+      preview.textContent = [plan.title, plan.url,
+        ...(entry.summary ? ['', 'Workflow summary', entry.summary] : []),
+        '', 'Steps',
         ...plan.steps.map((step, i) => (i + 1) + '. ' + describe(step)),
         '', 'Expected outcome', ...expectedOutcome.map(describe),
         '', 'Spec revision (SHA-256)', spec.revision].join('\n');
@@ -901,10 +975,66 @@ $('save').onclick = () => {
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
 };
+function setupFolderPicker() {
+  const input = $('folder');
+  const browse = $('browse');
+  const picker = $('picker');
+  function closePicker() {
+    picker.replaceChildren();
+    browse.textContent = 'Browse folders';
+    $('submit').disabled = false;
+  }
+  input.oninput = closePicker;
+  browse.onclick = () => {
+    if (picker.hasChildNodes()) closePicker();
+    else openFolder(input.value || undefined);
+  };
+
+  async function openFolder(folder) {
+    $('submit').disabled = true;
+    browse.disabled = true;
+    browse.textContent = 'Close picker';
+    input.readOnly = true;
+    picker.replaceChildren('Loading folders…');
+    $('error').textContent = '';
+    try {
+      const { directory, parent, children } = await api('/api/folders', { plan: plan(), token, folder });
+      const current = document.createElement('code');
+      current.textContent = directory;
+      const list = document.createElement('div');
+      list.className = 'folder-list';
+      function button(label, action) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = label;
+        item.onclick = action;
+        return item;
+      }
+      if (parent !== directory) list.append(button('Up one level', () => openFolder(parent)));
+      for (const child of children) list.append(button(child.name, () => openFolder(child.path)));
+      if (!children.length) list.append('No subfolders.');
+      const choose = button('Use this folder', () => {
+        input.value = directory;
+        closePicker();
+        input.focus();
+      });
+      picker.replaceChildren(current, list, choose);
+    } catch (error) {
+      if (!picker.isConnected) return;
+      closePicker();
+      $('error').textContent = error.message;
+    } finally {
+      browse.disabled = false;
+      input.readOnly = false;
+    }
+  }
+}
+
 $('save-spec').onclick = () => {
   let pending, folder;
   const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
-    '<p>Use the full path without symbolic links. You’ll review the filename next.</p>';
+    '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
+    '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
   dialog('Save spec to folder', prompt, 'Review path', async () => {
     if (!pending) {
       folder = $('folder').value;
@@ -929,6 +1059,11 @@ $('save-spec').onclick = () => {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.canInitGit) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
+          '<p>Studio will not commit, push or configure a remote.</p>');
+      }
       $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
@@ -936,6 +1071,7 @@ $('save-spec').onclick = () => {
     try {
       await api('/api/save-spec', {
         plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });
       toast('Saved ' + pending.path);
@@ -943,11 +1079,13 @@ $('save-spec').onclick = () => {
       pending = undefined;
       $('dialog-title').textContent = 'Save spec to folder';
       $('content').innerHTML = prompt;
+      setupFolderPicker();
       $('folder').value = folder;
       $('submit').textContent = 'Review path';
       throw error;
     }
   });
+  setupFolderPicker();
 };
 $('copy').onclick = async () => {
   try {
@@ -1017,6 +1155,29 @@ function showComparison(result, data) {
     return button;
   }
   if (data.suggestion) {
+    const current = version;
+    offer('Try mock agent', () => dialog(
+      'Request a draft from the mock agent?',
+      '<p>The local mock receives only this observation. No network request or API key is needed.</p>' +
+        '<code>' + escapeHTML(data.advice) + '</code>' +
+        '<p>This uses the comparison’s one revision request. A new draft resets approval.</p>',
+      'Request draft',
+      async () => {
+        let draft;
+        try {
+          draft = await api('/api/agent', { plan: plan(), token, consent: true });
+        } catch (error) {
+          if (error.revisionConsumed) finishRevision();
+          throw error;
+        }
+        if (version !== current) return;
+        finishRevision();
+        if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
+        steps = draft.plan.steps;
+        renderSteps();
+        toast('Review the new driver count assertion before approving.');
+      },
+    )).id = 'mock-agent';
     offer('Review missing check', () => dialog(
       'Check the driver list',
       '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',
@@ -1073,6 +1234,12 @@ async function runApplication(input) {
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+    if (data.requests.length) {
+      const lines = data.requests.map(({ method, path, status }) =>
+        method + ' ' + path + ' · ' + (status ?? 'No response'));
+      if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
+      result.append('\n\nLocal requests\n' + lines.join('\n'));
+    }
     showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';

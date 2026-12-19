@@ -1,0 +1,81 @@
+# Casewright Studio screenshot tour
+
+Follow the bundled driver form through [setup](#start-a-test), [review and export](#review-and-export), [test runs](#run-the-test) and [saved work](#revisit-saved-work). All examples use synthetic data.
+
+## Start a test
+
+Choose one of these four starting points. Save any changes you want to keep before replacing a scenario.
+
+### Load example
+
+![Scenario and five steps for rejecting a blank license](screenshots/example.png)
+
+**Load example** restores the sample test. It clicks **Add driver** with a blank license, checks the alert and verifies that the list stays empty.
+
+### Record actions
+
+![Playwright recording dialog with the sample URL selected](screenshots/record.png)
+
+**Record actions** opens the recorder setup. Start at `/demo`, perform the actions in Playwright and close its window to load a draft. [Recording guide](recording.md)
+
+### Import
+
+![Import dialog with recording.txt selected](screenshots/import.png)
+
+**Import** accepts a file such as the [bundled recording](../examples/recording.txt) or pasted TypeScript or JSON. Review the imported draft for missing steps and assertions.
+
+### New test
+
+![Driver scenario with a requirement and zero steps](screenshots/new-test.png)
+
+**New test** clears the scenario. Enter a name and start URL, describe the expected result and choose **Add step**.
+
+## Review and export
+
+![Step 5 set to Has count with role listitem and value 0](screenshots/edit.png)
+
+**Edit a step.** Select step 5 to change its assertion. A count of zero catches a form that shows the right error but still adds a driver.
+
+![Approval dialog with the review checkbox unchecked](screenshots/approval.png)
+
+**Approve test** asks you to confirm that you reviewed the steps, expected results and open questions. Approval is required before export or execution. Editing the plan resets it.
+
+![Approved Playwright preview with Save to folder and Export test controls](screenshots/export.png)
+
+**Export test** downloads the approved TypeScript spec. **Save to folder** lets you review the destination before writing the file.
+
+## Run the test
+
+### Compare the demo builds
+
+![Healthy build passed and faulty build failed at step 5](screenshots/demo.png)
+
+**Compare both builds** runs the same test twice. The faulty build leaves one list item where step 5 expects zero.
+
+### Run a local app
+
+![Local run confirmation showing the exact loopback URL](screenshots/local-confirm.png)
+
+After [configuring a disposable local app](runner.md#local-application-runs), set its URL and approve the updated plan. **Run local app** asks you to confirm the destination because the test can change data.
+
+![Passing Chromium run with a successful GET request to /demo](screenshots/local.png)
+
+**Test runs** shows the result and local requests. Here a separate loopback server served the sample form and all steps passed.
+
+## Revisit saved work
+
+![Local projects dialog previewing the first draft revision](screenshots/projects.png)
+
+**Save revision** keeps a project snapshot. In **Projects**, select a revision to preview it before opening it as a draft.
+
+![New knowledge base entry with a workflow summary](screenshots/save-workflow.png)
+
+**Save to knowledge base** stores an approved workflow. Choose a new entry or an existing workflow and review the optional summary before saving.
+
+![Saved workflows sidebar showing a draft project and an approved knowledge base entry](screenshots/workflows.png)
+
+**Saved workflows** lists the latest project revisions and knowledge base versions. Select a row to inspect its history without replacing your current plan.
+
+![Knowledge base version with steps, expected outcome and spec download](screenshots/knowledge.png)
+
+**Knowledge base** lets you inspect an approved version and download its original spec. **Open as draft** loads a copy for editing and resets approval.

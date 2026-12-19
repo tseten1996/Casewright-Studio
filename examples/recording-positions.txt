@@ -1,0 +1,7 @@
+import { test, expect } from '@playwright/test';
+
+test('Select a driver name', async ({ page }) => {
+  await page.goto('/demo');
+  await page.getByRole('textbox').first().press('ControlOrMeta+a');
+  await expect(page.getByRole('textbox').nth(0)).toBeVisible();
+});
