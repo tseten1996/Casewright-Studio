@@ -12,6 +12,8 @@ Follow the [local setup](README.md#start-locally). Run `npm start` for manual ch
 | `npm run test:e2e` | The browser workflow in Chromium |
 | `npm run check` | Both suites in sequence |
 
+If port 4387 is busy, choose an unused loopback port with `CASEWRIGHT_TEST_PORT=14387 npm run check` in a POSIX shell. The suite starts its own server with an in-memory database and model access disabled.
+
 ## Where to make a change
 
 | Area | Files |
