@@ -503,6 +503,21 @@ test('a failed run links the verified GitHub change', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Issue #13' })).toHaveAttribute('href', 'https://github.com/org/app/issues/13');
 });
 
+test('the request form sits below all three Studio areas', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.line').first()).toBeVisible();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    const form = await page.locator('#request-form').boundingBox();
+    for (const selector of ['.workflows', '.steps', '.right']) {
+      const area = page.locator(selector);
+      await expect(area).toBeVisible();
+      const box = await area.boundingBox();
+      expect(box.y + box.height).toBeLessThanOrEqual(form.y);
+    }
+  }
+});
+
 test('requests are received as plain text without changing the draft', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.line').first()).toBeVisible();
