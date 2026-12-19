@@ -1038,6 +1038,12 @@ async function runApplication(input) {
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+    if (data.requests.length) {
+      const lines = data.requests.map(({ method, path, status }) =>
+        method + ' ' + path + ' · ' + (status ?? 'No response'));
+      if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
+      result.append('\n\nLocal requests\n' + lines.join('\n'));
+    }
     showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';

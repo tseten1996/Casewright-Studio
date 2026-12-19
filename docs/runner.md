@@ -56,6 +56,10 @@ The [parent](../src/local-runner.js) starts a dedicated Node process with a temp
 
 Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
 
+The **Local requests** section lists HTTP requests to the configured origin in start order, including navigation, assets and API calls. Each line shows the method, path and HTTP status. **No response** means no status was available when the run ended. Redirects show their original status. Studio excludes blocked destinations, query strings, fragments, headers, cookies and bodies. These details stay out of saved workflow history.
+
+The report lists up to 500 requests and counts any additional requests. Unrecognized methods appear as **OTHER**. Malformed, potentially sensitive or long paths (over 512 characters) appear as **[redacted]**. Detection is heuristic. Keep secrets out of paths and use synthetic data.
+
 Actions time out after four seconds and assertions after two. Initial navigation has six seconds. The parent requests shutdown at 25 seconds, on cancellation or when the run connection closes. Deadline errors identify the last step started or indicate that the first step had not begun. It allows 1.5 seconds for cleanup before forcibly stopping the worker. One run can be active at a time. Application logs, browser messages and response bodies are excluded from the result.
 
 ## GitHub history for failed runs
