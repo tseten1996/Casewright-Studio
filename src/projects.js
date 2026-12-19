@@ -224,12 +224,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
   function composeDraft(matches) {
     const sources = [];
     const steps = [];
-    const used = new Set();
     const first = matches[0].plan;
     for (const { entry: { id, version }, plan } of matches) {
-      if (used.has(id)) continue;
       if (plan.url !== first.url || steps.length + plan.steps.length > 80) continue;
-      used.add(id);
       sources.push({ id, version });
       steps.push(...plan.steps);
     }
@@ -241,7 +238,9 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     const candidates = [];
     let skipped = 0;
     if (!terms.size) return { candidates, skipped };
-    const rows = db.prepare('SELECT id, version, title, content FROM knowledge ORDER BY rowid DESC');
+    const rows = db.prepare(`SELECT id, version, title, content FROM knowledge AS k
+      WHERE version = (SELECT max(version) FROM knowledge WHERE id = k.id)
+      ORDER BY rowid DESC`);
     for (const { id, version, title, content } of rows.iterate()) {
       let plan;
       try {
