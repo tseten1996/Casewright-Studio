@@ -1,7 +1,8 @@
+import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
 import { destination, saveSpec } from './spec-save.js';
-import { openProjects, checkSaveData } from './projects.js';
+import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -51,7 +52,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const approvals = new Map();
   let running = false;
   let active;
-  let recording = false;
+  let recording;
   let planning = false;
   const server = http.createServer(async (req, res) => {
     const address = server.address();
@@ -100,9 +101,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         projects ??= openProjects(projectFile);
         return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
       }
-      if (path === '/api/requests') {
+      if (path === '/api/requests/list' || path === '/api/requests/delete') {
         projects ??= openProjects(projectFile);
-        return send(projects.submitRequest(data.text));
+        return send(path === '/api/requests/list' ? projects.listRequests() : projects.deleteRequest(data));
+      }
+      if (path === '/api/requests' || path === '/api/requests/compose') {
+        projects ??= openProjects(projectFile);
+        return send(path === '/api/requests' ? projects.submitRequest(data.text)
+          : projects.composeDraft(data.text, data.selected));
       }
       if (path === '/api/cancel') {
         if (!active || active.token !== data.token) fail('No matching run.', 409);
@@ -127,17 +133,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
+      if (path === '/api/record/cancel') {
+        if (!recording || !data.id || data.id !== recording.id) fail('No matching recording.', 409);
+        recording.controller.abort();
+        return send({ cancelled: true });
+      }
       if (path === '/api/record') {
-        if (recording) fail('A recording is already in progress. Close the recorder first.', 409);
-        if (typeof data.url !== 'string' || Object.keys(data).length !== 1)
-          fail('Send only a start URL.');
-        recording = true;
+        if (recording) fail('A recording is already in progress. Close or cancel the recorder first.', 409);
+        const { url, id } = data;
+        if (typeof url !== 'string' || Object.keys(data).some(key => !['url', 'id'].includes(key)) ||
+            (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))))
+          fail('Send a start URL and optional recording ID.');
+        const controller = new AbortController();
+        recording = { id, controller };
+        const disconnect = () => controller.abort();
+        res.once('close', disconnect);
         try {
-          const url = data.url === '/demo' ? base + '/demo' : data.url;
-          const { source, sessionId } = await record(url, launchRecorder);
-          return send(parseRecording(source, { sessionId, start: data.url }));
+          const result = await record(url === '/demo' ? base + '/demo' : url, launchRecorder, controller.signal);
+          if (controller.signal.aborted) return send({ cancelled: true });
+          return send(parseRecording(result.source, { sessionId: result.sessionId, start: url }));
         } finally {
-          recording = false;
+          res.off('close', disconnect);
+          recording = undefined;
         }
       }
       if (path === '/api/import') {
@@ -154,7 +171,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -162,7 +179,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
-        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0 } });
+        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } });
         return send({ token, code });
       }
       const approval = approvals.get(data.token);
@@ -170,7 +187,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);
-        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue);
+        const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue, data.summary);
         approval.savedWorkflow = saved;
         return send(saved);
       }
@@ -178,17 +195,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         checkSaveData(plan);
         if (path === '/api/spec-path') {
           const target = await destination(data.folder, plan.title);
+          let diff;
+          if (target.existing) {
+            const { text } = target.existing;
+            checkSecret('Existing spec', text);
+            diff = text === code ? 'No changes. The saved spec matches the approved version.'
+              : createTwoFilesPatch('Saved spec', 'Approved spec', text, code, '', '', { maxEditLength: 2000 });
+            if (!diff) fail('Too many changes to review safely. Choose another destination.');
+          }
           const confirmation = randomUUID();
           approval.save = { target, confirmation };
-          const { createProject, files, testsId } = target.setup;
-          return send({ path: target.path, confirmation, createProject, files, createTests: !testsId });
+          const { createProject, canInitGit, files, testsId } = target.setup;
+          return send({ path: target.path, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
         }
         const pending = approval.save;
         if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
-            (pending.target.setup.createProject && data.createProject !== true))
+            (pending.target.setup.createProject && data.createProject !== true) ||
+            (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
+        if (Boolean(pending.target.existing) !== (data.replace === true))
+          fail('Review and confirm replacement of the existing spec.', 409);
         delete approval.save;
-        await saveSpec(pending.target, code);
+        await saveSpec(pending.target, code, base, data.initGit === true);
         return send({ path: pending.target.path });
       }
       // Only this approval can save or update its workflow version.
@@ -203,8 +231,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       function sendRun(result) {
         return send({ ...result, runs: approval.runs, issue: approval.issue });
       }
-      function recordRun(result) {
+      function recordRun(result, expectedFaultyFailure = false) {
         if (result.passed) approval.runs.clean++;
+        else if (expectedFaultyFailure) approval.runs.expectedFaultyFailures++;
         else approval.runs.failures++;
         if (approval.savedWorkflow) projects.updateRuns(approval.savedWorkflow, approval.runs);
         return result;
@@ -238,16 +267,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (plan.url !== '/demo') fail('This action is only available for the bundled demo.', 403);
-      if (path === '/api/revise') {
+      if (path === '/api/revise' || path === '/api/agent') {
         if (!approval.missed || data.consent !== true)
           fail('Compare both builds and review the model request first.', 403);
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
-          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, () => {
+          const consumeRevision = () => {
             approval.missed = false;
             revisionConsumed = true;
-          }));
+          };
+          if (path === '/api/agent') {
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            res.once('close', cancel);
+            try {
+              const { proposeCheck } = await import('./agent.js');
+              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision }));
+            } finally {
+              res.off('close', cancel);
+            }
+          }
+          return send(await draftPlan({ ...plan, requirement: data.requirement }, true, consumeRevision));
         } finally {
           planning = false;
         }
@@ -257,8 +298,12 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       try {
         if (path === '/api/compare') {
           approval.missed = false;
-          const comparison = await compareBuilds(plan, base, async (...args) =>
-            recordRun(await (comparisonRunner ?? runDemo)(...args)));
+          const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty);
+            // Only the faulty result needs the comparison outcome to classify it.
+            return faulty ? result : recordRun(result);
+          });
+          recordRun(comparison.faulty, comparison.outcome === 'difference');
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
@@ -279,7 +324,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       const internal = Boolean(error.code) || error instanceof TypeError || error instanceof RangeError;
       send(
         {
-          ...(path === '/api/revise' ? { revisionConsumed } : {}),
+          ...(path === '/api/revise' || path === '/api/agent' ? { revisionConsumed } : {}),
           error: internal
             ? 'Could not complete that operation. Check your input and local setup.'
             : error.message,

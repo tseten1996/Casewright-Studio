@@ -245,19 +245,22 @@ test('knowledge entries survive restart and distinguish workflows with the same 
   assert.throws(() => db.readKnowledge({ ...copy, version: 2 }), { status: 404 });
 });
 
-test('request matches rank distinct words across saved versions without changing knowledge', t => {
+test('requests rank only the latest version of each workflow by distinct matching words', t => {
   const store = openProjects(':memory:');
   t.after(() => store.close());
   const first = store.saveKnowledge(plan);
   const edited = { ...plan, title: 'Driver registration' };
   const next = store.saveKnowledge(edited, first.id);
+  const title = 'Blank form';
+  const other = { ...store.saveKnowledge({ ...plan, title }), title };
   const before = store.listKnowledge();
-  const original = { ...first, title: plan.title };
   const latest = { ...next, title: edited.title };
   const search = text => store.submitRequest(text).matches;
-  assert.deepEqual(search('Please test BLANK license!'), [original, latest]);
-  assert.deepEqual(search('Add driver'), [latest, original]);
-  assert.deepEqual(search('reject'), [original]);
+  assert.deepEqual(search('Please test BLANK license!'), [other, latest]);
+  assert.deepEqual(search('Add driver'), [other, latest]);
+  assert.deepEqual(search('REGISTRATION license license'), [latest, other]);
+  assert.deepEqual(search('reject'), []);
+  assert.equal(store.submitRequest('reject').draft, undefined);
   assert.deepEqual(search('Test the drive flow'), []);
   assert.deepEqual(search('Please verify the workflow'), []);
   assert.deepEqual(store.listKnowledge(), before);
@@ -269,9 +272,17 @@ test('drafts combine complete compatible workflows once in rank order', t => {
   const first = store.saveKnowledge({ ...plan, title: 'Invoice' });
   const best = store.saveKnowledge({ ...plan, title: 'Invoice review' }, first.id);
   const extra = store.saveKnowledge({ ...plan, title: 'Invoice', steps: plan.steps.slice(-1) });
-  store.saveKnowledge({ ...plan, title: 'Invoice', url: 'https://example.org' });
-  store.saveKnowledge({ ...plan, title: 'Invoice', steps: Array(80).fill(plan.steps.at(-1)) });
-  const { draft } = store.submitRequest('Invoice review');
+  const different = store.saveKnowledge({ ...plan, title: 'Invoice', url: 'https://example.org' });
+  const long = store.saveKnowledge({ ...plan, title: 'Invoice', steps: Array(80).fill(plan.steps.at(-1)) });
+  const compose = selected => store.composeDraft('Invoice review', selected);
+  assert.equal(store.submitRequest('Invoice review').draft, undefined);
+  for (const selection of [undefined, [], [null], [first], [best, best]])
+    assert.throws(() => compose(selection), { status: 400 });
+  assert.throws(() => store.composeDraft('unrelated', [best]), /current matches/);
+  assert.throws(() => compose([best, different]), /start URL/);
+  assert.throws(() => compose([best, long]), /80 steps/);
+  assert.deepEqual(compose([extra]).plan, { ...plan, title: 'Invoice', steps: plan.steps.slice(-1) });
+  const draft = compose([extra, best]);
   assert.deepEqual(draft.sources, [{ ...best }, { ...extra }]);
   assert.deepEqual(draft.plan, { ...plan, title: 'Invoice review', steps: [...plan.steps, plan.steps.at(-1)] });
   assert.equal(store.submitRequest('unrelated').draft, undefined);
@@ -282,18 +293,19 @@ test('tampered steps and credentials cannot enter a request draft', t => {
   const store = openProjects(file);
   const db = new DatabaseSync(file);
   t.after(() => { db.close(); store.close(); });
-  store.saveKnowledge(plan);
-  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc')");
+  const first = store.saveKnowledge(plan);
+  store.saveKnowledge(plan, first.id);
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[2].value', 'password=abc') WHERE version = 2");
   const rejected = store.submitRequest('license');
   assert.equal(rejected.skipped, 1);
   assert.deepEqual(rejected.matches, []);
   assert.equal(rejected.draft, undefined);
-  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate')");
+  db.exec("UPDATE knowledge SET content = json_set(content, '$.plan.steps[0].action', 'evaluate') WHERE version = 2");
   const valid = store.saveKnowledge(plan);
   const result = store.submitRequest('license');
   assert.equal(result.skipped, 1);
   assert.deepEqual(result.matches, [{ ...valid, title: plan.title }]);
-  assert.deepEqual(result.draft.sources, [{ ...valid }]);
+  assert.deepEqual(store.composeDraft('license', [valid]).sources, [{ ...valid }]);
 });
 
 test('workflow summaries expose only issue metadata supplied by the server for that version', t => {
@@ -315,4 +327,26 @@ test('workflow summaries expose only issue metadata supplied by the server for t
   assert.deepEqual(store.listKnowledge().map(row => row.issue), [undefined, issue]);
   assert.deepEqual(store.readKnowledge(saved).issue, issue);
   assert.deepEqual(store.readKnowledge(saved).plan, plan);
+});
+
+test('saved requests delete independently and a stale row cannot delete its replacement', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  try {
+    store.submitRequest('Check invoice');
+    store.submitRequest('Check invoice');
+    const [latest, earlier] = store.listRequests().requests;
+    assert.ok(latest.id > earlier.id);
+    assert.throws(() => store.deleteRequest({ ...latest, id: null }), { status: 400 });
+    store.deleteRequest(latest);
+    assert.deepEqual(store.listRequests().requests, [earlier]);
+    store.submitRequest('Check receipt');
+    assert.throws(() => store.deleteRequest(latest), { status: 404 });
+    store.deleteRequest(earlier);
+  } finally {
+    store.close();
+  }
+  const reopened = openProjects(file);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.listRequests().requests.map(row => row.body), ['Check receipt']);
 });

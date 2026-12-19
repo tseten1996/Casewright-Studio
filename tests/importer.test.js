@@ -108,11 +108,13 @@ test('rejects rather than skips unsupported statements at their source line', ()
   for (const statement of [
     "await page.goto('/demo');",
     "await page.locator('.card').click();",
-    "await page.getByRole('button').first().click();",
+    "await page.getByRole('button').first(1).click();",
     "await page.getByRole('fieldset').click();",
     'await page.getByText(/NOT_PUBLIC/).click();',
     "await page.getByText('Save').click({ force: true });",
     "await page.getByRole('button', {name:'Go', disabled:false}).click();",
+    "await page.getByText('Save').dblclick({ force: true });",
+    "await page.getByText('Save').hover(getOptions());",
     "await page.getByLabel('Name').fill(getSecret());",
     "await page.getByLabel('Name').press('Meta');",
     "await expect(page.getByRole('alert')).not.toBeVisible();",
@@ -221,4 +223,76 @@ test('reports unsupported actions inside rejected test wrappers', () => {
     await page.locator('.card').click();
   });`;
   assert.throws(() => parseRecording(source), /^Error: Line 1:.*\nLine 2:.*\nLine 3:/);
+});
+
+test('snapshot notes retain source positions without retaining page data', () => {
+  const source = "await expect(page.locator('body')).toMatchAriaSnapshot('NOT_PUBLIC');";
+  const parsed = parseRecording(source.repeat(2));
+  assert.deepEqual(parsed.steps, []);
+  assert.equal(parsed.warnings.length, 2);
+  assert.match(parsed.warnings[0], /Line 1.*toMatchAriaSnapshot needs review/);
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC/);
+  assert.throws(() => parseRecording(source.repeat(81)), /80 steps/);
+  assert.throws(() => parseRecording(source + "await page.goto('/demo');"), /initial/);
+});
+
+test('recorder assertions reject expressions, optional chains and extra arguments', () => {
+  for (const assertion of [
+    'toBeEmpty(getSecret())',
+    'not.toBeChecked(true)',
+    '?.not.toBeChecked()',
+    'not.not.toBeChecked()',
+    'toMatchAriaSnapshot(getSecret())',
+    'toMatchAriaSnapshot(`Name: ${getSecret()}`)',
+    'toMatchAriaSnapshot("Name", {})',
+  ]) {
+    const prefix = assertion.startsWith('?') ? '' : '.';
+    assert.throws(() => parseRecording(`await expect(page.getByTestId('form'))${prefix}${assertion};`), /Line 1/);
+  }
+  assert.throws(() => parseRecording("await expect(page.locator(getSecret())).toMatchAriaSnapshot('x');"), /Line 1/);
+});
+
+test('positions survive compilation and distinguish repeated targets', () => {
+  const { steps } = parseRecording(`
+    await page.getByTestId('item').nth(2).press('ControlOrMeta+a');
+    await expect(page.getByTestId('item').first()).toBeVisible();
+  `);
+  assert.deepEqual(steps.map(step => step.provenance.targetId), [1, 2]);
+  const spec = compilePlan({ title: 'Items', url: '/demo', steps });
+  assert.match(spec, /\.nth\(2\)\.press\("ControlOrMeta\+a"\)/);
+  assert.match(spec, /\.first\(\)\)\.toBeVisible\(\)/);
+});
+
+test('only literal positions and supported shortcuts are accepted', () => {
+  for (const suffix of [
+    'nth().click()', 'nth(-1).click()', 'nth(1.2).click()', 'nth(9007199254740992).click()',
+    'nth(getIndex()).click()', 'nth(1, 2).click()', 'first().nth(0).click()',
+    "press('ControlOrMeta+')", "press('Shift+Shift+a')", "press('Other+a')", 'press(getKey())',
+  ]) {
+    assert.throws(() => parseRecording(`await page.getByText('Item').${suffix};`), /^Error: Line 1:/);
+  }
+});
+
+test('frame and popup notes retain locations without recording private data', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile('examples/recorder-frames-popups.txt', 'utf8');
+  const parsed = parseRecording(source);
+  assert.deepEqual(parsed.steps.map(step => step.action), ['click', 'text']);
+  assert.deepEqual(parsed.warnings.map(note => note.split(',')[0]),
+    ['Line 5', 'Line 6', 'Line 7', 'Line 10', 'Line 11']);
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC|payment|iframe/);
+  const frame = "await page.frameLocator('iframe').getByTestId('ok').click();";
+  assert.deepEqual(parseRecording(frame).steps, []);
+  assert.throws(() => parseRecording(frame.repeat(81)), /80 steps/);
+});
+
+test('review notes cannot hide custom expressions or unbound popup references', () => {
+  for (const statement of [
+    "await page.frameLocator(getSecret()).getByLabel('Code').click();",
+    "await page.locator('iframe').contentFrame().getByLabel('Code').fill(getSecret());",
+    "await page1.getByText('Go').click();",
+    "const p = page.waitForEvent('download');",
+    "const p = page.waitForEvent('popup'); const page1 = await other;",
+    "const p = page.waitForEvent('popup'); const page1 = await p; await page1.close(getSecret());",
+  ]) assert.throws(() => parseRecording(statement), /Line 1/);
 });
