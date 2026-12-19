@@ -1,10 +1,11 @@
 import project from './playwright-project.cjs';
 import { fork } from 'node:child_process';
-import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileName } from '../web/filename.js';
 
-export async function destination(folder, title) {
+async function checkedDirectory(folder) {
   if (typeof folder !== 'string' || !folder.isWellFormed() || !isAbsolute(folder) ||
       /[\p{Cc}\p{Cf}]/u.test(folder) || folder.split(/[\\/]/).includes('..'))
     throw new Error('Enter an absolute folder path without .. or control characters.');
@@ -19,6 +20,21 @@ export async function destination(folder, title) {
     throw new Error('Choose an existing, accessible folder.');
   }
   if (!info.isDirectory()) throw new Error('Choose a folder, not a file.');
+  return { directory, info };
+}
+
+export async function listFolders(folder = homedir()) {
+  const { directory } = await checkedDirectory(folder);
+  const entries = await readdir(directory, { withFileTypes: true });
+  const children = entries
+    .filter(entry => entry.isDirectory() && !/[\p{Cc}\p{Cf}]/u.test(entry.name))
+    .map(entry => ({ name: entry.name, path: join(directory, entry.name) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { directory, parent: dirname(directory), children };
+}
+
+export async function destination(folder, title) {
+  const { directory, info } = await checkedDirectory(folder);
   const name = fileName(title) + '.spec.ts';
   const setup = await project.inspect(directory);
   const target = { directory, setup, name, path: join(directory, 'tests', name), dev: String(info.dev), ino: String(info.ino) };

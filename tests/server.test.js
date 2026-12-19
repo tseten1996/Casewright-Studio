@@ -331,6 +331,26 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.equal((await post(route, body)).url, '/demo');
 });
 
+test('folder picker requires approval and lists only real directories without authorizing a save', async t => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const plan = await get('/sample.json');
+  await post('/api/folders', { plan, folder }, 403);
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const request = { plan, token, folder };
+  const child = join(folder, 'My project');
+  await mkdir(child);
+  writeFileSync(join(folder, 'file'), '');
+  await symlink(child, join(folder, 'link'));
+  const listing = await post('/api/folders', request);
+  assert.deepEqual(listing.children, [{ name: 'My project', path: child }]);
+  assert.equal((await post('/api/folders', { ...request, folder: child })).parent, folder);
+  await post('/api/folders', { ...request, folder: join(folder, 'link') }, 400);
+  await post('/api/folders', { ...request, folder: child + '/..' }, 400);
+  await post('/api/save-spec', { ...request, confirm: true }, 403);
+  assert.deepEqual(await readdir(child), []);
+});
+
 test('only the matching recording can be cancelled and a stuck recorder is forced closed', async (t) => {
   const started = Promise.withResolvers();
   const child = new EventEmitter();

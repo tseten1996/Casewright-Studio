@@ -940,10 +940,66 @@ $('save').onclick = () => {
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
 };
+function setupFolderPicker() {
+  const input = $('folder');
+  const browse = $('browse');
+  const picker = $('picker');
+  function closePicker() {
+    picker.replaceChildren();
+    browse.textContent = 'Browse folders';
+    $('submit').disabled = false;
+  }
+  input.oninput = closePicker;
+  browse.onclick = () => {
+    if (picker.hasChildNodes()) closePicker();
+    else openFolder(input.value || undefined);
+  };
+
+  async function openFolder(folder) {
+    $('submit').disabled = true;
+    browse.disabled = true;
+    browse.textContent = 'Close picker';
+    input.readOnly = true;
+    picker.replaceChildren('Loading folders…');
+    $('error').textContent = '';
+    try {
+      const { directory, parent, children } = await api('/api/folders', { plan: plan(), token, folder });
+      const current = document.createElement('code');
+      current.textContent = directory;
+      const list = document.createElement('div');
+      list.className = 'folder-list';
+      function button(label, action) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = label;
+        item.onclick = action;
+        return item;
+      }
+      if (parent !== directory) list.append(button('Up one level', () => openFolder(parent)));
+      for (const child of children) list.append(button(child.name, () => openFolder(child.path)));
+      if (!children.length) list.append('No subfolders.');
+      const choose = button('Use this folder', () => {
+        input.value = directory;
+        closePicker();
+        input.focus();
+      });
+      picker.replaceChildren(current, list, choose);
+    } catch (error) {
+      if (!picker.isConnected) return;
+      closePicker();
+      $('error').textContent = error.message;
+    } finally {
+      browse.disabled = false;
+      input.readOnly = false;
+    }
+  }
+}
+
 $('save-spec').onclick = () => {
   let pending, folder;
   const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
-    '<p>Use the full path without symbolic links. You’ll review the filename next.</p>';
+    '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
+    '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
   dialog('Save spec to folder', prompt, 'Review path', async () => {
     if (!pending) {
       folder = $('folder').value;
@@ -988,11 +1044,13 @@ $('save-spec').onclick = () => {
       pending = undefined;
       $('dialog-title').textContent = 'Save spec to folder';
       $('content').innerHTML = prompt;
+      setupFolderPicker();
       $('folder').value = folder;
       $('submit').textContent = 'Review path';
       throw error;
     }
   });
+  setupFolderPicker();
 };
 $('copy').onclick = async () => {
   try {

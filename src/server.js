@@ -1,7 +1,7 @@
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
-import { destination, saveSpec } from './spec-save.js';
+import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
@@ -171,7 +171,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -184,6 +184,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/folders') return send(await listFolders(data.folder));
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
         projects ??= openProjects(projectFile);

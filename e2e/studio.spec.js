@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
   await page.getByRole('button', { name: 'Approve test' }).click();
@@ -543,8 +543,10 @@ test('cancel preserves approval and finishing the next recording loads a draft',
 });
 
 test('save to folder shows the exact path and waits for confirmation', async ({ page }) => {
-  const folder = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
   try {
+    const folder = join(root, 'My project');
+    await mkdir(folder);
     await page.goto('/');
     const save = page.getByRole('button', { name: 'Save to folder' });
     await expect(save).toBeHidden();
@@ -553,7 +555,14 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     const path = join(folder, 'tests', 'reject-a-blank-license-number.spec.ts');
     async function review() {
       await save.click();
-      await page.getByLabel('Destination folder').fill(folder);
+      const input = page.getByLabel('Destination folder');
+      await input.fill(root);
+      await page.getByRole('button', { name: 'Browse folders' }).click();
+      await page.getByRole('button', { name: 'My project', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Review path' })).toBeDisabled();
+      await page.getByRole('button', { name: 'Use this folder' }).click();
+      await expect(input).toHaveValue(folder);
+      await expect(page.locator('#destination')).toHaveCount(0);
       await page.getByRole('button', { name: 'Review path' }).click();
       await expect(page.locator('#destination')).toHaveText(path);
     }
@@ -588,7 +597,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(updated);
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
