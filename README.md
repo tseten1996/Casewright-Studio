@@ -6,6 +6,8 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 ![Casewright Studio showing a test plan, the generated Playwright code and the sample test runner](docs/studio.png)
 
+[Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
+
 ## Start locally
 
 Use Node.js 22.15 or later and npm. From the project directory, run
