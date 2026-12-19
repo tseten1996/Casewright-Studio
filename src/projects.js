@@ -206,7 +206,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       throw error;
     }
   }
-  function submitRequest(value) {
+  function requestText(value) {
     if (typeof value !== 'string' || !value.trim()) fail('Enter a request before submitting.');
     const text = value.trim();
     if (text.length > 1000 || !text.isWellFormed() || text.includes('\0'))
@@ -214,19 +214,31 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     checkSecret('Request', text);
     if (hasCredential(text))
       fail('Remove possible credentials from the request before submitting.');
-    const { candidates, skipped } = searchKnowledge(text);
-    const matches = candidates.map(candidate => candidate.entry);
-    const draft = candidates.length ? composeDraft(candidates) : undefined;
-    db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
-    return { received: true, matches, draft, skipped: skipped || undefined };
+    return text;
   }
 
-  function composeDraft(matches) {
+  function submitRequest(value) {
+    const text = requestText(value);
+    const { candidates, skipped } = searchKnowledge(text);
+    const matches = candidates.map(candidate => candidate.entry);
+    db.prepare('INSERT INTO requests (received, body) VALUES (?, ?)').run(new Date().toISOString(), text);
+    return { received: true, matches, skipped: skipped || undefined };
+  }
+
+  function composeDraft(value, selected) {
+    if (!Array.isArray(selected) || !selected.length) fail('Select at least one workflow.');
+    const versions = new Map(selected.map(item => [item?.id, item?.version]));
+    const { candidates } = searchKnowledge(requestText(value));
+    const matches = candidates.filter(({ entry }) => versions.get(entry.id) === entry.version);
+    if (matches.length !== selected.length)
+      fail('Choose distinct, current matches. Submit the request again to refresh the list.');
+
     const sources = [];
     const steps = [];
     const first = matches[0].plan;
     for (const { entry: { id, version }, plan } of matches) {
-      if (plan.url !== first.url || steps.length + plan.steps.length > 80) continue;
+      if (plan.url !== first.url) fail('Select workflows with the same start URL.');
+      if (steps.length + plan.steps.length > 80) fail('Select workflows totaling at most 80 steps.');
       sources.push({ id, version });
       steps.push(...plan.steps);
     }
@@ -332,5 +344,5 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return { plan: knowledgePlan(plan), spec, expectedOutcome, issue, runs };
   }
 
-  return { request, submitRequest, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { request, submitRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

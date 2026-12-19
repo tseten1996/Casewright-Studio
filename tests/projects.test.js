@@ -272,9 +272,17 @@ test('drafts combine complete compatible workflows once in rank order', t => {
   const first = store.saveKnowledge({ ...plan, title: 'Invoice' });
   const best = store.saveKnowledge({ ...plan, title: 'Invoice review' }, first.id);
   const extra = store.saveKnowledge({ ...plan, title: 'Invoice', steps: plan.steps.slice(-1) });
-  store.saveKnowledge({ ...plan, title: 'Invoice', url: 'https://example.org' });
-  store.saveKnowledge({ ...plan, title: 'Invoice', steps: Array(80).fill(plan.steps.at(-1)) });
-  const { draft } = store.submitRequest('Invoice review');
+  const different = store.saveKnowledge({ ...plan, title: 'Invoice', url: 'https://example.org' });
+  const long = store.saveKnowledge({ ...plan, title: 'Invoice', steps: Array(80).fill(plan.steps.at(-1)) });
+  const compose = selected => store.composeDraft('Invoice review', selected);
+  assert.equal(store.submitRequest('Invoice review').draft, undefined);
+  for (const selection of [undefined, [], [null], [first], [best, best]])
+    assert.throws(() => compose(selection), { status: 400 });
+  assert.throws(() => store.composeDraft('unrelated', [best]), /current matches/);
+  assert.throws(() => compose([best, different]), /start URL/);
+  assert.throws(() => compose([best, long]), /80 steps/);
+  assert.deepEqual(compose([extra]).plan, { ...plan, title: 'Invoice', steps: plan.steps.slice(-1) });
+  const draft = compose([extra, best]);
   assert.deepEqual(draft.sources, [{ ...best }, { ...extra }]);
   assert.deepEqual(draft.plan, { ...plan, title: 'Invoice review', steps: [...plan.steps, plan.steps.at(-1)] });
   assert.equal(store.submitRequest('unrelated').draft, undefined);
@@ -297,7 +305,7 @@ test('tampered steps and credentials cannot enter a request draft', t => {
   const result = store.submitRequest('license');
   assert.equal(result.skipped, 1);
   assert.deepEqual(result.matches, [{ ...valid, title: plan.title }]);
-  assert.deepEqual(result.draft.sources, [{ ...valid }]);
+  assert.deepEqual(store.composeDraft('license', [valid]).sources, [{ ...valid }]);
 });
 
 test('workflow summaries expose only issue metadata supplied by the server for that version', t => {

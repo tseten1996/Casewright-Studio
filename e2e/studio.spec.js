@@ -641,6 +641,12 @@ test('closing a step editor cannot clear a newly opened step', async ({ page }) 
 
 test('request results show saved titles as text and clear on a new search', async ({ page }) => {
   await page.goto('/');
+  await page.locator('#name').fill('Invoice rejection');
+  await approve(page);
+  await page.locator('#save-knowledge').click();
+  await page.getByRole('button', { name: 'Save workflow' }).click();
+  await expect(page.locator('#save-knowledge')).toBeHidden();
+  await page.reload();
   const title = 'Invoice approval <img src=x>';
   await page.locator('#name').fill(title);
   await approve(page);
@@ -653,8 +659,18 @@ test('request results show saved titles as text and clear on a new search', asyn
   const results = page.locator('#request-matches');
   await input.fill('Check the invoice approval flow');
   await input.press('Enter');
-  await expect(results.getByRole('listitem')).toContainText(title + ' · v1');
+  const compose = results.getByRole('button', { name: 'Compose draft' });
+  const approval = results.getByRole('checkbox', { name: /Invoice approval/ });
+  const rejection = results.getByRole('checkbox', { name: /Invoice rejection/ });
+  await expect(results.getByRole('listitem')).toContainText([title + ' · v1', 'Invoice rejection']);
+  await expect(compose).toBeDisabled();
   await expect(results.locator('img')).toHaveCount(0);
+  await expect(page.locator('#badge')).toHaveText('Approved');
+  await rejection.check();
+  await approval.check();
+  await rejection.uncheck();
+  await compose.click();
+  await expect(page.locator('#steps li')).toHaveCount(5);
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#export')).toBeHidden();
   await expect(page.locator('#name')).toHaveValue(title);
@@ -664,6 +680,8 @@ test('request results show saved titles as text and clear on a new search', asyn
   await expect(page.locator('#save-spec')).toBeHidden();
   await input.fill('Invoice again');
   await input.press('Enter');
+  await approval.check();
+  await compose.click();
   await expect(page.locator('#goal')).toHaveValue('Invoice again');
   await page.locator('#name').fill('Edited invoice');
   await expect(page.locator('#preview')).toContainText('Edited invoice');
@@ -674,12 +692,15 @@ test('request results show saved titles as text and clear on a new search', asyn
   });
   await input.fill('Invoice review');
   await input.press('Enter');
+  await rejection.check();
+  await compose.click();
   await page.locator('#cancel').click();
   await expect(page.locator('#name')).toHaveValue('Edited invoice');
-  await results.getByRole('button', { name: 'Load matching draft' }).click();
+  await compose.click();
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.locator('#goal')).toHaveValue('Invoice review');
   await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#name')).toHaveValue('Invoice rejection');
   expect(submissions).toBe(1);
   await input.fill('Renew subscription');
   await expect(results).toBeEmpty();
