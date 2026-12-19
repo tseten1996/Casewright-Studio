@@ -1,0 +1,74 @@
+import { fork } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { validatePlan } from './plan.js';
+import { sensitive } from './importer.js';
+
+// Never derive the allowlist from a plan, recording or browser request.
+export function localOrigin(value, studio) {
+  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(value)?.[1];
+  return port && Number(port) >= 1024 && Number(port) <= 65535 && value !== studio ? value : '';
+}
+
+export function checkTarget(input, origin) {
+  const plan = validatePlan(input);
+  if (!localOrigin(origin) || !(plan.url === origin || plan.url.startsWith(origin + '/')) || new URL(plan.url).origin !== origin)
+    throw new Error('Choose a URL on the configured local application.');
+  const key = process.env.MODEL_API_KEY?.trim();
+  let path;
+  try {
+    path = decodeURIComponent(new URL(plan.url).pathname);
+  } catch {
+    throw new Error('Check the local application URL.');
+  }
+  if (/(?:^|\/)(?:access[-_]?token|token|secret|api[-_]?key|password|reset[-_]?password|magic[-_]?link)(?:[=/:]|$)/i.test(path)
+    || path.split('/').some(part => sensitive('', part)) || (key && path.includes(key)))
+    throw new Error('Remove sensitive URL values before running.');
+  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ action, locator, value }) =>
+    sensitive(['fill', 'selectOption', 'value'].includes(action) ? locator.name : '', value?.trim() || '')
+  )) throw new Error('Remove sensitive inputs before running.');
+  return plan;
+}
+
+export async function runLocal(input, origin, signal, timeout = 25000) {
+  const plan = checkTarget(input, origin);
+  const start = performance.now();
+  const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
+  try {
+    const env = { TMPDIR: cwd, TMP: cwd, TEMP: cwd };
+    for (const name of ['PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SystemRoot',
+      'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'CHROMIUM_PATH']) {
+      if (process.env[name]) env[name] = process.env[name];
+    }
+    return await new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new Error('Run cancelled.'));
+      const child = fork(new URL('./local-worker.js', import.meta.url), [], {
+        cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      });
+      let result, stopped, force;
+      function stop(reason) {
+        if (stopped) return;
+        stopped = reason;
+        if (child.connected) child.send({ stop: true }, () => {});
+        force = setTimeout(() => child.kill('SIGKILL'), 1500);
+      }
+      const cancel = () => stop('Run cancelled.');
+      const limit = setTimeout(() => stop('Local application run timed out.'), timeout);
+      signal.addEventListener('abort', cancel, { once: true });
+      child.on('error', () => stop('Could not start the local worker.'));
+      child.on('message', data => { result = data; });
+      child.once('close', code => {
+        clearTimeout(limit);
+        clearTimeout(force);
+        signal.removeEventListener('abort', cancel);
+        if (stopped || code !== 0 || !result)
+          reject(new Error(stopped || 'Local worker stopped unexpectedly.'));
+        else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
+      });
+      child.send({ plan, origin });
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}

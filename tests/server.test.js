@@ -6,7 +6,7 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t) {
+async function workspace(t, target) {
   const previous = process.env.MODEL_BASE_URL;
   delete process.env.MODEL_BASE_URL;
   const outbound = t.mock.method(globalThis, 'fetch', () => {
@@ -17,7 +17,7 @@ async function workspace(t) {
     assert.equal(outbound.mock.callCount(), 0);
   });
 
-  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
@@ -119,6 +119,7 @@ test('an approved external plan is exportable but cannot run on the server', asy
   const plan = { ...(await get('/sample.json')), url: 'https://qa.example.test/form' };
   const { code, token } = await post('/api/approve', { plan, reviewed: true });
   assert.ok(code.includes(plan.url));
+  await post('/api/local', { plan, token, confirm: true }, 403);
   const result = await post('/api/run', { plan, token }, 403);
   assert.match(result.error, /bundled|demo/i);
 });
@@ -166,4 +167,22 @@ test('project snapshots keep review metadata without persisting authority or arb
     ...save, id: saved.id, base: 1, plan: { ...plan, title: 'Edited' }, review: 'Approved',
   });
   assert.equal(edited.review, 'Draft');
+});
+
+test('app execution requires configuration, an exact approved plan and separate confirmation', async t => {
+  const target = 'http://127.0.0.1:3100';
+  const { post, get } = await workspace(t, target);
+  assert.equal((await get('/api/info')).target, target);
+  const plan = { ...(await get('/sample.json')), url: target + '/form' };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/local', { plan, token }, 403);
+  await post('/api/local', { plan, token, confirm: 'true' }, 403);
+  await post('/api/local', { plan, confirm: true }, 403);
+  await post('/api/local', { plan: { ...plan, title: 'Changed' }, token, confirm: true }, 403);
+  await post('/api/run', { plan, token, confirm: true }, 403);
+  await post('/api/compare', { plan, token, confirm: true }, 403);
+  await post('/api/cancel', { token }, 409);
+  const other = { ...plan, url: target + '1/form' };
+  const approved = await post('/api/approve', { plan: other, reviewed: true });
+  await post('/api/local', { plan: other, token: approved.token, confirm: true }, 403);
 });

@@ -1,5 +1,6 @@
 import { compareBuilds } from './harness.js';
 import { openProjects } from './projects.js';
+import { localOrigin, runLocal } from './local-runner.js';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -41,10 +42,11 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer(projectFile) {
+export function makeServer(projectFile, configuredOrigin) {
   let projects;
   const approvals = new Map();
   let running = false;
+  let active;
   let planning = false;
   const server = http.createServer(async (req, res) => {
     const address = server.address();
@@ -52,6 +54,7 @@ export function makeServer(projectFile) {
     const host = '127.0.0.1:' + address.port;
     const base = 'http://' + host;
     const path = req.url;
+    const target = localOrigin(configuredOrigin, base);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -68,7 +71,7 @@ export function makeServer(projectFile) {
     try {
       if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
       if (req.method === 'GET') {
-        if (path === '/api/info') return send({ roles, provider: modelInfo() });
+        if (path === '/api/info') return send({ roles, provider: modelInfo(), target });
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
         let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
@@ -87,6 +90,11 @@ export function makeServer(projectFile) {
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/cancel') {
+        if (!active || active.token !== data.token) fail('No matching run.', 409);
+        active.controller.abort();
+        return send({ cancelled: true });
+      }
       if (path.startsWith('/api/projects/')) {
         const action = path.slice('/api/projects/'.length);
         let review = 'Draft';
@@ -113,7 +121,7 @@ export function makeServer(projectFile) {
           planning = false;
         }
       }
-      if (!['/api/preview', '/api/approve', '/api/run', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/preview', '/api/approve', '/api/run', '/api/local', '/api/compare', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       const plan = validatePlan(data.plan);
       const code = compilePlan(plan);
       if (path === '/api/preview') return send({ code });
@@ -124,10 +132,29 @@ export function makeServer(projectFile) {
         approvals.set(token, { digest: hash(plan), missed: false });
         return send({ token, code });
       }
-      if (plan.url !== '/demo')
-        fail('Only the bundled form runs here. Export other tests to your project.', 403);
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/local') {
+        if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
+          fail('Confirm the configured local application before running.', 403);
+        if (running) fail('A test is already running.', 409);
+        running = true;
+        const controller = new AbortController();
+        active = { controller, token: data.token };
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        approval.result = undefined;
+        try {
+          const result = await runLocal(plan, target, controller.signal);
+          approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
+          return send(result);
+        } finally {
+          res.off('close', cancel);
+          active = undefined;
+          running = false;
+        }
+      }
+      if (plan.url !== '/demo') fail('This action is only available for the bundled demo.', 403);
       if (path === '/api/revise') {
         if (!approval.missed || data.consent !== true)
           fail('Compare both builds and review the model request first.', 403);
@@ -176,7 +203,7 @@ export function makeServer(projectFile) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 4317);
-  const server = makeServer(process.env.CASEWRIGHT_DB || undefined);
+  const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN);
   server.on('error', (err) => {
     console.error(
       err.code === 'EADDRINUSE'
@@ -186,6 +213,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   });
   server.listen(port, '127.0.0.1', () => {
+    if (process.env.CASEWRIGHT_APP_ORIGIN) {
+      const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + server.address().port);
+      console.log(target ? 'Local test application   ' + target :
+        'Local app runner disabled. Use http://127.0.0.1:PORT with a separate port from 1024 to 65535.');
+    }
     console.log('Casewright Studio   http://127.0.0.1:' + server.address().port);
   });
 }
