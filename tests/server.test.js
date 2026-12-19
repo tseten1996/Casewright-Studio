@@ -59,6 +59,7 @@ async function workspace(t, target, { runner, provider, launch } = {}) {
     return result;
   }
   return {
+    origin,
     get: (path, status = 200, headers) => send('GET', path, status, undefined, headers),
     post: (path, body, status = 200, headers) => send('POST', path, status, body, headers),
   };
@@ -331,7 +332,7 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
 });
 
 test('spec saves require matching approval and a one-use destination confirmation', async (t) => {
-  const { get, post } = await workspace(t);
+  const { get, post, origin } = await workspace(t);
   const folder = await temporaryFolder(t);
   const plan = { ...await get('/sample.json'), title: '../../Example' };
   const path = join(folder, 'tests', 'example.spec.ts');
@@ -355,7 +356,9 @@ test('spec saves require matching approval and a one-use destination confirmatio
   const pkg = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts.test, 'playwright test');
   assert.ok(pkg.devDependencies['@playwright/test']);
-  assert.match(await readFile(join(folder, 'playwright.config.ts'), 'utf8'), /testDir: '.\/tests'/);
+  const config = await readFile(join(folder, 'playwright.config.ts'), 'utf8');
+  assert.match(config, /testDir: '.\/tests'/);
+  assert.ok(config.includes(`baseURL: ${JSON.stringify(origin)}`));
   await post('/api/save-spec', save, 403);
   writeFileSync(path, 'preserve');
   const next = await post('/api/spec-path', request);

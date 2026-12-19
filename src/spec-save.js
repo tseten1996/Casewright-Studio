@@ -26,7 +26,7 @@ export async function destination(folder, title) {
 
 // Node has no openat. Give a short-lived writer its own working directory so
 // replacing an ancestor after the identity check cannot redirect the write.
-export function saveSpec(target, code) {
+export function saveSpec(target, code, baseURL) {
   return new Promise((resolve, reject) => {
     const child = fork(new URL('./spec-writer.cjs', import.meta.url), [], {
       cwd: target.directory, env: {}, execArgv: [],
@@ -41,6 +41,6 @@ export function saveSpec(target, code) {
         reject(Object.assign(new Error('A file already exists at this path. Nothing was overwritten.'), { status: 409 }));
       else failed();
     });
-    child.send({ ...target, code }, (error) => { if (error) failed(); });
+    child.send({ ...target, code, baseURL }, (error) => { if (error) failed(); });
   });
 }

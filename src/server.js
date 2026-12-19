@@ -188,7 +188,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             (pending.target.setup.createProject && data.createProject !== true))
           fail('Review and confirm the destination again.', 403);
         delete approval.save;
-        await saveSpec(pending.target, code);
+        await saveSpec(pending.target, code, base);
         return send({ path: pending.target.path });
       }
       // Only this approval can save or update its workflow version.
