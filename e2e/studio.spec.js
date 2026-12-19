@@ -829,3 +829,34 @@ test('recorder checks and snapshot notes import as a draft', async ({ page }) =>
   await expect(page.locator('#export')).toBeHidden();
   await expect(page.locator('#good')).toBeDisabled();
 });
+
+test('saved requests display as text and delete locally across reloads', async ({ page, baseURL }) => {
+  await page.goto('/');
+  const text = 'Review synthetic order <img src=x>';
+  await page.locator('#request').fill(text);
+  await page.locator('#send-request').click();
+  await expect(page.locator('#request-status')).toContainText(text);
+  await page.reload();
+  await expect(page.locator('.line').first()).toBeVisible();
+  const calls = [];
+  page.on('request', request => calls.push(request.url()));
+  const summary = page.getByText('Saved requests', { exact: true });
+  const list = page.locator('#request-history');
+  await summary.click();
+  const row = list.locator('.row').filter({ hasText: text });
+  await expect(row).toBeVisible();
+  await expect(row.locator('img')).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await row.getByRole('button', { name: 'Delete request' }).click();
+  await expect(row).toHaveCount(0);
+  await expect(list).not.toContainText('Loading requests');
+  expect(calls).toEqual(['list', 'delete', 'list'].map(action => baseURL + '/api/requests/' + action));
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await page.reload();
+  await summary.click();
+  await expect(list).not.toBeEmpty();
+  await expect(list).not.toContainText('Loading requests');
+  await expect(row).toHaveCount(0);
+});

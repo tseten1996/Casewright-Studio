@@ -328,3 +328,25 @@ test('workflow summaries expose only issue metadata supplied by the server for t
   assert.deepEqual(store.readKnowledge(saved).issue, issue);
   assert.deepEqual(store.readKnowledge(saved).plan, plan);
 });
+
+test('saved requests delete independently and a stale row cannot delete its replacement', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  try {
+    store.submitRequest('Check invoice');
+    store.submitRequest('Check invoice');
+    const [latest, earlier] = store.listRequests().requests;
+    assert.ok(latest.id > earlier.id);
+    assert.throws(() => store.deleteRequest({ ...latest, id: null }), { status: 400 });
+    store.deleteRequest(latest);
+    assert.deepEqual(store.listRequests().requests, [earlier]);
+    store.submitRequest('Check receipt');
+    assert.throws(() => store.deleteRequest(latest), { status: 404 });
+    store.deleteRequest(earlier);
+  } finally {
+    store.close();
+  }
+  const reopened = openProjects(file);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.listRequests().requests.map(row => row.body), ['Check receipt']);
+});

@@ -90,14 +90,59 @@ async function api(route, data) {
 const requestInput = $('request');
 const requestStatus = $('request-status');
 const requestMatches = $('request-matches');
-requestInput.oninput = () => {
+const savedRequests = $('saved-requests');
+const historyList = $('request-history');
+let historyVersion = 0;
+let displayedRequest;
+function clearRequestResult() {
+  displayedRequest = undefined;
   requestMatches.replaceChildren();
   requestStatus.textContent = '';
-};
+}
+savedRequests.ontoggle = refreshRequests;
+async function refreshRequests() {
+  const version = ++historyVersion;
+  if (!savedRequests.open) return;
+  historyList.textContent = 'Loading requests…';
+  try {
+    const { requests } = await api('/api/requests/list', {});
+    if (version !== historyVersion) return;
+    historyList.textContent = requests.length ? '' : 'No saved requests.';
+    for (const request of requests) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const text = document.createElement('p');
+      text.textContent = request.body;
+      const date = document.createElement('small');
+      date.textContent = new Date(request.received).toLocaleString();
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'soft';
+      remove.textContent = 'Delete request';
+      remove.onclick = async () => {
+        if (!confirm('Delete this saved request? This cannot be undone.')) return;
+        remove.disabled = true;
+        try {
+          await api('/api/requests/delete', request);
+          if (displayedRequest === request.body) clearRequestResult();
+          refreshRequests();
+        } catch (error) {
+          remove.disabled = false;
+          toast(error.message);
+        }
+      };
+      row.append(text, date, remove);
+      historyList.append(row);
+    }
+  } catch (error) {
+    if (version === historyVersion) historyList.textContent = error.message;
+  }
+}
+requestInput.oninput = clearRequestResult;
 $('request-form').onsubmit = async (event) => {
   event.preventDefault();
   if ($('send-request').disabled) return;
-  requestMatches.replaceChildren();
+  clearRequestResult();
   const text = requestInput.value.trim();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
@@ -109,7 +154,9 @@ $('request-form').onsubmit = async (event) => {
   requestStatus.textContent = 'Saving request…';
   try {
     const { matches, skipped } = await api('/api/requests', { text });
+    if (savedRequests.open) refreshRequests();
     requestInput.value = '';
+    displayedRequest = text;
     requestStatus.textContent = 'Request received — ' + text;
     if (skipped) requestStatus.append(' · Skipped invalid workflow versions: ' + skipped);
     if (!matches.length) {

@@ -101,6 +101,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         projects ??= openProjects(projectFile);
         return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
       }
+      if (path === '/api/requests/list' || path === '/api/requests/delete') {
+        projects ??= openProjects(projectFile);
+        return send(path === '/api/requests/list' ? projects.listRequests() : projects.deleteRequest(data));
+      }
       if (path === '/api/requests' || path === '/api/requests/compose') {
         projects ??= openProjects(projectFile);
         return send(path === '/api/requests' ? projects.submitRequest(data.text)
