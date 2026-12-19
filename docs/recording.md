@@ -11,6 +11,8 @@ Use a disposable test account and synthetic data. Playwright writes the original
 5. Approve the reviewed plan. Try the healthy and faulty builds. Both show the same alert. The count check detects the extra row on the faulty build.
 6. Delete raw captures when you finish. Keep only reviewed tests and synthetic fixtures in source control.
 
+Choose **Cancel recording** in Studio to stop Playwright and keep the current plan and its review status. You can start another recording once Studio shows **Not recording**. Partial captures may remain in `recordings/`.
+
 For a separate terminal workflow, run the following command and manually import the generated TypeScript file from `recordings/`. Adjust the port to match Studio.
 
 ```sh

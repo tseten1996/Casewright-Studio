@@ -52,7 +52,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const approvals = new Map();
   let running = false;
   let active;
-  let recording = false;
+  let recording;
   let planning = false;
   const server = http.createServer(async (req, res) => {
     const address = server.address();
@@ -128,17 +128,28 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         return send(result);
       }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
+      if (path === '/api/record/cancel') {
+        if (!recording || !data.id || data.id !== recording.id) fail('No matching recording.', 409);
+        recording.controller.abort();
+        return send({ cancelled: true });
+      }
       if (path === '/api/record') {
-        if (recording) fail('A recording is already in progress. Close the recorder first.', 409);
-        if (typeof data.url !== 'string' || Object.keys(data).length !== 1)
-          fail('Send only a start URL.');
-        recording = true;
+        if (recording) fail('A recording is already in progress. Close or cancel the recorder first.', 409);
+        const { url, id } = data;
+        if (typeof url !== 'string' || Object.keys(data).some(key => !['url', 'id'].includes(key)) ||
+            (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))))
+          fail('Send a start URL and optional recording ID.');
+        const controller = new AbortController();
+        recording = { id, controller };
+        const disconnect = () => controller.abort();
+        res.once('close', disconnect);
         try {
-          const url = data.url === '/demo' ? base + '/demo' : data.url;
-          const { source, sessionId } = await record(url, launchRecorder);
-          return send(parseRecording(source, { sessionId, start: data.url }));
+          const result = await record(url === '/demo' ? base + '/demo' : url, launchRecorder, controller.signal);
+          if (controller.signal.aborted) return send({ cancelled: true });
+          return send(parseRecording(result.source, { sessionId: result.sessionId, start: url }));
         } finally {
-          recording = false;
+          res.off('close', disconnect);
+          recording = undefined;
         }
       }
       if (path === '/api/import') {

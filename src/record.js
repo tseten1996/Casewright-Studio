@@ -8,7 +8,7 @@ const directory = fileURLToPath(new URL('../recordings/', import.meta.url));
 
 const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
-export async function record(start, launch = spawn) {
+export async function record(start, launch = spawn, signal) {
   const args = [
     fileURLToPath(import.meta.resolve('@playwright/test/cli')),
     'codegen',
@@ -31,8 +31,23 @@ export async function record(start, launch = spawn) {
     const env = { ...process.env };
     delete env.MODEL_API_KEY;
     delete env.CASEWRIGHT_GITHUB_TOKEN;
+    if (signal?.aborted) return;
     const child = launch(process.execPath, args, { stdio: 'inherit', shell: false, env });
-    const [code] = await once(child, 'close');
+    // Give Playwright time to close its browser, but bound a stuck shutdown.
+    let timeout;
+    const stop = () => {
+      child.kill('SIGTERM');
+      timeout = setTimeout(() => child.kill('SIGKILL'), 2000);
+    };
+    signal?.addEventListener('abort', stop, { once: true });
+    let code;
+    try {
+      [code] = await once(child, 'close');
+    } finally {
+      signal?.removeEventListener('abort', stop);
+      clearTimeout(timeout);
+    }
+    if (signal?.aborted) return;
     if (code !== 0) throw new Error('Playwright recording failed. Check the recorder and try again.');
     if (!standalone) return { sessionId, source: await output.readFile('utf8') };
   } finally {

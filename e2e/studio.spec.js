@@ -412,10 +412,21 @@ test('a failed recording leaves the current steps available for review', async (
   await expect(page.locator('#steps li')).toHaveCount(4);
 });
 
-test('closing the recorder replaces an approved scenario with a draft', async ({ page }) => {
+test('cancel preserves approval and finishing the next recording loads a draft', async ({ page }) => {
+  const first = new EventEmitter();
+  const firstStarted = Promise.withResolvers();
+  first.kill = (signal) => {
+    if (signal === 'SIGTERM') queueMicrotask(() => first.emit('close', 0));
+  };
+  let firstFile;
   const child = new EventEmitter();
   const started = Promise.withResolvers();
   const server = makeServer(':memory:', undefined, undefined, (_, args) => {
+    if (!firstFile) {
+      firstFile = args[args.indexOf('-o') + 1];
+      firstStarted.resolve();
+      return first;
+    }
     started.resolve(args[args.indexOf('-o') + 1]);
     return child;
   }).listen(0, '127.0.0.1');
@@ -433,6 +444,16 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     await expect(status).toContainText('Recording in progress');
     await expect(status).toBeInViewport();
     await expect(page.locator('#dialog')).toBeHidden();
+    await firstStarted.promise;
+    await writeFile(firstFile, await readFile('examples/recording.txt'));
+    const before = await review.locator('li').allTextContents();
+    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect(status).toHaveText('Not recording');
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    expect(await review.locator('li').allTextContents()).toEqual(before);
+    await expect(page.locator('#dialog')).toBeHidden();
+    await page.locator('#record').click();
+    await page.locator('#submit').click();
     file = await started.promise;
     await writeFile(file, (await readFile('examples/recording.txt', 'utf8')).replace('http://127.0.0.1:4317', origin));
     child.emit('close', 0);
@@ -454,8 +475,10 @@ test('closing the recorder replaces an approved scenario with a draft', async ({
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#good')).toBeDisabled();
   } finally {
+    first.emit('close', 1);
     child.emit('close', 1);
     server.close();
+    if (firstFile) await unlink(firstFile);
     if (file) await unlink(file);
   }
 });

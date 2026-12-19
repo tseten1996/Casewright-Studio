@@ -331,6 +331,36 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.equal((await post(route, body)).url, '/demo');
 });
 
+test('only the matching recording can be cancelled and a stuck recorder is forced closed', async (t) => {
+  const started = Promise.withResolvers();
+  const child = new EventEmitter();
+  const signals = [];
+  child.kill = (signal) => {
+    signals.push(signal);
+    if (signal === 'SIGKILL') child.emit('close', null, signal);
+  };
+  const { post } = await workspace(t, undefined, {
+    launch(_, args) {
+      const file = args[args.indexOf('-o') + 1];
+      t.after(() => unlinkSync(file));
+      started.resolve();
+      return child;
+    },
+  });
+  const id = crypto.randomUUID();
+  const pending = post('/api/record', { url: '/demo', id });
+  await started.promise;
+  const cancel = '/api/record/cancel';
+  await post(cancel, { id }, 403, { origin: 'https://other.test' });
+  await post(cancel, { id: crypto.randomUUID() }, 409);
+  assert.deepEqual(signals, []);
+  await post(cancel, { id });
+  await post('/api/record', { url: '/demo' }, 409);
+  assert.deepEqual(await pending, { cancelled: true });
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  await post(cancel, { id }, 409);
+});
+
 test('spec saves require matching approval and a one-use destination confirmation', async (t) => {
   const { get, post, origin } = await workspace(t);
   const folder = await temporaryFolder(t);
