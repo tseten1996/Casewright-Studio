@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validatePlan } from './plan.js';
-import { sensitive } from './sensitive.js';
+import { sensitive, traceSkipReason } from './sensitive.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
 export function localOrigin(value, studio) {
@@ -12,7 +12,7 @@ export function localOrigin(value, studio) {
 }
 
 export function checkTarget(input, origin) {
-  const plan = validatePlan(input);
+  const plan = validatePlan(input, { allowRedacted: true });
   if (!localOrigin(origin) || !(plan.url === origin || plan.url.startsWith(origin + '/')) || new URL(plan.url).origin !== origin)
     throw new Error('Choose a URL on the configured local application.');
   const key = process.env.MODEL_API_KEY?.trim();
@@ -25,14 +25,15 @@ export function checkTarget(input, origin) {
   if (/(?:^|\/)(?:access[-_]?token|token|secret|api[-_]?key|password|reset[-_]?password|magic[-_]?link)(?:[=/:]|$)/i.test(path)
     || path.split('/').some(part => sensitive('', part)) || (key && path.includes(key)))
     throw new Error('Remove sensitive URL values before running.');
-  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ action, locator, value }) =>
-    sensitive(['fill', 'selectOption', 'value'].includes(action) ? locator.name : '', value?.trim() || '')
+  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ value }) =>
+    sensitive('', value?.trim() || '')
   )) throw new Error('Remove sensitive inputs before running.');
   return plan;
 }
 
 export async function runLocal(input, origin, signal, timeout = 25000, traces) {
   const plan = checkTarget(input, origin);
+  const skipTrace = traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
   try {
@@ -71,9 +72,10 @@ export async function runLocal(input, origin, signal, timeout = 25000, traces) {
           reject(new Error(stopped || 'Local worker stopped unexpectedly.'));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
-      child.send({ plan, origin });
+      child.send({ plan, origin, captureTrace: !skipTrace });
     });
-    if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
+    if (skipTrace) report.traceSkipReason = skipTrace;
+    else if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
     return report;
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

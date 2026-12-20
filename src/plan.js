@@ -82,13 +82,13 @@ function object(input, label, fields) {
   }
 }
 
-function string(input, label, { empty = false, max = 512 } = {}) {
+function string(input, label, { empty = false, max = 512, allowRedacted = false } = {}) {
   if (typeof input !== 'string' || (!empty && !input.trim())) {
     throw new Error(`${label} must be a ${empty ? 'string' : 'nonblank string'}.`);
   }
   if (input.length > max) throw new Error(`${label} exceeds ${max} characters.`);
   if (input.includes('\0') || !input.isWellFormed()) throw new Error(`${label} contains invalid text.`);
-  if (/\[REDACTED\]/i.test(input)) {
+  if (!allowRedacted && /\[REDACTED\]/i.test(input)) {
     throw new Error(`${label} contains a redacted value. Replace it with synthetic test data.`);
   }
   return input;
@@ -107,14 +107,14 @@ export function validateUrl(input) {
   return url;
 }
 
-function validateLocator(input) {
+function validateLocator(input, allowRedacted) {
   const byRole = ownValue(input, 'by') === 'role';
   const fields = byRole ? ['by', 'role', 'name'] : ['by', 'name'];
   const positioned = Object.hasOwn(input ?? {}, 'position');
   if (positioned) fields.push('position');
   object(input, 'Locator', fields);
   const { by, name } = input;
-  string(name, 'Locator name', { empty: byRole && name === '' });
+  string(name, 'Locator name', { allowRedacted, empty: byRole && name === '' });
   const locator = byRole ? { by, role: input.role, name } : { by, name };
   if (positioned) {
     const position = input.position;
@@ -156,7 +156,7 @@ function validateProvenance(input) {
   return { sessionId, environment, action, target, targetId };
 }
 
-export function validateStep(input) {
+export function validateStep(input, { allowRedacted = false } = {}) {
   const action = ownValue(input, 'action');
   if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
     throw new Error('Choose a supported action or assertion.');
@@ -166,11 +166,11 @@ export function validateStep(input) {
   const recorded = Object.hasOwn(input, 'provenance');
   if (recorded) fields.push('provenance');
   object(input, 'Step', fields);
-  const step = { action, locator: validateLocator(input.locator) };
+  const step = { action, locator: validateLocator(input.locator, allowRedacted) };
   if (recorded) step.provenance = validateProvenance(input.provenance);
   if (!needsValue) return step;
 
-  const value = string(input.value, 'Value', { empty: action === 'fill' || action === 'value' });
+  const value = string(input.value, 'Value', { allowRedacted, empty: action === 'fill' || action === 'value' });
   if (action === 'press' && !supportedKey(value)) {
     throw new Error(`Choose a supported key or a shortcut such as ControlOrMeta+a.`);
   }
@@ -191,9 +191,9 @@ export function expectedOutcome(plan) {
   return plan.steps.filter(step => operations[step.action].assertion);
 }
 
-export function validatePlan(input) {
+export function validatePlan(input, { allowRedacted = false } = {}) {
   object(input, 'Plan', ['title', 'url', 'steps']);
-  const title = string(input.title, 'Title', { max: 160 }).trim();
+  const title = string(input.title, 'Title', { allowRedacted, max: 160 }).trim();
   const url = validateUrl(input.url);
   if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 80) {
     throw new Error('A plan needs 1 to 80 steps.');
@@ -201,7 +201,7 @@ export function validatePlan(input) {
   const steps = [];
   for (let i = 0; i < input.steps.length; i++) {
     try {
-      steps.push(validateStep(ownValue(input.steps, i)));
+      steps.push(validateStep(ownValue(input.steps, i), { allowRedacted }));
     } catch (error) {
       throw new Error(`Step ${i + 1}: ${error.message}`);
     }
@@ -259,8 +259,8 @@ function compileStep({ action, locator, value }) {
   return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
 }
 
-export function compilePlan(input) {
-  const { title, url, steps } = validatePlan(input);
+export function compilePlan(input, options) {
+  const { title, url, steps } = validatePlan(input, options);
   return [
     "import { test, expect } from '@playwright/test';",
     '',
@@ -274,7 +274,7 @@ export function compilePlan(input) {
 
 // Execute only the same validated operations used by the TypeScript compiler.
 export async function performStep(page, expect, input) {
-  const { action, locator, value } = validateStep(input);
+  const { action, locator, value } = validateStep(input, { allowRedacted: true });
   const { by, role, name } = locator;
   const base = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
     : by === 'testId' ? page.getByTestId(name)

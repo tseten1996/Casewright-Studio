@@ -1103,6 +1103,9 @@ $('copy').onclick = async () => {
 $('approve').onclick = () =>
   dialog(
     'Approve this version?',
+    (/\[REDACTED\]/i.test(code)
+      ? '<p>This test will use [REDACTED] literally. Studio will skip trace capture.</p>'
+      : '') +
     '<p>Confirm that the final assertions reflect your requirement. Editing the plan later will reset approval.</p>' +
       '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
     'Approve version',
@@ -1144,7 +1147,8 @@ function showHistory(result, history) {
 
 function showTrace(result, run, label = '') {
   if (!run.trace) {
-    if (run.trace === null) result.append('\n' + label + 'Trace unavailable.');
+    if (run.traceSkipReason) result.append('\n' + label + run.traceSkipReason);
+    else if (run.trace === null) result.append('\n' + label + 'Trace unavailable.');
     return;
   }
   const link = document.createElement('a');

@@ -21,7 +21,7 @@ test('only validated plans on the configured port are eligible', () => {
   for (const url of ['/demo', origin + '1/', origin + '/?token=x', origin + '/%74oken/value', 'file:///tmp', origin + '@example.org/'])
     assert.throws(() => checkTarget({ ...plan, url }, origin));
   assert.throws(() => checkTarget({ ...plan, steps: [
-    { action: 'fill', locator: { by: 'label', name: 'Password' }, value: 'synthetic' },
+    { action: 'fill', locator: { by: 'label', name: 'Item' }, value: 'synthetic@example.test' },
     ...plan.steps,
   ] }, origin), /sensitive/);
 });

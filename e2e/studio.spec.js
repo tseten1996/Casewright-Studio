@@ -1029,3 +1029,16 @@ test('mock agent revision clears approval until a person reviews the new draft',
   await approve(page);
   expect(await download(page, 'Export test')).toContain('toHaveCount(0)');
 });
+
+test('a reviewed redaction marker skips traces on passing and failing builds', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#name').fill('Synthetic [REDACTED] example');
+  await approve(page);
+  for (const [button, outcome] of [['#good', 'Healthy · Passed'], ['#bad', 'Expected 0 matching elements, received 1.']]) {
+    await page.locator(button).click();
+    await expect(page.locator('#report')).toContainText(outcome, { timeout: 28000 });
+    await expect(page.locator('#report')).toContainText('Trace skipped because the plan may contain sensitive data.');
+    await expect(page.getByRole('link', { name: 'Download trace' })).toHaveCount(0);
+    await expect(page.locator('.snapshots')).toHaveCount(0);
+  }
+});

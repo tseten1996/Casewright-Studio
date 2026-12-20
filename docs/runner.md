@@ -39,7 +39,9 @@ On a completed run, the UI receives a pass flag, elapsed milliseconds and a shor
 
 For a failed step, the report shows the main page before and after the operation as plain-text outlines of elements and text. Studio reads these on demand from the local trace without replaying the page or saving a separate copy. Large outlines are truncated. Missing snapshots, expired traces, archives over 64 MiB or browser event logs over 16 MiB can make the preview unavailable.
 
-Choose **Download trace** in a completed demo or local app report. A comparison has one link per build. Open the downloaded ZIP locally from the Studio checkout with `npx playwright show-trace /path/to/casewright-run.zip`. A cancelled run or a browser that cannot start may leave no trace.
+Studio skips trace capture for the entire run when it detects a sensitive field, a sensitive value or a `[REDACTED]` marker in the plan. The report explains why and omits the download and page outlines. This applies to both builds in a comparison. Detection is heuristic and can miss private data, including content supplied by the page. Local apps still reject suspected secret values and sensitive URLs before execution.
+
+For other runs, choose **Download trace** in a completed demo or local app report. A comparison has one link per build. Open the downloaded ZIP locally from the Studio checkout with `npx playwright show-trace /path/to/casewright-run.zip`. A cancelled run or a browser that cannot start may leave no trace.
 
 Studio keeps the latest 10 traces across passing and failing runs in `~/.casewright/traces/`, outside saved workflows and exported projects. Each new trace removes older archives beyond that limit. The folder uses mode `0700` and files use `0600` where supported. Downloaded copies are separate and must be deleted manually.
 
