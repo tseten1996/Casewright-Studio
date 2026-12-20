@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRecording } from '../src/importer.js';
-import { compilePlan } from '../src/plan.js';
+import { compilePlan, performStep, validateStep } from '../src/plan.js';
 
 const click = "await page.getByRole('button', { name: 'Apply', exact: true }).click();";
 const wrapper = `test('Apply changes', async ({ page }) => {
@@ -250,6 +250,49 @@ test('recorder assertions reject expressions, optional chains and extra argument
     assert.throws(() => parseRecording(`await expect(page.getByTestId('form'))${prefix}${assertion};`), /Line 1/);
   }
   assert.throws(() => parseRecording("await expect(page.locator(getSecret())).toMatchAriaSnapshot('x');"), /Line 1/);
+});
+
+test('recorded clicks and uploads replay with fixed options and in-memory files', async () => {
+  const recording = parseRecording(`
+    await page.getByTestId('item').click({ button: 'right' });
+    await page.getByTestId('item').click({ modifiers: ['Shift'] });
+    await page.getByTestId('item').setInputFiles(['/private/secret.txt', 'ghp_private']);
+    await page.getByTestId('item').setInputFiles([]);
+  `);
+  assert.doesNotMatch(JSON.stringify(recording), /private|secret/);
+  assert.match(recording.warnings.join(' '), /synthetic/);
+  const calls = [];
+  const page = { getByTestId: () => ({
+    click: options => calls.push(options),
+    setInputFiles: files => calls.push(files),
+  }) };
+  for (const step of recording.steps) await performStep(page, null, step);
+  assert.deepEqual(calls, [
+    { button: 'right' },
+    { modifiers: ['Shift'] },
+    [1, 2].map(i => ({
+      name: `sample-${i}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Synthetic test data'),
+    })),
+    [],
+  ]);
+  for (const value of ['/private/secret.txt', '-1', '81', '1.5'])
+    assert.throws(() => validateStep({ ...recording.steps[2], value }), /file count/);
+});
+
+test('click and upload arguments cannot run expressions or add options', () => {
+  for (const call of [
+    'click({ button: "right", force: true })',
+    'click({ modifiers: ["Shift", "Alt"] })',
+    'click({ ...options })',
+    'click({ button: (globalThis.recordingRan = true) })',
+    'setInputFiles()',
+    'setInputFiles(["file", (globalThis.recordingRan = true)])',
+    'setInputFiles({ name: "file", buffer: data })',
+    'setInputFiles("file", { timeout: 0 })',
+  ]) {
+    assert.throws(() => parseRecording(`await page.getByTestId('item').${call};`), /Line 1:/);
+    assert.equal(globalThis.recordingRan, undefined);
+  }
 });
 
 test('positions survive compilation and distinguish repeated targets', () => {
