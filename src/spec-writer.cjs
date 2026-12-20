@@ -1,7 +1,8 @@
+const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const {
   constants, openSync, closeSync, fstatSync, readSync, renameSync, unlinkSync,
-  lstatSync, mkdirSync, realpathSync, statSync, writeFileSync,
+  lstatSync, mkdirSync, mkdtempSync, rmSync, realpathSync, statSync, writeFileSync,
 } = require('node:fs');
 const { join } = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
@@ -50,12 +51,31 @@ function replace(name, code, existing) {
   }
 }
 
-process.once('message', async ({ directory, dev, ino, setup, name, code, baseURL, review, existing }) => {
+// Initialize privately so Git never opens an existing or swapped .git entry.
+// Moving only .git keeps the repository relative to the pinned project folder.
+function initializeGit() {
+  const temp = mkdtempSync('.casewright-git-');
+  try {
+    execFileSync('git', ['init', '--template=', temp], {
+      env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+      stdio: 'ignore', timeout: 10000,
+    });
+    if (lstatSync('.git', { throwIfNoEntry: false })) refuse(3);
+    renameSync(join(temp, '.git'), '.git');
+  } catch (error) {
+    refuse(error.status === 3 ? 3 : 5);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+process.once('message', async ({ directory, dev, ino, setup, name, code, baseURL, review, existing, initGit }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
     if (!isDeepStrictEqual(await inspect('.'), setup)) refuse(3);
     if (!review && !existing && setup.testsId && lstatSync(join('tests', name), { throwIfNoEntry: false })) process.exit(2);
+    if (!review && initGit && setup.canInitGit) initializeGit();
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
     const tests = lstatSync('tests', { bigint: true });
     if (!tests.isDirectory()) refuse(3);

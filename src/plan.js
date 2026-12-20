@@ -39,6 +39,11 @@ export function supportedKey(value) {
 
 const operations = {
   click: { method: 'click' },
+  rightClick: { method: 'click', options: { button: 'right' } },
+  shiftClick: { method: 'click', options: { modifiers: ['Shift'] } },
+  setInputFiles: { method: 'setInputFiles', value: true },
+  dblclick: { method: 'dblclick' },
+  hover: { method: 'hover' },
   fill: { method: 'fill', value: true },
   press: { method: 'press', value: true },
   check: { method: 'check' },
@@ -169,6 +174,8 @@ export function validateStep(input) {
   if (action === 'press' && !supportedKey(value)) {
     throw new Error(`Choose a supported key or a shortcut such as ControlOrMeta+a.`);
   }
+  if (action === 'setInputFiles' && !/^(?:[0-9]|[1-7][0-9]|80)$/.test(value))
+    throw new Error('Enter a synthetic file count from 0 to 80.');
   if (action === 'count') {
     if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
       throw new Error('Count must be a nonnegative safe integer written as decimal digits.');
@@ -225,13 +232,30 @@ function compileLocator({ by, role, name }) {
   }
 }
 
+function stepArguments(action, value) {
+  const operation = operations[action];
+  if (operation.options) return [operation.options];
+  // A string passed directly to setInputFiles would read a local path.
+  if (action === 'setInputFiles') {
+    return [Array.from({ length: Number(value) }, (_, index) => ({
+      name: `sample-${index + 1}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Synthetic test data'),
+    }))];
+  }
+  return operation.value ? [action === 'count' ? Number(value) : value] : [];
+}
+
 function compileStep({ action, locator, value }) {
   const operation = operations[action];
   const { position } = locator;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
   const target = compileLocator(locator) + suffix;
   const receiver = operation.assertion ? `expect(${target})` : target;
-  const argument = operation.value ? quote(action === 'count' ? Number(value) : value) : '';
+  const args = stepArguments(action, value);
+  const argument = action === 'setInputFiles'
+    ? '[' + args[0].map(({ name, mimeType, buffer }) =>
+        `{ name: ${quote(name)}, mimeType: ${quote(mimeType)}, buffer: Buffer.from(${quote(buffer.toString())}) }`
+      ).join(', ') + ']'
+    : args.map(quote).join(', ');
   return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
 }
 
@@ -260,6 +284,6 @@ export async function performStep(page, expect, input) {
   const target = position === undefined ? base : position === 'first' ? base.first() : base.nth(position);
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
-  const args = operation.value ? [action === 'count' ? Number(value) : value] : [];
+  const args = stepArguments(action, value);
   await (operation.negate ? receiver.not : receiver)[operation.method](...args);
 }

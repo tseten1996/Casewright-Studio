@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRecording } from '../src/importer.js';
-import { compilePlan } from '../src/plan.js';
+import { compilePlan, performStep, validateStep } from '../src/plan.js';
 
 const click = "await page.getByRole('button', { name: 'Apply', exact: true }).click();";
 const wrapper = `test('Apply changes', async ({ page }) => {
@@ -113,6 +113,8 @@ test('rejects rather than skips unsupported statements at their source line', ()
     'await page.getByText(/NOT_PUBLIC/).click();',
     "await page.getByText('Save').click({ force: true });",
     "await page.getByRole('button', {name:'Go', disabled:false}).click();",
+    "await page.getByText('Save').dblclick({ force: true });",
+    "await page.getByText('Save').hover(getOptions());",
     "await page.getByLabel('Name').fill(getSecret());",
     "await page.getByLabel('Name').press('Meta');",
     "await expect(page.getByRole('alert')).not.toBeVisible();",
@@ -184,6 +186,45 @@ test('saved provenance is strictly validated before use', () => {
   }
 });
 
+test('reports unsupported lines in source order without executing or echoing the recording', () => {
+  const source = `import './NOT_PUBLIC.js';
+test('Review', async ({ page }) => {
+  globalThis.importerRanUntrustedInput = true;
+  ${click}
+
+  await page.getByLabel('Password').fill(getSecret('NOT_PUBLIC'));
+  await page.waitForTimeout(100);
+});
+customHelper();`;
+  assert.throws(() => parseRecording(source), {
+    message: [
+      'Line 1: Only named test and expect imports from @playwright/test are supported.',
+      'Line 3: Expected an awaited action or assertion. Remove custom logic.',
+      'Line 6: Use a string literal without expressions.',
+      'Line 7: Unsupported action or assertion.',
+      'Line 9: Unexpected statement after test.',
+    ].join('\n'),
+  });
+  assert.equal(globalThis.importerRanUntrustedInput, undefined);
+});
+
+test('combines syntax errors and unsupported raw statements once per line', () => {
+  const source = `const a = ;\n${click}\nhelper(); other();\nconst b = ;`;
+  assert.throws(() => parseRecording(source), {
+    message: 'Line 1: Invalid TypeScript syntax.\n' +
+      'Line 3: Expected an awaited action or assertion. Remove custom logic.\n' +
+      'Line 4: Invalid TypeScript syntax.',
+  });
+});
+
+test('reports unsupported actions inside rejected test wrappers', () => {
+  const source = `test('Review', async ({ page, context }) => {
+    await page.waitForTimeout(500);
+    await page.locator('.card').click();
+  });`;
+  assert.throws(() => parseRecording(source), /^Error: Line 1:.*\nLine 2:.*\nLine 3:/);
+});
+
 test('snapshot notes retain source positions without retaining page data', () => {
   const source = "await expect(page.locator('body')).toMatchAriaSnapshot('NOT_PUBLIC');";
   const parsed = parseRecording(source.repeat(2));
@@ -211,6 +252,49 @@ test('recorder assertions reject expressions, optional chains and extra argument
   assert.throws(() => parseRecording("await expect(page.locator(getSecret())).toMatchAriaSnapshot('x');"), /Line 1/);
 });
 
+test('recorded clicks and uploads replay with fixed options and in-memory files', async () => {
+  const recording = parseRecording(`
+    await page.getByTestId('item').click({ button: 'right' });
+    await page.getByTestId('item').click({ modifiers: ['Shift'] });
+    await page.getByTestId('item').setInputFiles(['/private/secret.txt', 'ghp_private']);
+    await page.getByTestId('item').setInputFiles([]);
+  `);
+  assert.doesNotMatch(JSON.stringify(recording), /private|secret/);
+  assert.match(recording.warnings.join(' '), /synthetic/);
+  const calls = [];
+  const page = { getByTestId: () => ({
+    click: options => calls.push(options),
+    setInputFiles: files => calls.push(files),
+  }) };
+  for (const step of recording.steps) await performStep(page, null, step);
+  assert.deepEqual(calls, [
+    { button: 'right' },
+    { modifiers: ['Shift'] },
+    [1, 2].map(i => ({
+      name: `sample-${i}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Synthetic test data'),
+    })),
+    [],
+  ]);
+  for (const value of ['/private/secret.txt', '-1', '81', '1.5'])
+    assert.throws(() => validateStep({ ...recording.steps[2], value }), /file count/);
+});
+
+test('click and upload arguments cannot run expressions or add options', () => {
+  for (const call of [
+    'click({ button: "right", force: true })',
+    'click({ modifiers: ["Shift", "Alt"] })',
+    'click({ ...options })',
+    'click({ button: (globalThis.recordingRan = true) })',
+    'setInputFiles()',
+    'setInputFiles(["file", (globalThis.recordingRan = true)])',
+    'setInputFiles({ name: "file", buffer: data })',
+    'setInputFiles("file", { timeout: 0 })',
+  ]) {
+    assert.throws(() => parseRecording(`await page.getByTestId('item').${call};`), /Line 1:/);
+    assert.equal(globalThis.recordingRan, undefined);
+  }
+});
+
 test('positions survive compilation and distinguish repeated targets', () => {
   const { steps } = parseRecording(`
     await page.getByTestId('item').nth(2).press('ControlOrMeta+a');
@@ -230,4 +314,28 @@ test('only literal positions and supported shortcuts are accepted', () => {
   ]) {
     assert.throws(() => parseRecording(`await page.getByText('Item').${suffix};`), /^Error: Line 1:/);
   }
+});
+
+test('frame and popup notes retain locations without recording private data', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile('examples/recorder-frames-popups.txt', 'utf8');
+  const parsed = parseRecording(source);
+  assert.deepEqual(parsed.steps.map(step => step.action), ['click', 'text']);
+  assert.deepEqual(parsed.warnings.map(note => note.split(',')[0]),
+    ['Line 5', 'Line 6', 'Line 7', 'Line 10', 'Line 11']);
+  assert.doesNotMatch(JSON.stringify(parsed), /NOT_PUBLIC|payment|iframe/);
+  const frame = "await page.frameLocator('iframe').getByTestId('ok').click();";
+  assert.deepEqual(parseRecording(frame).steps, []);
+  assert.throws(() => parseRecording(frame.repeat(81)), /80 steps/);
+});
+
+test('review notes cannot hide custom expressions or unbound popup references', () => {
+  for (const statement of [
+    "await page.frameLocator(getSecret()).getByLabel('Code').click();",
+    "await page.locator('iframe').contentFrame().getByLabel('Code').fill(getSecret());",
+    "await page1.getByText('Go').click();",
+    "const p = page.waitForEvent('download');",
+    "const p = page.waitForEvent('popup'); const page1 = await other;",
+    "const p = page.waitForEvent('popup'); const page1 = await p; await page1.close(getSecret());",
+  ]) assert.throws(() => parseRecording(statement), /Line 1/);
 });

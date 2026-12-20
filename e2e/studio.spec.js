@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
   await page.getByRole('button', { name: 'Approve test' }).click();
@@ -89,12 +89,36 @@ test('a codegen import can be extended and saved, then reopened without approval
   await expect(page.locator('#runs')).toContainText('your own app');
 });
 
+test('hover and double-click import as editable draft steps', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/pointer-recording.txt');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li')).toHaveCount(3);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+
+  for (const [index, action] of ['hover', 'dblclick'].entries()) {
+    await page.locator(`[data-edit="${index}"]`).click();
+    await expect(page.locator('#action')).toHaveValue(action);
+    await page.locator('#loc').fill('Add driver');
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(`name: "Add driver", exact: true }).${action}()`);
+  }
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});
+
 test('unsupported imports and incomplete recordings stay unapproved', async ({ page }) => {
   await page.goto('/');
   await page.locator('#open').click();
-  await page.locator('#source').fill('const bad = "synthetic";');
+  await page.locator('#source').fill(`
+const bad = "synthetic";
+await page.getByRole('button').click();
+await page.waitForTimeout(500);`);
   await page.locator('#submit').click();
-  await expect(page.locator('#error')).toContainText('Line 1');
+  await expect(page.locator('#error')).toHaveText(/Line 2:.*\nLine 4:/);
+  await expect(page.locator('#source')).toBeVisible();
   await page.locator('#source').fill("await page.goto('/demo'); await page.getByRole('button').click();");
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('assertion');
@@ -519,8 +543,10 @@ test('cancel preserves approval and finishing the next recording loads a draft',
 });
 
 test('save to folder shows the exact path and waits for confirmation', async ({ page }) => {
-  const folder = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'studio-'));
   try {
+    const folder = join(root, 'My project');
+    await mkdir(folder);
     await page.goto('/');
     const save = page.getByRole('button', { name: 'Save to folder' });
     await expect(save).toBeHidden();
@@ -529,23 +555,39 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     const path = join(folder, 'tests', 'reject-a-blank-license-number.spec.ts');
     async function review() {
       await save.click();
-      await page.getByLabel('Destination folder').fill(folder);
+      const input = page.getByLabel('Destination folder');
+      await input.fill(root);
+      await page.getByRole('button', { name: 'Browse folders' }).click();
+      await page.getByRole('button', { name: 'My project', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Review path' })).toBeDisabled();
+      await page.getByRole('button', { name: 'Use this folder' }).click();
+      await expect(input).toHaveValue(folder);
+      await expect(page.locator('#destination')).toHaveCount(0);
       await page.getByRole('button', { name: 'Review path' }).click();
       await expect(page.locator('#destination')).toHaveText(path);
     }
     await review();
     await expect(page.locator('#content')).toContainText('package.json, playwright.config.ts, tests/');
+    const git = page.getByLabel('Initialize a Git repository in this folder');
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.locator('#cancel').click();
     expect(await readdir(folder)).toEqual([]);
     await review();
+    await expect(git).not.toBeChecked();
+    await git.check();
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
+    expect(await readdir(join(folder, '.git', 'refs', 'heads'))).toEqual([]);
+    expect(await readFile(join(folder, '.git', 'config'), 'utf8')).not.toContain('[remote');
     await page.getByRole('button', { name: 'Delete step 5' }).click();
     await expect(save).toBeHidden();
     await approve(page);
     const updated = await download(page, 'Export test');
     await review();
+    await expect(git).toHaveCount(0);
     await expect(page.locator('#spec-diff')).toContainText(/-.*toHaveCount/);
     expect(await readFile(path, 'utf8')).toBe(exported);
     await page.locator('#cancel').click();
@@ -555,7 +597,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(updated);
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -835,6 +877,60 @@ test('recorder checks and snapshot notes import as a draft', async ({ page }) =>
   await expect(page.locator('#good')).toBeDisabled();
 });
 
+for (const [fixture, action, preview] of [
+  ['file-upload', 'setInputFiles', '.setInputFiles([{ name: "sample-1.txt"'],
+  ['right-click', 'rightClick', '.click({"button":"right"})'],
+  ['shift-click', 'shiftClick', '.click({"modifiers":["Shift"]})'],
+]) {
+  test(`${fixture} imports as an editable draft`, async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#open').click();
+    await page.locator('#file').setInputFiles(`examples/${fixture}.txt`);
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(preview);
+    await expect(page.locator('#badge')).toHaveText('Draft');
+    await expect(page.locator('#export')).toBeHidden();
+    await expect(page.locator('#good')).toBeDisabled();
+    await page.locator('[data-edit="0"]').click();
+    await expect(page.locator('#action')).toHaveValue(action);
+    await page.locator('#loc').fill('edited');
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText('getByTestId("edited")' + preview);
+  });
+}
+
+test('cancel keeps a raw capture and confirmation removes only that file without losing approval', async ({ page }) => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-recordings-'));
+  const server = makeServer(':memory:', undefined, undefined, undefined, root).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const name = 'recording-12345678-1234-4321-8123-123456789abc.ts';
+    const other = 'recording-aaaaaaaa.ts';
+    await writeFile(join(root, name), 'private');
+    await writeFile(join(root, other), 'keep');
+    await page.goto('http://127.0.0.1:' + server.address().port);
+    await approve(page);
+    const before = await download(page, 'Export test');
+    await page.locator('#record').click();
+    await page.getByText('Manage raw recordings').click();
+    const remove = page.getByRole('button', { name: 'Delete ' + name });
+    page.once('dialog', dialog => dialog.dismiss());
+    await remove.click();
+    expect(await readFile(join(root, name), 'utf8')).toBe('private');
+    page.once('dialog', dialog => dialog.accept());
+    await remove.click();
+    await expect(remove).toHaveCount(0);
+    await expect(page.locator('#recordings')).toContainText(other);
+    expect(await readdir(root)).toEqual([other]);
+    await page.locator('#submit').click();
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    expect(await download(page, 'Export test')).toEqual(before);
+  } finally {
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('saved requests display as text and delete locally across reloads', async ({ page, baseURL }) => {
   await page.goto('/');
   const text = 'Review synthetic order <img src=x>';
@@ -884,4 +980,36 @@ test('recorded shortcuts and positions remain editable drafts until approval', a
   const spec = await download(page, 'Export test');
   expect(spec).toContain('.first().press("Shift+Tab")');
   expect(spec).toContain('.nth(0)).toBeVisible()');
+});
+
+test('frame and popup operations remain visible as review notes in a draft', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recorder-frames-popups.txt');
+  await page.locator('#submit').click();
+  const notes = page.locator('#notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).toContainText('Frame step needs review');
+  await expect(notes).toContainText('Popup step needs review');
+  await expect(page.locator('#steps li')).toHaveCount(2);
+  await expect(page.locator('#preview')).toContainText('receipt');
+  await expect(page.locator('#preview')).toContainText('Done');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+});
+
+test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  await page.locator('#compare').click();
+  await page.getByText('Try mock agent').click();
+  await page.getByRole('button', { name: 'Request draft' }).click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  expect(await download(page, 'Export test')).toContain('toHaveCount(0)');
 });

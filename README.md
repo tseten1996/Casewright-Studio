@@ -6,6 +6,8 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 ![Casewright Studio showing a test plan, the generated Playwright code and the sample test runner](docs/studio.png)
 
+[Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
+
 ## Open as a macOS app
 
 To build once on a Mac, use Node.js 22.15 or later and npm in the project directory.
@@ -38,6 +40,8 @@ npm start
 ```
 
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address printed in the terminal if you set a different `PORT`. The example works without a model or account.
+
+[Write your first Studio test](docs/tutorial.md) to build the sample from scratch, approve and export it, compare both builds and review the saved workflow.
 
 ## Catch a bug in the sample form
 
@@ -100,9 +104,9 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 
 End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 
-After approval, choose **Save to folder** and enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then confirm the save into `tests/`. Studio uses the same filename and TypeScript as **Export test**. Studio applies the same sensitive-data checks as saved projects. If the spec already exists, review the diff (− saved lines, + approved lines). Choose **Replace spec** to update it or **Cancel** to leave it unchanged. If the file changes after review, review the path again.
+After approval, choose **Save to folder** and select **Browse folders**. Navigate from your home folder and select **Use this folder**, or enter the absolute path of an existing folder on the machine running Studio. Use the real path without symbolic links or `..`. Choose **Review path**, check the full destination and verify that the test uses only synthetic data, then confirm the save into `tests/`. Studio uses the same filename and TypeScript as **Export test**. Studio applies the same sensitive-data checks as saved projects. If the spec already exists, review the diff (− saved lines, + approved lines). Choose **Replace spec** to update it or **Cancel** to leave it unchanged. If the file changes after review, review the path again.
 
-Studio recognizes a Playwright config file or an `@playwright/test` dependency in package.json. Otherwise, **Create project and save** adds a `playwright.config.ts` pointing to Studio’s current loopback URL and a `package.json` if missing. To run the saved example, keep Studio running on that port, install the project dependencies and Chromium if needed, then run `npx playwright test` in the new folder. Studio creates the tests directory if needed. Existing manifests stay unchanged, so you may need to add `@playwright/test` yourself. Studio never runs an initializer, installs dependencies, commits, or pushes during export.
+Studio recognizes a Playwright config file or an `@playwright/test` dependency in package.json. Otherwise, **Create project and save** adds a `playwright.config.ts` pointing to Studio’s current loopback URL and a `package.json` if missing. To run the saved example, keep Studio running on that port, install the project dependencies and Chromium if needed, then run `npx playwright test` in the new folder. Studio creates the tests directory if needed. Existing manifests stay unchanged, so you may need to add `@playwright/test` yourself. When creating a project outside an existing repository, select **Initialize a Git repository in this folder** to run Git during the confirmed save. Leave it unchecked to skip Git. Studio never installs dependencies, commits, pushes or changes remotes during export.
 
 ## Scope and privacy
 

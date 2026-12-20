@@ -38,6 +38,11 @@ const escapeHTML = (s) =>
   );
 const actions = {
   click: 'Click',
+  rightClick: 'Right-click',
+  shiftClick: 'Shift-click',
+  setInputFiles: 'Upload synthetic files',
+  dblclick: 'Double-click',
+  hover: 'Hover',
   fill: 'Fill',
   press: 'Press',
   check: 'Check',
@@ -52,7 +57,7 @@ const actions = {
   empty: 'Is empty',
 };
 const checks = ['visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
-const needsValue = ['fill', 'press', 'selectOption', 'text', 'value', 'count'];
+const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
   steps = [],
@@ -553,11 +558,13 @@ function editStep(index) {
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
-      action === 'press'
-        ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
-        : action === 'count'
-          ? 'Enter the expected number of matches.'
-          : 'Use synthetic values. Do not enter passwords or personal information.';
+      action === 'setInputFiles'
+        ? 'Upload 1 to 80 synthetic text files, or enter 0 to clear the selection.'
+        : action === 'press'
+          ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
+          : action === 'count'
+            ? 'Enter the expected number of matches.'
+            : 'Use synthetic values. Do not enter passwords or personal information.';
   }
   $('action').onchange = $('by').onchange = update;
   update();
@@ -587,7 +594,8 @@ $('open').onclick = () => {
     async () => {
       const file = $('file').files[0];
       if (file?.size > 250000) throw new Error('Choose a file smaller than 250 KB.');
-      const raw = ($('source').value || (await file?.text()) || '').trim();
+      const source = $('source').value || (await file?.text()) || '';
+      const raw = source.trim();
       if (!raw) throw new Error('Select a file or paste a recording.');
       if (raw.startsWith('{')) {
         let data;
@@ -611,7 +619,7 @@ $('open').onclick = () => {
         await api('/api/preview', { plan: saved });
         load(saved, requirement, notes ? [notes] : []);
       } else {
-        loadRecording(await api('/api/import', { source: raw }));
+        loadRecording(await api('/api/import', { source }));
       }
       toast('Imported as a draft. Review each step.');
     },
@@ -628,6 +636,7 @@ function recordingDialog(initialUrl) {
     'Record with Playwright',
     '<label>Recording URL<input id="record-url" required /></label>' +
       '<p>Use synthetic data. The raw file stays in recordings/ until you delete it.</p>' +
+      '<button type="button" id="manage-recordings">Manage raw recordings</button>' +
       '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>',
     'Start recording',
     async () => {
@@ -681,6 +690,40 @@ function recordingDialog(initialUrl) {
     },
   );
   $('record-url').value = initialUrl;
+  $('manage-recordings').onclick = manageRecordings;
+}
+
+async function manageRecordings() {
+  dialog('Raw recordings', '<p>Deleting a raw file leaves plans and saved projects unchanged.</p>' +
+    '<div id="recordings" aria-live="polite">Loading…</div>', 'Done');
+  const list = $('recordings');
+  try {
+    const names = await api('/api/recordings/list', {});
+    list.textContent = names.length ? '' : 'No raw recordings.';
+    for (const name of names) {
+      const row = document.createElement('p');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', 'Delete ' + name);
+      remove.onclick = async () => {
+        if (!window.confirm('Permanently delete ' + name + '? This cannot be undone.')) return;
+        remove.disabled = true;
+        try {
+          await api('/api/recordings/delete', { name, confirm: true });
+          row.remove();
+          if (!list.childElementCount) list.textContent = 'No raw recordings.';
+        } catch (error) {
+          if (list.isConnected) $('error').textContent = error.message;
+          remove.disabled = false;
+        }
+      };
+      row.append(name + ' ', remove);
+      list.append(row);
+    }
+  } catch (error) {
+    list.textContent = error.message;
+  }
 }
 $('guide').onclick = () =>
   dialog(
@@ -690,6 +733,13 @@ $('guide').onclick = () =>
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',
   );
+function finishRevision() {
+  $('suggest-assertions')?.remove();
+  $('mock-agent')?.remove();
+  applyDialog = null;
+  $('submit').textContent = 'Done';
+}
+
 function model(observation) {
   const provider = info.provider;
   if (!provider.enabled)
@@ -730,9 +780,7 @@ function model(observation) {
         toast('Draft ready. Verify all targets and expected results.');
       } catch (error) {
         if (observation && error.revisionConsumed) {
-          $('suggest-assertions')?.remove();
-          applyDialog = null;
-          $('submit').textContent = 'Done';
+          finishRevision();
           throw new Error(error.message + ' Compare both builds again to request another revision.');
         }
         $('submit').textContent = 'Send and draft';
@@ -932,10 +980,66 @@ $('save').onclick = () => {
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
 };
+function setupFolderPicker() {
+  const input = $('folder');
+  const browse = $('browse');
+  const picker = $('picker');
+  function closePicker() {
+    picker.replaceChildren();
+    browse.textContent = 'Browse folders';
+    $('submit').disabled = false;
+  }
+  input.oninput = closePicker;
+  browse.onclick = () => {
+    if (picker.hasChildNodes()) closePicker();
+    else openFolder(input.value || undefined);
+  };
+
+  async function openFolder(folder) {
+    $('submit').disabled = true;
+    browse.disabled = true;
+    browse.textContent = 'Close picker';
+    input.readOnly = true;
+    picker.replaceChildren('Loading folders…');
+    $('error').textContent = '';
+    try {
+      const { directory, parent, children } = await api('/api/folders', { plan: plan(), token, folder });
+      const current = document.createElement('code');
+      current.textContent = directory;
+      const list = document.createElement('div');
+      list.className = 'folder-list';
+      function button(label, action) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = label;
+        item.onclick = action;
+        return item;
+      }
+      if (parent !== directory) list.append(button('Up one level', () => openFolder(parent)));
+      for (const child of children) list.append(button(child.name, () => openFolder(child.path)));
+      if (!children.length) list.append('No subfolders.');
+      const choose = button('Use this folder', () => {
+        input.value = directory;
+        closePicker();
+        input.focus();
+      });
+      picker.replaceChildren(current, list, choose);
+    } catch (error) {
+      if (!picker.isConnected) return;
+      closePicker();
+      $('error').textContent = error.message;
+    } finally {
+      browse.disabled = false;
+      input.readOnly = false;
+    }
+  }
+}
+
 $('save-spec').onclick = () => {
   let pending, folder;
   const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
-    '<p>Use the full path without symbolic links. You’ll review the filename next.</p>';
+    '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
+    '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
   dialog('Save spec to folder', prompt, 'Review path', async () => {
     if (!pending) {
       folder = $('folder').value;
@@ -960,6 +1064,11 @@ $('save-spec').onclick = () => {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.canInitGit) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
+          '<p>Studio will not commit, push or configure a remote.</p>');
+      }
       $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
@@ -967,6 +1076,7 @@ $('save-spec').onclick = () => {
     try {
       await api('/api/save-spec', {
         plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });
       toast('Saved ' + pending.path);
@@ -974,11 +1084,13 @@ $('save-spec').onclick = () => {
       pending = undefined;
       $('dialog-title').textContent = 'Save spec to folder';
       $('content').innerHTML = prompt;
+      setupFolderPicker();
       $('folder').value = folder;
       $('submit').textContent = 'Review path';
       throw error;
     }
   });
+  setupFolderPicker();
 };
 $('copy').onclick = async () => {
   try {
@@ -1048,6 +1160,29 @@ function showComparison(result, data) {
     return button;
   }
   if (data.suggestion) {
+    const current = version;
+    offer('Try mock agent', () => dialog(
+      'Request a draft from the mock agent?',
+      '<p>The local mock receives only this observation. No network request or API key is needed.</p>' +
+        '<code>' + escapeHTML(data.advice) + '</code>' +
+        '<p>This uses the comparison’s one revision request. A new draft resets approval.</p>',
+      'Request draft',
+      async () => {
+        let draft;
+        try {
+          draft = await api('/api/agent', { plan: plan(), token, consent: true });
+        } catch (error) {
+          if (error.revisionConsumed) finishRevision();
+          throw error;
+        }
+        if (version !== current) return;
+        finishRevision();
+        if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
+        steps = draft.plan.steps;
+        renderSteps();
+        toast('Review the new driver count assertion before approving.');
+      },
+    )).id = 'mock-agent';
     offer('Review missing check', () => dialog(
       'Check the driver list',
       '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',

@@ -46,6 +46,8 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | Action | Value | Playwright method |
 | --- | --- | --- |
 | `click` | Omit | `click()` |
+| `dblclick` | Omit | `dblclick()` |
+| `hover` | Omit | `hover()` |
 | `fill` | Input text, possibly empty | `fill(value)` |
 | `press` | `Enter`, `Escape`, `Tab`, `Space`, `ArrowDown` or `ArrowUp`. For shortcuts, prefix a listed key, ASCII letter or digit with one or more distinct modifiers (`Alt`, `Control`, `ControlOrMeta`, `Meta`, `Shift`) joined by `+`, as in `ControlOrMeta+a`. | `press(value)` |
 | `check` | Omit | `check()` |

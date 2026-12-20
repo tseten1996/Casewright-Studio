@@ -1,0 +1,13 @@
+import { test, expect } from '@playwright/test';
+
+test('Review checkout', async ({ page }) => {
+  await page.goto('/demo');
+  await page.locator('iframe').contentFrame().getByLabel('Code').fill('NOT_PUBLIC');
+  await expect(page.frameLocator('#payment').getByText('Ready')).toBeVisible();
+  const page1Promise = page.waitForEvent('popup');
+  await page.getByTestId('receipt').click();
+  const page1 = await page1Promise;
+  await expect(page1.getByText('NOT_PUBLIC')).toBeVisible();
+  await page1.close();
+  await expect(page.getByTestId('status')).toHaveText('Done');
+});
