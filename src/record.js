@@ -2,10 +2,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const directory = fileURLToPath(new URL('../recordings', import.meta.url));
+const directory = process.env.CASEWRIGHT_DESKTOP === '1'
+  ? join(homedir(), '.casewright', 'recordings')
+  : fileURLToPath(new URL('../recordings', import.meta.url));
 
 // Older captures used only the first eight characters of the session UUID.
 const recordingName = /^recording-[a-f0-9]{8}(?:-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})?\.ts$/;

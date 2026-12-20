@@ -12,3 +12,4 @@ playwright/.auth/
 
 *.sqlite
 *.sqlite-*
+dist/

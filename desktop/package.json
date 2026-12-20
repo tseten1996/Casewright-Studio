@@ -1,0 +1,9 @@
+{
+  "name": "casewright-macos-runtime",
+  "private": true,
+  "optionalDependencies": {
+    "node-bin-darwin-arm64": "24.24.0",
+    "node-darwin-x64": "24.24.0"
+  },
+  "type": "module"
+}

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../Resources"
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/browsers"
+export CASEWRIGHT_DESKTOP=1
+exec ./node ./main.js

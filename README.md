@@ -8,7 +8,28 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 [Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
 
-## Start locally
+## Open as a macOS app
+
+To build once on a Mac, use Node.js 22.15 or later and npm in the project directory.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run package:mac
+```
+
+Double-click **Casewright Studio.app** in **dist**. You can move the whole app to Applications. This local build is unsigned and specific to the build architecture. It includes Node, Chromium and the Playwright recorder. Launching it needs no terminal, separate browser or npm installation.
+
+Studio chooses a free port on `127.0.0.1` and opens a dedicated Chromium window. Closing the workspace stops its server and discards its temporary browser profile. Saved projects share the command-line version’s database. Raw recordings, including partial captures, stay in `~/.casewright/recordings/`. Delete them when finished. Finder launches use the default settings unless you configure the app environment separately.
+
+### Check the packaged launch
+
+1. Quit any running copy. Open the app from Finder and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
+2. Choose **Record actions**, start at `/demo`, click **Add driver** and close the recorder. Confirm the recording opens as a draft and still requires approval.
+3. Load the example again, review it and approve the version. Check that **Healthy build** passes and **Export test** saves a spec in Downloads. Edit a step and confirm that running and exporting require fresh approval.
+4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` before and after launch. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
+
+## Start locally from a terminal
 
 Use Node.js 22.15 or later and npm. From the project directory, run
 

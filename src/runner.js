@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { compilePlan } from './plan.js';
 
 const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
-const runs = fileURLToPath(new URL('../.casewright-runs/', import.meta.url));
+const desktop = process.env.CASEWRIGHT_DESKTOP === '1';
+const runs = desktop ? tmpdir() : fileURLToPath(new URL('../.casewright-runs/', import.meta.url));
 const installHint =
   'Chromium could not launch. Run npx playwright install chromium or set CHROMIUM_PATH to a local Chromium executable.';
 
@@ -123,6 +125,9 @@ export async function runDemo(plan, baseURL, faulty = false) {
   await mkdir(runs, { recursive: true, mode: 0o700 });
   const cwd = await mkdtemp(join(runs, 'run-'));
   try {
+    // Packaged resources can be read-only. Resolve the generated spec's import
+    // against the bundled Playwright even when running outside the app.
+    if (desktop) await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'dir');
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),

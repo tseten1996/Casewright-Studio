@@ -13,7 +13,8 @@
     "test": "node --test",
     "test:e2e": "playwright test",
     "check": "npm test && npm run test:e2e",
-    "record": "node src/record.js"
+    "record": "node src/record.js",
+    "package:mac": "node desktop/package.js"
   },
   "dependencies": {
     "@openai/agents-core": "^0.24.0",

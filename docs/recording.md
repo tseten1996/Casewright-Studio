@@ -4,14 +4,14 @@ Use a disposable test account and synthetic data. Playwright writes the original
 
 ## Try the bundled example
 
-1. Start Studio with `npm start`. Save any work you want to keep. Choose **Record actions**, enter `/demo` and click **Start recording**. Keep this tab open.
+1. Open the [macOS app](../README.md#open-as-a-macos-app) or start Studio with `npm start`. Save any work you want to keep. Choose **Record actions**, enter `/demo` and click **Start recording**. Keep this tab open.
 2. In the browser Playwright opens, leave **License number** empty and click **Add driver**. In the Inspector toolbar, choose the text assertion and select the validation message. Close the recorder.
 3. Studio loads the recording as a draft. Review it before approval. To try the review flow without opening the recorder, import [recording.txt](../examples/recording.txt).
 4. Check the target, expected message and exact names. Use `/demo` for the bundled runner. Add a count assertion for the role `listitem` with an empty name and expected count `0`. This checks that the rejected driver was never added.
 5. Approve the reviewed plan. Try the healthy and faulty builds. Both show the same alert. The count check detects the extra row on the faulty build.
 6. Delete raw captures when you finish. Keep only reviewed tests and synthetic fixtures in source control.
 
-Choose **Cancel recording** in Studio to stop Playwright and keep the current plan and its review status. You can start another recording once Studio shows **Not recording**. Partial captures may remain in `recordings/`.
+Choose **Cancel recording** in Studio to stop Playwright and keep the current plan and its review status. You can start another recording once Studio shows **Not recording**. Partial captures may remain in `~/.casewright/recordings/` for the macOS app or `recordings/` for a terminal launch.
 
 To remove a capture, choose **Record actions** → **Manage raw recordings**. Match the filename to the session ID on a recorded step, choose **Delete**, and confirm permanent deletion. Cancelling keeps the file. Deletion leaves the current plan, approval and saved projects unchanged. Only original Studio recording filenames are listed. Remove renamed copies manually.
 
