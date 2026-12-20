@@ -839,3 +839,16 @@ dialog {
   width: auto;
   margin: 0;
 }
+
+.snapshots {
+  margin-top: 12px;
+}
+.snapshots pre {
+  min-height: 0;
+  max-height: 15rem;
+  margin: 4px 0 12px;
+  padding: 10px;
+  background: white;
+  color: #132c37;
+  border-radius: 6px;
+}

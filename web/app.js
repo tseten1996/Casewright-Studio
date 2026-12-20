@@ -1152,6 +1152,29 @@ function showTrace(result, run, label = '') {
   link.download = '';
   link.textContent = label + 'Download trace';
   result.append('\n', link);
+  if (!run.passed) showSnapshots(result, link.href, label);
+}
+
+async function showSnapshots(result, trace, label) {
+  const section = document.createElement('div');
+  section.className = 'snapshots';
+  section.textContent = label + 'Loading page snapshots…';
+  result.append(section);
+  try {
+    const response = await fetch(trace + '/snapshots');
+    if (!response.ok) throw new Error();
+    const { before, after } = await response.json();
+    section.replaceChildren();
+    for (const [title, content] of [['Before', before], ['After', after]]) {
+      const heading = document.createElement('strong');
+      heading.textContent = label + title + ' failed step';
+      const view = document.createElement('pre');
+      view.textContent = content;
+      section.append(heading, view);
+    }
+  } catch {
+    section.textContent = label + 'Page snapshots unavailable.';
+  }
 }
 
 function showComparison(result, data) {

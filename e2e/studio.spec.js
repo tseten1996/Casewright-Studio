@@ -30,11 +30,13 @@ test('the exported spec matches the preview and catches the faulty build', async
   expect(exported).toEqual(preview.join('\n') + '\n');
   await page.locator('#good').click();
   await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
+  await expect(page.locator('.snapshots')).toHaveCount(0);
   await page.locator('#bad').click();
   await expect(page.locator('#report')).toContainText('Expected 0 matching elements, received 1.', {
     timeout: 28000,
   });
   await expect(page.locator('#report')).toContainText('No matching pull request or issue found');
+  await expect(page.locator('.snapshots pre')).toHaveText([/Missing license/, /Missing license/]);
   const links = page.getByRole('link', { name: 'Download trace' });
   await expect(links).toHaveCount(2);
   const urls = await links.evaluateAll(items => items.map(item => item.href));

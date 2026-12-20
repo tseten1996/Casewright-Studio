@@ -35,8 +35,15 @@ async function fixture(fn) {
         return res.writeHead(201).end('Pear');
       }
       if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
-      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
       const extras = {
+        '/failure': `<script>
+          button.onclick = () => {
+            const saved = document.querySelector('div');
+            saved.textContent = 'Saving…';
+            setTimeout(() => { saved.textContent = '<img src=x onerror=alert(1)>'; }, 600);
+          };
+        </script>`,
         '/shared': '<script>new SharedWorker("/worker.js")</script>',
         '/rtc': '<script>new RTCPeerConnection()</script>',
         '/image': '<img src="' + other + '/pixel">',
@@ -128,6 +135,15 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await expect(page.locator('#report .ok').last()).toContainText('POST /save · 201');
     expect(visits.filter(url => url === '/save?key=query-private')).toHaveLength(2);
     await checkSavedRuns('Confidence: 100% · 2 clean runs · 0 failures');
+
+    await page.locator('#target').fill(target + '/failure');
+    await approve();
+    await run();
+    const snapshots = page.locator('#report .snapshots');
+    await expect(snapshots.locator('pre')).toHaveText(
+      [/Saving…/, /<img src=x onerror=alert\(1\)>/], { timeout: 12000 },
+    );
+    await expect(snapshots.locator('img')).toHaveCount(0);
   });
 });
 
