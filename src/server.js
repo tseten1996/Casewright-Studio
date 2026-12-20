@@ -4,6 +4,7 @@ import { compareBuilds } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
+import { readSnapshots } from './snapshots.js';
 import { traceStore } from './traces.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -91,9 +92,15 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           if ((req.headers.origin && req.headers.origin !== base) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
             fail('Use the run report to download traces.', 403);
-          const name = path.slice('/api/traces/'.length);
+          const snapshots = path.endsWith('/snapshots');
+          const name = path.slice('/api/traces/'.length, snapshots ? -'/snapshots'.length : undefined);
           const stream = await traces.download(name).catch(() => undefined);
           if (!stream) fail('Trace unavailable or expired.', 404);
+          if (snapshots) {
+            const pair = await readSnapshots(stream).catch(() => undefined);
+            if (!pair) fail('Page snapshots unavailable.', 404);
+            return send(pair);
+          }
           res.writeHead(200, {
             'Content-Type': 'application/zip',
             'Content-Disposition': 'attachment; filename="casewright-' + name + '"',
