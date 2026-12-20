@@ -39,7 +39,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 
-Strings have a default limit of 512 UTF-16 code units. The shorter title limit applies before trimming. Extra fields, including approval status, are rejected. Replace any `[REDACTED]` marker with synthetic data before generating code. Never put actual secrets or personal information in any field, including the URL path. Generated tests contain literal strings.
+Strings have a default limit of 512 UTF-16 code units. The shorter title limit applies before trimming. Extra fields, including approval status, are rejected. Studio previews and runs `[REDACTED]` in titles, locator names and text values literally and skips trace capture. Replace markers with synthetic data before saving a project or using model planning. Never put actual secrets or personal information in any field, including the URL path. Generated tests contain literal strings.
 
 ## Operations
 

@@ -32,7 +32,7 @@ async function stop() {
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin, report) {
+async function execute(input, origin, report, captureTrace) {
   let context;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
@@ -99,7 +99,7 @@ async function execute(input, origin, report) {
       }
       await route.abort().catch(() => {});
     });
-    await context.tracing.start({ screenshots: true, snapshots: true });
+    if (captureTrace) await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
@@ -115,7 +115,7 @@ async function execute(input, origin, report) {
   } catch {
     return blocked ? denied : { passed: false, message };
   } finally {
-    if (!stopping && context) {
+    if (captureTrace && !stopping && context) {
       await context.tracing.stop({ path: 'trace.zip' }).catch(() => {});
     }
     await stop();
@@ -126,7 +126,7 @@ async function execute(input, origin, report) {
 process.on('message', async data => {
   if (data.stop) return stop();
   const report = { requests: [], omitted: 0 };
-  const result = await execute(data.plan, data.origin, report);
+  const result = await execute(data.plan, data.origin, report, data.captureTrace);
   if (process.connected) {
     process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
     process.disconnect();

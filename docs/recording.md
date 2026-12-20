@@ -55,7 +55,7 @@ An action-only recording is a draft. Add an assertion after the last action befo
 
 Studio lists unsupported statements by line number in source order, with one explanation per affected line. It rejects the entire recording without running it or creating a partial draft. Fix the listed lines and import again. Split multiple tests into separate recordings. For other locator chains, CSS, XPath, regular expressions, dynamic inputs, negative assertions other than `not.toBeChecked()`, custom helpers or unsupported options, implement the behavior in your project or use a supported equivalent that preserves the requirement. Removing a check to make import succeed can hide a regression.
 
-URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.
+URLs with credentials or recognized sensitive path segments are rejected. Studio replaces likely sensitive fill and value-check inputs with `[REDACTED]`. Replace each marker with synthetic data before approval unless you intend to run with the literal placeholder. Studio skips trace capture when a marker remains. This heuristic can miss sensitive text in names, paths, titles or unusual fields. Inspect the entire recording before import and review all data again before using a model.
 
 ## Recording details
 

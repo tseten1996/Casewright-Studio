@@ -207,8 +207,11 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
-      const plan = validatePlan(data.plan);
-      const code = compilePlan(plan);
+      // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
+      const allowRedacted = ['/api/preview', '/api/approve', '/api/run', '/api/compare',
+        '/api/local-confirm', '/api/local'].includes(path);
+      const plan = validatePlan(data.plan, { allowRedacted });
+      const code = compilePlan(plan, { allowRedacted });
       if (path === '/api/preview') return send({ code });
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');

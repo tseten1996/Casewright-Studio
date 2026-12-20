@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { traceSkipReason } from './sensitive.js';
 import { compilePlan } from './plan.js';
 
 const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
 const installHint =
   'Chromium could not launch. Run npx playwright install chromium or set CHROMIUM_PATH to a local Chromium executable.';
 
-function config(baseURL, faulty) {
+function config(baseURL, faulty, skipTrace) {
   return {
     testDir: '.',
     testMatch: 'demo.spec.ts',
@@ -31,7 +32,7 @@ function config(baseURL, faulty) {
       serviceWorkers: 'block',
       launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
       extraHTTPHeaders: faulty ? { 'X-Casewright-Fixture': 'faulty' } : {},
-      trace: { mode: 'on', sources: false },
+      trace: skipTrace ? 'off' : { mode: 'on', sources: false },
       screenshot: 'off',
       video: 'off',
     },
@@ -118,7 +119,8 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
   if (!port || Number(port) > 65535)
     throw new Error('The demo requires a numeric loopback origin and port.');
   if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
-  const source = compilePlan(plan);
+  const source = compilePlan(plan, { allowRedacted: true });
+  const skipTrace = traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-demo-'));
   try {
@@ -128,7 +130,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),
-      'module.exports = ' + JSON.stringify(config(baseURL, faulty)),
+      'module.exports = ' + JSON.stringify(config(baseURL, faulty, skipTrace)),
     );
     const code = await execute(cwd);
     let report;
@@ -140,7 +142,8 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     const result = summarize(report, code, source);
     const attachments = report.suites[0].specs[0].tests[0].results[0].attachments;
     const trace = attachments.find(item => item.name === 'trace');
-    if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
+    if (skipTrace) result.traceSkipReason = skipTrace;
+    else if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
     return { ...result, durationMs: Math.round(performance.now() - start) };
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

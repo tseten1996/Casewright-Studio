@@ -93,7 +93,7 @@ test('info reports disabled planning, and drafting requires explicit consent', a
   assert.match(result.error, /disabled/i);
 });
 
-test('import returns data for review and blocks masked values from approval', async (t) => {
+test('reviewed imports use literal placeholders and never recover masked values', async (t) => {
   const { post } = await workspace(t);
   const source = `await page.goto('/demo');
     await page.getByLabel('Password', { exact: true }).fill('synthetic-only');
@@ -107,7 +107,10 @@ test('import returns data for review and blocks masked values from approval', as
   assert.equal(result.steps[0].value, '[REDACTED]');
   assert.doesNotMatch(JSON.stringify(result), /synthetic-only/);
   const plan = { title: 'Review imported inputs', url: result.url, steps: result.steps };
-  await post('/api/approve', { plan, reviewed: true }, 400);
+  await post('/api/approve', { plan, reviewed: false }, 400);
+  const approval = await post('/api/approve', { plan, reviewed: true });
+  assert.match(approval.code, /\[REDACTED\]/);
+  assert.doesNotMatch(approval.code, /synthetic-only/);
   await post('/api/import', { source: 'await page.evaluate("unsupported")' }, 400);
 });
 

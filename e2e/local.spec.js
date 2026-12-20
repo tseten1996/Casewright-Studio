@@ -50,7 +50,7 @@ async function fixture(fn) {
         '/socket': '<script>new WebSocket("' + other.replace('http:', 'ws:') + '/ws")</script>',
         '/fetch': '<script>fetch("' + other + '/data")</script>',
       };
-      res.end(`<label>Item<input></label><button>Save</button><div data-testid="saved"></div>
+      res.end(`<label>Item<input></label><label>Email<input></label><button>Save</button><div data-testid="saved"></div>
         <script>
         const button = document.querySelector('button');
         if (localStorage.seen) button.remove();
@@ -171,5 +171,25 @@ test('worker deadline and failure messages stay bounded', async () => {
     const result = await runLocal(invalid, target, signal);
     expect(result.passed).toBe(false);
     expect(result.message).toBe('Step 3 failed. Check the locator and expected result.');
+  });
+});
+
+test('flagged fields and literal placeholders run without saving a local trace', async () => {
+  await fixture(async ({ target }) => {
+    for (const [name, value] of [['Email', 'synthetic'], ['Item', '[REDACTED]']]) {
+      const locator = { by: 'label', name };
+      const input = { ...plan(target), steps: [
+        { action: 'fill', locator, value },
+        { action: 'value', locator, value },
+      ] };
+      let saves = 0;
+      const result = await runLocal(input, target, new AbortController().signal, undefined, {
+        async save() { saves++; },
+      });
+      expect(result.passed).toBe(true);
+      expect(result.traceSkipReason).toBe('Trace skipped because the plan may contain sensitive data.');
+      expect(result.trace).toBeUndefined();
+      expect(saves).toBe(0);
+    }
   });
 });
