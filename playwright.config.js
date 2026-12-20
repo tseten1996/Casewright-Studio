@@ -16,6 +16,7 @@ export default defineConfig({
     command: 'node src/server.js',
     url: baseURL,
     env: { CASEWRIGHT_GITHUB_REPO: '', CASEWRIGHT_GITHUB_TOKEN: '', CASEWRIGHT_APP_ORIGIN: '', CASEWRIGHT_DB: ':memory:', PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     reuseExistingServer: false,
   },
 });

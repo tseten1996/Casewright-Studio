@@ -33,6 +33,7 @@ async function stop() {
 process.on('disconnect', stop);
 
 async function execute(input, origin, report) {
+  let context;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
     blocked = true;
@@ -53,7 +54,7 @@ async function execute(input, origin, report) {
         '--host-resolver-rules=MAP * ~NOTFOUND'],
     });
     if (stopping) return;
-    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
     context.setDefaultTimeout(4000);
     // These APIs can initiate traffic outside Playwright's page routes. Refuse
     // them up front as well as keeping the browser-level network restrictions.
@@ -98,6 +99,7 @@ async function execute(input, origin, report) {
       }
       await route.abort().catch(() => {});
     });
+    await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
@@ -113,6 +115,9 @@ async function execute(input, origin, report) {
   } catch {
     return blocked ? denied : { passed: false, message };
   } finally {
+    if (!stopping && context) {
+      await context.tracing.stop({ path: 'trace.zip' }).catch(() => {});
+    }
     await stop();
     sink.close();
   }

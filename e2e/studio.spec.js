@@ -35,6 +35,19 @@ test('the exported spec matches the preview and catches the faulty build', async
     timeout: 28000,
   });
   await expect(page.locator('#report')).toContainText('No matching pull request or issue found');
+  const links = page.getByRole('link', { name: 'Download trace' });
+  await expect(links).toHaveCount(2);
+  const urls = await links.evaluateAll(items => items.map(item => item.href));
+  expect(urls[0]).not.toBe(urls[1]);
+  const foreign = await page.request.get(urls[1], { headers: { Origin: 'https://example.com' } });
+  expect(foreign.status()).toBe(403);
+  const downloading = page.waitForEvent('download');
+  await links.last().click();
+  const trace = await downloading;
+  expect(trace.suggestedFilename()).toMatch(/^casewright-.*\.zip$/);
+  const bytes = await readFile(await trace.path());
+  expect(bytes.includes(Buffer.from('0-trace.trace'))).toBe(true);
+  expect(bytes.includes(Buffer.from('.jpeg'))).toBe(true);
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#bad')).toBeDisabled();
@@ -199,6 +212,7 @@ test('compare, repair missed coverage offline, review again and detect the regre
   await approve(page);
   await compare.click();
   await expect(report).toContainText('Only the faulty build failed', { timeout: 55000 });
+  await expect(report.getByRole('link', { name: /Download trace/ })).toHaveCount(2);
   await expect(page.locator('#workflow-confidence')).toHaveText(
     'Confidence: 100% · 1 clean run · 0 failures · 1 expected faulty-build failure excluded');
   await expect(report).toContainText('Expected 0 matching elements, received 1.');

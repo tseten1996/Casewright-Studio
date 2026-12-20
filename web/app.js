@@ -1142,6 +1142,18 @@ function showHistory(result, history) {
   else result.append(status === 'unavailable' ? 'Issue lookup unavailable.' : 'No matching issue found.');
 }
 
+function showTrace(result, run, label = '') {
+  if (!run.trace) {
+    if (run.trace === null) result.append('\n' + label + 'Trace unavailable.');
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = '/api/traces/' + encodeURIComponent(run.trace);
+  link.download = '';
+  link.textContent = label + 'Download trace';
+  result.append('\n', link);
+}
+
 function showComparison(result, data) {
   result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
   const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
@@ -1151,6 +1163,8 @@ function showComparison(result, data) {
     describe('Faulty', data.faulty),
     data.advice,
   ].join('\n');
+  showTrace(result, data.healthy, 'Healthy · ');
+  showTrace(result, data.faulty, 'Faulty · ');
   showHistory(result, data.history);
   function offer(label, action) {
     const button = document.createElement('button');
@@ -1245,6 +1259,7 @@ async function runApplication(input) {
       if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
       result.append('\n\nLocal requests\n' + lines.join('\n'));
     }
+    showTrace(result, data);
     showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';
@@ -1289,6 +1304,7 @@ async function run(faulty, compare = false) {
       (data.durationMs / 1000).toFixed(1) +
       's\n' +
       data.message;
+    showTrace(result, data);
     showHistory(result, data.history);
   } catch (e) {
     result.className = 'result fail';

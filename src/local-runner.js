@@ -31,7 +31,7 @@ export function checkTarget(input, origin) {
   return plan;
 }
 
-export async function runLocal(input, origin, signal, timeout = 25000) {
+export async function runLocal(input, origin, signal, timeout = 25000, traces) {
   const plan = checkTarget(input, origin);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
@@ -41,7 +41,7 @@ export async function runLocal(input, origin, signal, timeout = 25000) {
       'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'CHROMIUM_PATH']) {
       if (process.env[name]) env[name] = process.env[name];
     }
-    return await new Promise((resolve, reject) => {
+    const report = await new Promise((resolve, reject) => {
       if (signal.aborted) return reject(new Error('Run cancelled.'));
       const child = fork(new URL('./local-worker.js', import.meta.url), [], {
         cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -73,6 +73,8 @@ export async function runLocal(input, origin, signal, timeout = 25000) {
       });
       child.send({ plan, origin });
     });
+    if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
+    return report;
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   }

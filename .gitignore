@@ -13,3 +13,4 @@ playwright/.auth/
 *.sqlite
 *.sqlite-*
 dist/
+casewright-*.zip

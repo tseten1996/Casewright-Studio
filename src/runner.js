@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +7,6 @@ import { stripVTControlCharacters } from 'node:util';
 import { compilePlan } from './plan.js';
 
 const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
-const desktop = process.env.CASEWRIGHT_DESKTOP === '1';
-const runs = desktop ? tmpdir() : fileURLToPath(new URL('../.casewright-runs/', import.meta.url));
 const installHint =
   'Chromium could not launch. Run npx playwright install chromium or set CHROMIUM_PATH to a local Chromium executable.';
 
@@ -17,7 +15,7 @@ function config(baseURL, faulty) {
     testDir: '.',
     testMatch: 'demo.spec.ts',
     outputDir: 'results',
-    preserveOutput: 'never',
+    preserveOutput: 'always',
     reporter: [['json', { outputFile: 'report.json' }]],
     workers: 1,
     retries: 0,
@@ -33,7 +31,7 @@ function config(baseURL, faulty) {
       serviceWorkers: 'block',
       launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
       extraHTTPHeaders: faulty ? { 'X-Casewright-Fixture': 'faulty' } : {},
-      trace: 'off',
+      trace: { mode: 'on', sources: false },
       screenshot: 'off',
       video: 'off',
     },
@@ -114,7 +112,7 @@ function summarize(report, code, source) {
   return { passed: false, message: prefix + describeFailure(result) };
 }
 
-export async function runDemo(plan, baseURL, faulty = false) {
+export async function runDemo(plan, baseURL, faulty = false, traces) {
   if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
   const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
   if (!port || Number(port) > 65535)
@@ -122,12 +120,11 @@ export async function runDemo(plan, baseURL, faulty = false) {
   if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
   const source = compilePlan(plan);
   const start = performance.now();
-  await mkdir(runs, { recursive: true, mode: 0o700 });
-  const cwd = await mkdtemp(join(runs, 'run-'));
+  const cwd = await mkdtemp(join(tmpdir(), 'casewright-demo-'));
   try {
     // Packaged resources can be read-only. Resolve the generated spec's import
     // against the bundled Playwright even when running outside the app.
-    if (desktop) await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'dir');
+    await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'junction');
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),
@@ -140,7 +137,11 @@ export async function runDemo(plan, baseURL, faulty = false) {
     } catch {
       throw new Error('Playwright did not produce a readable report. Check the local installation.');
     }
-    return { ...summarize(report, code, source), durationMs: Math.round(performance.now() - start) };
+    const result = summarize(report, code, source);
+    const attachments = report.suites[0].specs[0].tests[0].results[0].attachments;
+    const trace = attachments.find(item => item.name === 'trace');
+    if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
+    return { ...result, durationMs: Math.round(performance.now() - start) };
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   }

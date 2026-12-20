@@ -120,6 +120,10 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       ]);
       expect(JSON.stringify(result)).not.toContain('private');
       await expect(page.locator('#report .ok')).toHaveCount(i, { timeout: 12000 });
+      const link = page.getByRole('link', { name: 'Download trace' }).last();
+      const trace = await page.request.get(studio + await link.getAttribute('href'));
+      expect(trace.headers()['content-type']).toBe('application/zip');
+      expect((await trace.body()).includes(Buffer.from('trace.trace'))).toBe(true);
     }
     await expect(page.locator('#report .ok').last()).toContainText('POST /save · 201');
     expect(visits.filter(url => url === '/save?key=query-private')).toHaveLength(2);

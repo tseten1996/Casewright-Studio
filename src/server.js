@@ -4,6 +4,11 @@ import { compareBuilds } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
+import { traceStore } from './traces.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -48,6 +53,9 @@ async function readBody(req) {
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
 export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir) {
+  // In-memory test workspaces must never evict the user's traces.
+  const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
+  const traces = traceStore(temporary);
   let projects;
   const approvals = new Map();
   let running = false;
@@ -79,6 +87,19 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
       if (req.method === 'GET') {
         if (path === '/api/info') return send({ roles, provider: modelInfo(), target });
+        if (path.startsWith('/api/traces/')) {
+          if ((req.headers.origin && req.headers.origin !== base) ||
+              (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
+            fail('Use the run report to download traces.', 403);
+          const name = path.slice('/api/traces/'.length);
+          const stream = await traces.download(name).catch(() => undefined);
+          if (!stream) fail('Trace unavailable or expired.', 404);
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': 'attachment; filename="casewright-' + name + '"',
+          });
+          return await pipeline(stream, res);
+        }
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
         let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
@@ -264,7 +285,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
-          const result = recordRun(await runLocal(plan, target, controller.signal));
+          const result = recordRun(await runLocal(plan, target, controller.signal, undefined, traces));
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
           if (!result.passed) result.history = await lookupHistory(false);
           return sendRun(result);
@@ -307,7 +328,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
-            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty);
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces);
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -319,7 +340,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           return sendRun(comparison);
         }
         const faulty = data.faulty === true;
-        const result = recordRun(await runDemo(plan, base, faulty));
+        const result = recordRun(await runDemo(plan, base, faulty, traces));
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await lookupHistory(true);
@@ -341,13 +362,17 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       );
     }
   });
-  server.once('close', () => projects?.close());
+  server.once('close', () => {
+    projects?.close();
+    if (temporary) rmSync(temporary, { recursive: true, force: true });
+  });
   return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 4317);
   const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN);
+  process.once('SIGTERM', () => server.close());
   server.on('error', (err) => {
     console.error(
       err.code === 'EADDRINUSE'
