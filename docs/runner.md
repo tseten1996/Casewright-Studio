@@ -29,7 +29,7 @@ The faulty version intentionally inserts a row labeled “Missing license”. A 
 
 The [server](../src/server.js) checks that the approval token matches the current plan. It provides the loopback origin and allows one run at a time. The [demo runner](../src/runner.js) accepts only the built-in `/demo` path. A separate worker handles explicitly configured local applications.
 
-`runDemo(plan, baseURL, faulty = false)` revalidates the [plan](plan.md) through the compiler. It writes the generated TypeScript and a separate Playwright configuration to a unique directory under `.casewright-runs/`. Selecting the faulty build adds the `X-Casewright-Fixture` header to the browser context. The server uses this header to choose the variant on the initial page request.
+`runDemo(plan, baseURL, faulty = false)` revalidates the [plan](plan.md) through the compiler. It writes the generated TypeScript and a separate Playwright configuration to a unique directory under the system temporary folder. Selecting the faulty build adds the `X-Casewright-Fixture` header to the browser context. The server uses this header to choose the variant on the initial page request.
 
 The runner launches the installed Playwright CLI directly with one headless Chromium worker, zero test retries and a limited environment. Assertions can wait up to two seconds for the page to match. The test timeout is 12 seconds, Playwright's overall limit is 20 seconds, and the parent stops the CLI after 25 seconds.
 
@@ -37,7 +37,11 @@ On a completed run, the UI receives a pass flag, elapsed milliseconds and a shor
 
 ## Local files and data
 
-Use synthetic test data. The temporary spec and JSON report can contain plan values while the test runs. The runner disables screenshots, video and tracing and removes its working directory after success or failure. An abrupt shutdown can leave files in `.casewright-runs/`. After stopping the app and any active tests, you can safely remove that directory.
+Choose **Download trace** in a completed demo or local app report. A comparison has one link per build. Open the downloaded ZIP locally from the Studio checkout with `npx playwright show-trace /path/to/casewright-run.zip`. A cancelled run or a browser that cannot start may leave no trace.
+
+Studio keeps the latest 10 traces across passing and failing runs in `~/.casewright/traces/`, outside saved workflows and exported projects. Each new trace removes older archives beyond that limit. The folder uses mode `0700` and files use `0600` where supported. Downloaded copies are separate and must be deleted manually.
+
+Use synthetic data only. Traces can include screenshots, DOM snapshots, input values and network data including cookies, headers and bodies. The report's request filtering does not redact traces. Studio never uploads traces or sends them to a model. Never commit or share them. The runner removes its temporary working directory after completion. An abrupt shutdown may leave temporary files.
 
 Keep Studio on loopback. Never use it to run arbitrary websites or uploaded code.
 

@@ -57,6 +57,8 @@ With a [configured model](docs/model.md), when both builds pass you can choose *
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
+Choose **Download trace** in a demo or local app report to inspect the run in Playwright Trace Viewer. Studio keeps the [10 most recent traces locally](docs/runner.md#local-files-and-data). They can include screenshots and network data. Use synthetic data only.
+
 ## Run against your own local app
 
 Start a trusted, disposable test build on a separate port. If it listens on `127.0.0.1:3000`, launch Studio like this in a POSIX shell.
