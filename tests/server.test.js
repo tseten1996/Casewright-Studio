@@ -14,7 +14,7 @@ import { makeServer } from '../src/server.js';
 /**
  * @param {import('node:test').TestContext} t
  * @param {string} [target]
- * @param {{runner?: Function, provider?: object, launch?: Function, recordingsDir?: string, agent?: boolean}} [options]
+ * @param {{runner?: Parameters<typeof makeServer>[2], provider?: object, launch?: Parameters<typeof makeServer>[3], recordingsDir?: string, agent?: boolean}} [options]
  */
 async function workspace(t, target, { runner, provider, launch, recordingsDir, agent = false } = {}) {
   const previous = { ...process.env };

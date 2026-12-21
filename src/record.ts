@@ -47,7 +47,10 @@ export async function deleteRecording(name, root = directory) {
 
 const standalone = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
-export async function record(start, launch = spawn, signal, root = directory) {
+type Launch = (command: string, args: string[], options: import('node:child_process').SpawnOptions) =>
+  import('node:events').EventEmitter & { kill?(signal: NodeJS.Signals): void };
+
+export async function record(start?: string, launch: Launch = spawn, signal?: AbortSignal, root = directory) {
   const args = [
     fileURLToPath(import.meta.resolve('@playwright/test/cli')),
     'codegen',

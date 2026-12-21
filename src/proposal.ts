@@ -37,12 +37,10 @@ export function parseProposal(schema: ReturnType<typeof proposalSchema>, value: 
   return schema.parse(value) as Proposal;
 }
 
-export function requestProposal(
-  provider: ProposalProvider, request: CheckRequest, signal: AbortSignal, onRequest?: () => void,
-): Promise<CheckProposal>;
-export function requestProposal(
-  provider: ProposalProvider, request: RepairRequest, signal: AbortSignal,
-): Promise<RepairProposal>;
+export type ReplyFor<R extends ProposalRequest> = R extends CheckRequest ? CheckProposal : RepairProposal;
+export function requestProposal<R extends ProposalRequest>(
+  provider: ProposalProvider, request: R, signal: AbortSignal, onRequest?: () => void,
+): Promise<ReplyFor<R>>;
 export async function requestProposal(
   provider: ProposalProvider, request: ProposalRequest, signal: AbortSignal, onRequest?: () => void,
 ): Promise<Proposal> {

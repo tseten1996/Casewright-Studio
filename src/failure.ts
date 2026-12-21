@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 // Only recognize Playwright diagnostics. Locator names and page text can contain
 // error phrases, and none of the raw output belongs in the report.
-export function failureCause(error, status) {
+export function failureCause(error?: { message?: string, name?: string }, status?: string) {
   const message = stripVTControlCharacters(error?.message ?? '').replaceAll('\r\n', '\n');
   const [heading] = message.split('\n', 1);
   if (/^(?:Error: )?Screenshot differs from baseline\.$/.test(heading)) return 'assertion did not match';

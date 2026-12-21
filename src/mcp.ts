@@ -5,10 +5,9 @@ import { knowledgePlan, readSavedWorkflows } from './projects.js';
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
-/** @typedef {{content: {type: 'text', text: string}[], isError?: boolean}} TextResult */
+type TextResult = {content: {type: 'text', text: string}[], isError?: boolean};
 
-/** @returns {TextResult} */
-function read(ref) {
+function read(ref?: { source: 'project' | 'knowledge', id: string, version: number }): TextResult {
   try {
     const data = readSavedWorkflows(ref, process.env.CASEWRIGHT_DB || undefined);
     return { content: [{ type: 'text', text: JSON.stringify(data) }] };
@@ -17,10 +16,8 @@ function read(ref) {
   }
 }
 
-/** @returns {Promise<TextResult>} */
-async function propose({ plan }) {
-  /** @returns {TextResult} */
-  const error = text => ({ isError: true, content: [{ type: 'text', text }] });
+async function propose({ plan }: { plan: unknown }): Promise<TextResult> {
+  const error = (text: string): TextResult => ({ isError: true, content: [{ type: 'text', text }] });
   let body;
   try {
     body = JSON.stringify({ plan: knowledgePlan(plan) });

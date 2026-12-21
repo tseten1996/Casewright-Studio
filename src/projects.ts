@@ -5,13 +5,13 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sensitiveWorkflowValue, checkSecret, credentialValue, hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
-import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
+import { type Plan, compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
-function fail(message, status = 400) {
+function fail(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
 }
 
-function credentialPath(rawPath) {
+function credentialPath(rawPath: string) {
   const segments = decodeURIComponent(rawPath).split('/');
   const label = /^(?:access[-_]?token|token|secret|password|api[-_]?key|reset[-_]?password|magic[-_]?link)$/i;
   // Treat obfuscated credential labels conservatively even for short values.
@@ -49,7 +49,7 @@ function snapshot(data) {
   return { plan, requirement, notes };
 }
 
-export function checkSaveData(plan, requirement = '', notes = '') {
+export function checkSaveData(plan: Plan, requirement = '', notes = '') {
   checkSecret('Title', plan.title);
   checkSecret('Requirement', requirement);
   checkSecret('Notes', notes);
@@ -91,7 +91,7 @@ const commonWords = new Set(
   'a an and are as at be by can check do flow for from i in is it of on or please should test that the to verify with workflow you'.split(' '),
 );
 
-function keywords(text) {
+function keywords(text: string) {
   const words = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   return new Set(words.filter(word => !commonWords.has(word)));
 }
@@ -103,7 +103,7 @@ function checkWorkflowRef(id, version) {
   checkSecret('Workflow identifier', id);
 }
 
-export function knowledgePlan(input) {
+export function knowledgePlan(input: unknown) {
   const plan = validatePlan(input);
   checkSaveData(plan);
   for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
@@ -117,7 +117,7 @@ export function knowledgePlan(input) {
   return plan;
 }
 
-function specRevision(code) {
+function specRevision(code: string) {
   return createHash('sha256').update(code).digest('hex');
 }
 
@@ -130,7 +130,7 @@ function decodeKnowledge(content) {
 const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
 
 // Use a separate connection so agent reads cannot initialize or migrate Studio storage.
-export function readSavedWorkflows(ref, file = defaultFile) {
+export function readSavedWorkflows(ref?: { source: string, id: string, version: number }, file = defaultFile) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const workflows = [];
@@ -145,7 +145,7 @@ export function readSavedWorkflows(ref, file = defaultFile) {
         try {
           checkWorkflowRef(id, version);
           const plan = source === 'project'
-            ? knowledgePlan(snapshot(JSON.parse(/** @type {string} */ (content))).plan)
+            ? knowledgePlan(snapshot(JSON.parse(content as string)).plan)
             : decodeKnowledge(content).plan;
           if (title !== plan.title) continue;
           if (ref) return { plan };
@@ -220,8 +220,8 @@ export function openProjects(file = defaultFile) {
     list() {
       return db.prepare(`SELECT id, created, provider, kind, proposal, accepted, decision
         FROM agent_history ORDER BY rowid DESC`).all().map(row => ({
-        .../** @type {{id: string, created: string, provider: string, kind: string, decision: string | null}} */ (row),
-        accepted: Boolean(row.accepted), proposal: JSON.parse(/** @type {string} */ (row.proposal)),
+        ...(row as {id: string, created: string, provider: string, kind: string, decision: string | null}),
+        accepted: Boolean(row.accepted), proposal: JSON.parse(row.proposal as string),
       }));
     },
     decide(id, decision) {
@@ -242,11 +242,11 @@ export function openProjects(file = defaultFile) {
     db.exec('DELETE FROM baselines');
   }
 
-  function deleteBaselines(digest) {
+  function deleteBaselines(digest: string) {
     db.prepare('DELETE FROM baselines WHERE plan = ?').run(digest);
   }
 
-  function baselineHashes(digest, environment) {
+  function baselineHashes(digest: string, environment: string) {
     const rows = db.prepare('SELECT name, digest FROM baselines WHERE plan = ? AND environment = ?');
     return Object.fromEntries(Array.from(rows.iterate(digest, environment), ({ name, digest }) => [name, digest]));
   }
@@ -255,7 +255,7 @@ export function openProjects(file = defaultFile) {
     const row = db.prepare('SELECT png FROM baselines WHERE plan = ? AND environment = ? AND name = ? AND digest = ?')
       .get(plan, environment, name, digest);
     if (!row) fail('Baseline changed. Run again.', 409);
-    return Buffer.from(/** @type {Uint8Array} */ (row.png)).toString('base64');
+    return Buffer.from(row.png as Uint8Array).toString('base64');
   }
 
   function replaceBaseline({ digest, environment, name, png, expected }) {
@@ -276,7 +276,7 @@ export function openProjects(file = defaultFile) {
     const row = db.prepare('SELECT * FROM revisions WHERE id = ? AND revision = ?')
       .get(id, positive(revision));
     if (!row) fail('Revision not found. Reopen Projects.', 404);
-    const { content, ...metadata } = /** @type {Revision & {content: string}} */ (row);
+    const { content, ...metadata } = (row as Revision & {content: string});
     try {
       const saved = JSON.parse(content);
       return { ...metadata, ...snapshot(saved), issue: saved.issue, runs: saved.runs };
@@ -285,40 +285,18 @@ export function openProjects(file = defaultFile) {
     }
   }
 
-  /** @typedef {{id: string, revision: number, title: string, saved: string, restoredFrom: number | null, review: string}} Revision */
-  /** @typedef {{id: string, title: string, version?: number, revision?: number, review?: string, issue?: object}} Summary */
-  function summaries(sql) {
-    return /** @type {Summary[]} */ (db.prepare(sql).all().map(({ issue, ...row }) =>
-      issue ? { ...row, issue: JSON.parse(/** @type {string} */ (issue)) } : row));
+  type Revision = {id: string, revision: number, title: string, saved: string, restoredFrom: number | null, review: string};
+  type Summary = {id: string, title: string, version?: number, revision?: number, review?: string, issue?: object};
+  function summaries(sql: string) {
+    return (db.prepare(sql).all().map(({ issue, ...row }) =>
+      issue ? { ...row, issue: JSON.parse(issue as string) } : row) as Summary[]);
   }
 
-  /**
-   * @overload
-   * @param {'list'} action
-   * @returns {{projects: Summary[]}}
-   */
-  /**
-   * @overload
-   * @param {'history'} action
-   * @param {object} data
-   * @returns {{revisions: Revision[]}}
-   */
-  /**
-   * @overload
-   * @param {'save' | 'read' | 'open' | 'restore'} action
-   * @param {object} data
-   * @param {string} [review]
-   * @param {object} [issue]
-   * @param {object} [runs]
-   * @returns {ReturnType<typeof read>}
-   */
-  /**
-   * @overload
-   * @param {string} action
-   * @param {object} data
-   * @returns {object}
-   */
-  function request(action, data, review = 'Draft', issue, runs) {
+  function request(action: 'list'): { projects: Summary[] };
+  function request(action: 'history', data: object): { revisions: Revision[] };
+  function request(action: 'save' | 'read' | 'open' | 'restore', data: object, review?: string, issue?: object, runs?: object): ReturnType<typeof read>;
+  function request(action: string, data: object, review?: string, issue?: object, runs?: object): object;
+  function request(action: string, data?, review = 'Draft', issue?: object, runs?: object) {
     if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
       fail('Unknown project action.', 404);
     if (action === 'list') {
@@ -330,12 +308,12 @@ export function openProjects(file = defaultFile) {
     const id = create ? randomUUID() : data.id;
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) fail('Choose a project.');
     if (action === 'history')
-      return { revisions: /** @type {Revision[]} */ (db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id)) };
+      return { revisions: (db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id) as Revision[]) };
     if (action === 'read' || action === 'open') return read(id, data.revision);
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      const head = /** @type {number | null} */ (db.prepare('SELECT max(revision) AS head FROM revisions WHERE id = ?').get(id).head);
+      const head = (db.prepare('SELECT max(revision) AS head FROM revisions WHERE id = ?').get(id).head as number | null);
       if (!create && (!head || head !== data.base))
         fail('Project changed or was deleted. Save a copy or reopen Projects.', 409);
       let result;
@@ -343,7 +321,7 @@ export function openProjects(file = defaultFile) {
         // A damaged revision must not block deletion or expose its contents in an error.
         const revisions = db.prepare('SELECT content FROM revisions WHERE id = ? AND json_valid(content)');
         for (const { content } of revisions.iterate(id)) {
-          const plan = JSON.parse(/** @type {string} */ (content))?.plan;
+          const plan = JSON.parse(content as string)?.plan;
           if (plan) deleteBaselines(specRevision(JSON.stringify(plan)));
         }
         db.prepare('DELETE FROM revisions WHERE id = ?').run(id);
@@ -351,7 +329,7 @@ export function openProjects(file = defaultFile) {
       } else {
         const restoredFrom = action === 'restore' ? positive(data.revision) : null;
         if (restoredFrom && restoredFrom >= head) fail('Choose an earlier revision.');
-        const content = snapshot(restoredFrom ? read(id, restoredFrom) : data);
+        const content: ReturnType<typeof snapshot> & { approvedDigest?: string, issue?: object, runs?: object } = snapshot(restoredFrom ? read(id, restoredFrom) : data);
         if (!restoredFrom && review.startsWith('Approved'))
           content.approvedDigest = specRevision(JSON.stringify(content.plan));
         if (issue) content.issue = issue;
@@ -370,7 +348,7 @@ export function openProjects(file = defaultFile) {
       throw error;
     }
   }
-  function requestText(value) {
+  function requestText(value: unknown) {
     if (typeof value !== 'string' || !value.trim()) fail('Enter a request before submitting.');
     const text = value.trim();
     if (text.length > 1000 || !text.isWellFormed() || text.includes('\0'))
@@ -381,7 +359,9 @@ export function openProjects(file = defaultFile) {
     return text;
   }
 
-  function submitRequest(value) {
+  function submitRequest(value: unknown): {
+    received: boolean, matches: { id: string, version: number, title: string }[], skipped?: number, draft?: never,
+  } {
     const text = requestText(value);
     const { candidates, skipped } = searchKnowledge(text);
     const matches = candidates.map(candidate => candidate.entry);
@@ -390,7 +370,7 @@ export function openProjects(file = defaultFile) {
   }
 
   function listRequests() {
-    return { requests: /** @type {{id: number, received: string, body: string}[]} */ (db.prepare('SELECT id, received, body FROM requests ORDER BY id DESC').all()) };
+    return { requests: (db.prepare('SELECT id, received, body FROM requests ORDER BY id DESC').all() as {id: number, received: string, body: string}[]) };
   }
 
   function deleteRequest({ id, received, body }) {
@@ -424,7 +404,7 @@ export function openProjects(file = defaultFile) {
       steps.push(...plan.steps);
     }
     // Independently named rows have no defined pairing across workflows.
-    const combined = { title: first.title, url: first.url, steps };
+    const combined: Plan = { title: first.title, url: first.url, steps };
     if (first.loginStatePath) combined.loginStatePath = first.loginStatePath;
     if (steps.some(step => step.parameter)) {
       combined.steps = steps.map(({ parameter, ...step }) => step);
@@ -436,7 +416,7 @@ export function openProjects(file = defaultFile) {
     return { plan: knowledgePlan(combined), sources };
   }
 
-  function searchKnowledge(text) {
+  function searchKnowledge(text: string) {
     const terms = keywords(text);
     const candidates = [];
     let skipped = 0;
@@ -466,7 +446,7 @@ export function openProjects(file = defaultFile) {
     return { candidates: candidates.sort((a, b) => b.score - a.score), skipped };
   }
 
-  function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }, issue, summary) {
+  function saveKnowledge(input: unknown, id?: string, runs = { clean: 0, failures: 0 }, issue?: object, summary?: string) {
     const plan = knowledgePlan(input);
     const code = compilePlan(plan);
     const spec = {
@@ -485,7 +465,7 @@ export function openProjects(file = defaultFile) {
       SELECT ?, coalesce(max(version), 0) + 1, ?, ? FROM knowledge WHERE id = ?
       HAVING ? OR count(*) > 0 RETURNING id, version`).get(id, plan.title, content, id, Number(create));
     if (!saved) fail('Workflow not found.', 404);
-    return /** @type {{id: string, version: number}} */ (saved);
+    return saved as { id: string, version: number };
   }
 
   function updateRuns({ id, version }, runs) {
@@ -511,13 +491,12 @@ export function openProjects(file = defaultFile) {
   }
 
   // Only current heads are eligible. Re-read them for both review and confirmation.
-  function approvedPlan({ id, version, source }) {
+  function approvedPlan({ id, version, source }: { id: string, version: number, source?: string }) {
     if (typeof id !== 'string') fail('Choose a workflow.');
     const stale = () => fail('Workflow changed. Select approved workflows again.', 409);
     if (source === 'project') {
-      const row = /** @type {Pick<Revision, 'revision' | 'review'> & {content: string}} */ (
-        db.prepare('SELECT revision, review, content FROM revisions WHERE id = ? ORDER BY revision DESC LIMIT 1').get(id)
-      );
+      const row = db.prepare('SELECT revision, review, content FROM revisions WHERE id = ? ORDER BY revision DESC LIMIT 1')
+        .get(id) as Pick<Revision, 'revision' | 'review'> & { content: string };
       if (!row || row.revision !== version || !row.review.startsWith('Approved')) stale();
       const saved = JSON.parse(row.content);
       const { plan } = snapshot(saved);

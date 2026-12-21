@@ -7,9 +7,9 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import project from './playwright-project.cjs';
 
 const run = promisify(execFile);
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-async function git(directory, args, index, input) {
+async function git(directory: string, args: string[], index?: string, input?: Buffer | string) {
   const result = run('git', [
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
     '-c', 'commit.gpgSign=false', '-c', 'core.splitIndex=false', ...args,
@@ -28,7 +28,7 @@ async function git(directory, args, index, input) {
   return (await result).stdout.trimEnd();
 }
 
-async function repository(directory) {
+async function repository(directory: string) {
   if (await realpath(directory) !== directory) throw new Error();
   const marker = await lstat(join(directory, '.git'));
   if (!marker.isDirectory() && !marker.isFile()) throw new Error();
@@ -44,7 +44,7 @@ async function repository(directory) {
   return { gitDir, id: `${info.dev}:${info.ino}`, ref, head };
 }
 
-export async function reviewCommit({ directory, setup, browsers, names, ignore }, codes, base) {
+export async function reviewCommit({ directory, setup, browsers, names, ignore }: import('./spec-save.js').Destination, codes: string[], base: string) {
   try {
     const repo = await repository(directory);
     const saved = [
@@ -57,7 +57,7 @@ export async function reviewCommit({ directory, setup, browsers, names, ignore }
       'ls-tree', repo.head, '--', ...saved.map(([path]) => path),
     ]) : '';
     const entries = new Set(tracked.split('\n'));
-    const files = [];
+    const files: { path: string, hash: string }[] = [];
     for (const [path, text] of saved) {
       if (tracked) {
         const oid = await git(directory, ['hash-object', '--stdin'], undefined, text);
@@ -78,7 +78,7 @@ export async function reviewCommit({ directory, setup, browsers, names, ignore }
   }
 }
 
-async function savedBytes(directory, { path, hash }) {
+async function savedBytes(directory: string, { path, hash }: { path: string, hash: string }) {
   const file = join(directory, path);
   if (await realpath(file) !== file) throw new Error();
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -93,11 +93,11 @@ async function savedBytes(directory, { path, hash }) {
   }
 }
 
-export async function commitSaved({ directory, repo, files, review }) {
+export async function commitSaved({ directory, repo, files, review }: Awaited<ReturnType<typeof reviewCommit>>) {
   const { gitDir, ref, head } = repo;
   const index = join(gitDir, 'index');
   const lock = index + '.lock';
-  const command = (args, alternate) => git(directory, args, alternate);
+  const command = (args: string[], alternate?: string) => git(directory, args, alternate);
   if (!isDeepStrictEqual(await repository(directory), repo)) throw new Error();
   const handle = await open(lock, 'wx');
   let temp;

@@ -16,14 +16,19 @@ function references(pr, repo) {
   return found.values();
 }
 
-export async function githubHistory(demo, env = process.env, request = fetch) {
+type History = {
+  repo?: string, path?: string, pull?: number, status?: 'unconfigured' | 'unavailable',
+  issue?: { repo: string, number: number, title?: string },
+};
+
+export async function githubHistory(demo: boolean, env = process.env, request = fetch): Promise<History> {
   const repo = env.CASEWRIGHT_GITHUB_REPO;
   const path = demo ? 'web/demo.html' : env.CASEWRIGHT_GITHUB_PATH;
   if (!repo || !validRepo.test(repo) || !path || (demo && repo.toLowerCase() !== demoRepo.toLowerCase()))
     return { status: 'unconfigured' };
 
   const signal = AbortSignal.timeout(5000);
-  const headers = { Accept: 'application/vnd.github+json' };
+  const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
   if (env.CASEWRIGHT_GITHUB_TOKEN) headers.Authorization = 'Bearer ' + env.CASEWRIGHT_GITHUB_TOKEN;
   async function get(repository, endpoint) {
     if (/^\.{1,2}$/.test(repository.split('/')[1])) throw new Error('Invalid repository');
@@ -34,7 +39,7 @@ export async function githubHistory(demo, env = process.env, request = fetch) {
     return response.json();
   }
 
-  const history = { repo, path };
+  const history: History = { repo, path };
   try {
     const query = new URLSearchParams({ path, per_page: '1' });
     if (env.CASEWRIGHT_GITHUB_REF) query.set('sha', env.CASEWRIGHT_GITHUB_REF);

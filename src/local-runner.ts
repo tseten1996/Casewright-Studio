@@ -6,12 +6,12 @@ import { resolveRowSteps, validatePlan } from './plan.js';
 import { configuredSecrets, sensitive, traceSkipReason } from './sensitive.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
-export function localOrigin(value, studio) {
+export function localOrigin(value: string, studio?: string) {
   const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(value)?.[1];
   return port && Number(port) >= 1024 && Number(port) <= 65535 && value !== studio ? value : '';
 }
 
-export function checkTarget(input, origin) {
+export function checkTarget(input: unknown, origin: string) {
   const plan = validatePlan(input, { allowRedacted: true });
   checkLocalUrl(plan.url, origin);
   const serialized = JSON.stringify(plan);
@@ -21,7 +21,7 @@ export function checkTarget(input, origin) {
   return plan;
 }
 
-export function checkLocalUrl(url, origin) {
+export function checkLocalUrl(url: string, origin: string) {
   if (!localOrigin(origin) || !(url === origin || url.startsWith(origin + '/')) || new URL(url).origin !== origin)
     throw new Error('Choose a URL on the configured local application.');
   let path;
@@ -35,7 +35,10 @@ export function checkLocalUrl(url, origin) {
     throw new Error('Remove sensitive URL values before running.');
 }
 
-export async function runLocal(input, origin, signal, timeout, traces, viewport, baselines = []) {
+export async function runLocal(
+  input: unknown, origin: string, signal: AbortSignal, timeout?: number,
+  traces?: WorkerOptions['traces'], viewport?: Viewport, baselines: Record<string, string>[] = [],
+): Promise<LocalResult> {
   const { rows, ...plan } = checkTarget(input, origin);
   const options = { timeout, traces, viewport, skipTrace: traceSkipReason(plan) };
   const browser = 'Chromium';
@@ -44,7 +47,7 @@ export async function runLocal(input, origin, signal, timeout, traces, viewport,
   // Each changed pair can hold two 4 MiB PNGs. Reserve a separate slot
   // for the first missing baseline, which pauses the batch for setup.
   let differences = 0;
-  const results = [];
+  const results: LocalResult['rows'] = [];
   for (const { name, values } of rows) {
     if (signal.aborted) break;
     const resolved = { ...plan, steps: resolveRowSteps(plan.steps, values) };
@@ -66,22 +69,46 @@ export async function runLocal(input, origin, signal, timeout, traces, viewport,
   return { browser, rows: results, cancelled, passed: !cancelled && results.every(row => row.passed) };
 }
 
-export async function replayLocal(input, origin, signal, replay) {
+export async function replayLocal(
+  input: unknown, origin: string, signal: AbortSignal, replay: WorkerOptions['replay'],
+): Promise<Pick<WorkerReport, 'passed' | 'source' | 'message' | 'failedStep'>> {
   const { passed, message, failedStep, source } = await runWorker(checkTarget(input, origin), origin, signal, { replay });
   return { passed, message, failedStep, source };
 }
 
-/**
- * @param {object} plan
- * @param {string} origin
- * @param {AbortSignal} signal
- * @param {{timeout?: number, traces?: {save(path: string): Promise<unknown>}, viewport?: object, replay?: {before: number, demo: boolean, outputFile?: string}, skipTrace?: string, baselines?: object}} options
- */
-async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewport, replay, skipTrace, baselines = {} }) {
+type LocalResult = Partial<WorkerReport> & {
+  browser: string, passed: boolean, rows?: (WorkerReport & { name: string })[], cancelled?: boolean,
+  history?: Awaited<ReturnType<typeof import('./github.js').githubHistory>>,
+};
+
+type WorkerReport = {
+  requests: { method: string, path: string, step: number | null, status: number | null }[],
+  cause?: string, omitted?: number, violations?: import('./plan.js').AccessibilityFailure['violations'],
+  passed: boolean, durationMs?: number, message?: string, failedStep?: number,
+  candidate?: string, needsBaseline?: boolean, source?: string, trace?: string | void, traceSkipReason?: string,
+};
+
+type WorkerMessage = (WorkerReport & { recording?: never, step?: never })
+  | { recording: true, step?: never } | { step: number, recording?: never };
+
+type Viewport = { width: number, height: number };
+
+export type WorkerInput = {
+  stop?: boolean, plan?: unknown, origin?: string, captureTrace?: boolean,
+  replay?: WorkerOptions['replay'], viewport?: Viewport, baselines?: Record<string, string>,
+};
+
+type WorkerOptions = {
+  timeout?: number, traces?: { save(path: string): Promise<string | void> }, viewport?: Viewport,
+  replay?: { before: number, demo: boolean, outputFile?: string }, skipTrace?: string, baselines?: Record<string, string>,
+};
+
+async function runWorker(plan: object, origin: string, signal: AbortSignal,
+  { timeout = 25000, traces, viewport, replay, skipTrace, baselines = {} }: WorkerOptions) {
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
   try {
-    const env = { TMPDIR: cwd, TMP: cwd, TEMP: cwd };
+    const env: NodeJS.ProcessEnv = { TMPDIR: cwd, TMP: cwd, TEMP: cwd };
     for (const name of ['PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SystemRoot',
       'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'CHROMIUM_PATH']) {
       if (process.env[name]) env[name] = process.env[name];
@@ -91,13 +118,13 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
         if (process.env[name]) env[name] = process.env[name];
       replay = { ...replay, outputFile: join(cwd, 'recording.ts') };
     }
-    const report = await new Promise((resolve, reject) => {
+    const report = await new Promise<WorkerReport>((resolve, reject) => {
       if (signal.aborted) return reject(new Error('Run cancelled.'));
       const child = fork(new URL('./local-worker.js', import.meta.url), [], {
         cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       });
-      let result, stopped, force, step;
-      function stop(reason) {
+      let result: WorkerReport, stopped: string, force: NodeJS.Timeout, step: number;
+      function stop(reason: string) {
         if (stopped) return;
         stopped = reason;
         if (child.connected) child.send({ stop: true }, () => {});
@@ -109,10 +136,10 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
         : 'Local application run timed out before the first step.'), timeout);
       signal.addEventListener('abort', cancel, { once: true });
       child.on('error', () => stop('Could not start the local worker.'));
-      child.on('message', /** @param {{recording?: boolean, step?: number}} data */ data => {
+      child.on('message', (data: WorkerMessage) => {
         if (replay && data.recording) clearTimeout(limit);
         else if (Number.isInteger(data.step)) step = data.step;
-        else result = data;
+        else result = data as WorkerReport;
       });
       child.once('close', code => {
         clearTimeout(limit);
@@ -124,7 +151,7 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
           }));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
-      child.send({ plan, origin, viewport, baselines, captureTrace: !replay && !skipTrace, replay });
+      child.send({ plan, origin, viewport, baselines, captureTrace: !replay && !skipTrace, replay } satisfies WorkerInput);
     });
     if (replay) {
       // Inspector flushes its generated test on context close, before worker exit.

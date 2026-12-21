@@ -1,17 +1,20 @@
 import { mockProvider } from './mock-provider.js';
-import { requestProposal } from './proposal.js';
+import { requestProposal, type Proposal, type ProposalProvider, type ProposalRequest, type ReplyFor } from './proposal.js';
 import { mockCheck } from './harness.js';
 import { comparisonObservation } from './observations.js';
-import { validateLocator, validatePlan } from './plan.js';
+import { type Plan, validateLocator, validatePlan } from './plan.js';
 import { checkSaveData } from './projects.js';
 
 export { mockProvider };
 
 // Only parsed replies reach history. A valid choice can still produce an unsafe draft.
-async function reviewProposal(provider, request, signal, options, build) {
+async function reviewProposal<R extends ProposalRequest>(
+  provider: ProposalProvider, request: R, signal: AbortSignal, options: Options,
+  build: (reply: ReplyFor<R>) => Review,
+) {
   const kind = request.kind;
-  let proposal = null;
-  let result;
+  let proposal: ReplyFor<R> | null = null;
+  let result: Review;
   try {
     proposal = await requestProposal(provider, request, signal, options.onRequest);
     result = build(proposal);
@@ -23,11 +26,14 @@ async function reviewProposal(provider, request, signal, options, build) {
   return result;
 }
 
-/** @typedef {(kind: string, proposal: import('./proposal.js').Proposal | null, accepted: boolean, draft?: object) => string} RecordProposal */
+type Review = {
+  status: 'refused' | 'draft', plan?: Plan, stepIndex?: number, index?: number, recordId?: string,
+};
+type Options = { record?: RecordProposal, provider?: ProposalProvider, onRequest?: () => void };
+type RecordProposal = (kind: string, proposal: Proposal | null, accepted: boolean, draft?: object) => string;
 
 // The provider is injected only by host code. No client-selected models or tools.
-/** @param {{record?: RecordProposal, provider?: import('./proposal.js').ProposalProvider, onRequest?: () => void}} [options] */
-export async function proposeCheck(input, signal, options = {}) {
+export async function proposeCheck(input: unknown, signal: AbortSignal, options: Options = {}) {
   const { provider = mockProvider() } = options;
   signal.throwIfAborted();
   const plan = validatePlan(input);
@@ -44,8 +50,7 @@ export async function proposeCheck(input, signal, options = {}) {
   });
 }
 
-/** @param {{record?: RecordProposal, provider?: import('./proposal.js').ProposalProvider}} [options] */
-export async function proposeRepair(input, stepIndex, candidates, signal, options = {}) {
+export async function proposeRepair(input: unknown, stepIndex: number, candidates: unknown[], signal: AbortSignal, options: Options = {}) {
   const { provider = mockProvider({ choice: 0 }) } = options;
   signal.throwIfAborted();
   const plan = validatePlan(input);

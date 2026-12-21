@@ -41,7 +41,7 @@ function config(baseURL, faulty, skipTrace, browserName, viewport) {
   };
 }
 
-function execute(cwd) {
+function execute(cwd: string) {
   // Keep browser profiles and Playwright's TypeScript cache inside this run.
   const env = { TMPDIR: cwd, TMP: cwd, TEMP: cwd };
   for (const key of [
@@ -124,7 +124,17 @@ function summarize(report, code, browserName) {
   return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause, browserName), cause };
 }
 
-export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium', viewport, baselines) {
+// The compiler validates the complete input before the runner uses its steps.
+export type DemoInput = {
+  title: string, url: string,
+  steps: { action: string, value?: string, locator?: { by: string, role?: string, name: string, container?: { hasText: string } } }[],
+};
+
+export async function runDemo(
+  plan: DemoInput, baseURL: string, faulty = false,
+  traces?: { save(path: string): Promise<string> }, browserName = 'chromium',
+  viewport?: object, baselines?: Record<string, string>,
+) {
   const browser = browserLabel(browserName);
   if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
   const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
@@ -153,7 +163,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
     } catch {
       throw new Error('Playwright did not produce a readable report. Check the local installation.');
     }
-    const result = summarize(report, code, browserName);
+    const result: ReturnType<typeof summarize> & { stepChanges?: object[], candidate?: string, traceSkipReason?: string, trace?: string } = summarize(report, code, browserName);
     const test = report.suites[0].specs[0].tests[0];
     result.stepChanges = test.annotations
       .filter(item => item.type === 'demo-step')

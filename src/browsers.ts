@@ -15,7 +15,7 @@ export function runViewport(size = 'desktop') {
   }
 }
 
-export function launchError(browser, message) {
+export function launchError(browser: string, message: string) {
   const label = browserLabel(browser);
   const reason = /executable doesn't exist/i.test(message)
     ? label + ' is not installed or its executable is missing.'

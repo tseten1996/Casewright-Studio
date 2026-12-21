@@ -1,18 +1,20 @@
-import { chromium } from '@playwright/test';
+import { chromium, type Browser, type Page } from '@playwright/test';
 import { roleOf } from './candidates.js';
 import { checkLocalUrl } from './local-runner.js';
 import { resolveLocator, validateLocator, validateUrl } from './plan.js';
 import { checkSecret } from './projects.js';
 import { browserEnvironment, sensitive } from './sensitive.js';
 
-async function pick(page, point) {
+type HitElement = Element & Partial<Pick<HTMLSelectElement, 'labels' | 'multiple' | 'size' | 'isContentEditable'>>;
+
+async function pick(page: Page, point: { x: number, y: number }) {
   // Inspect the hit target without dispatching any events or reading editable values.
   const element = await page.evaluateHandle(({ x, y }) => {
     const hit = document.elementFromPoint(x, y);
-    return /** @type {Element & {control?: HTMLElement}} */ (hit?.closest('button,a[href],label,[role="button"]'))?.control ||
+    return (hit?.closest('button,a[href],label,[role="button"]') as Element & {control?: HTMLElement})?.control ||
       hit?.closest('button,a[href],[role="button"]') || hit;
   }, point);
-  const info = await element.evaluate(el => {
+  const info = await element.evaluate((el: HitElement) => {
     if (!el || el.isContentEditable || el.matches('input[type=password],html,body')) return null;
     const attr = key => el.getAttribute(key)?.slice(0, 513);
     const clean = text => text?.trim().replace(/\s+/g, ' ').slice(0, 513);
@@ -21,8 +23,7 @@ async function pick(page, point) {
     function originalText(root) {
       if (!root) return '';
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-        /** @param {HTMLElement} node */
-        acceptNode(node) {
+        acceptNode(node: HTMLElement) {
           if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
           if (node.matches('script,style,input,textarea,select,[hidden],[aria-hidden="true"]') ||
               node.isContentEditable || getComputedStyle(node).display === 'none')
@@ -32,7 +33,7 @@ async function pick(page, point) {
       });
       let result = '';
       for (let node; result.length <= 512 && (node = walker.nextNode());)
-        result += node.nodeType === Node.TEXT_NODE ? /** @type {Text} */ (node).data : (/** @type {HTMLImageElement} */ (node).alt || ' ');
+        result += node.nodeType === Node.TEXT_NODE ? (node as Text).data : ((node as HTMLImageElement).alt || ' ');
       return clean(result);
     }
     const label = clean(attr('aria-label') || originalText(el.labels?.[0]) ||
@@ -40,7 +41,7 @@ async function pick(page, point) {
     const text = el.matches('input,textarea,select') ? '' : originalText(el);
     const caption = el.matches('input[type=submit],input[type=button],input[type=reset]')
       ? attr('value') : attr('placeholder');
-    const attrs = { role: attr('role'), type: attr('type')?.toLowerCase() };
+    const attrs: Record<string, string> = { role: attr('role'), type: attr('type')?.toLowerCase() };
     if (el.matches('select') && !attrs.role && !el.multiple && el.size <= 1) attrs.role = 'combobox';
     if (el.hasAttribute('href')) attrs.href = '';
     return { tag: el.tagName, attrs, label, text, caption, testId: attr('data-testid') };
@@ -71,8 +72,10 @@ async function pick(page, point) {
   return null;
 }
 
+type Session = { id: string, timer?: NodeJS.Timeout, browser?: Browser, page?: Page };
+
 export function picker() {
-  let active;
+  let active: Session;
   function close(session = active) {
     if (!session) return;
     if (active === session) active = undefined;
@@ -80,14 +83,13 @@ export function picker() {
     void session.browser?.close().catch(() => {});
   }
 
-  async function open(input, base, origin) {
+  async function open(input: string, base: string, origin: string) {
     const demo = validateUrl(input) === '/demo';
     if (!demo) checkLocalUrl(input, origin);
     checkSecret('Page URL', input);
     const url = demo ? base + '/demo' : input;
     close();
-    /** @type {{id: string, timer?: NodeJS.Timeout, browser?: import('playwright').Browser, page?: import('playwright').Page}} */
-    const session = active = { id: crypto.randomUUID() };
+    const session: Session = active = { id: crypto.randomUUID() };
     session.timer = setTimeout(() => close(session), 90000);
     try {
       const browser = session.browser = await chromium.launch({

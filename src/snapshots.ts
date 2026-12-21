@@ -3,7 +3,7 @@ import { fromBufferPromise } from 'yauzl';
 import { locatorCandidates } from './candidates.js';
 
 // Read only the browser event log, never extract resources or serve trace HTML.
-export async function readSnapshots(stream) {
+export async function readSnapshots(stream: AsyncIterable<Uint8Array>) {
   const chunks = [];
   let size = 0;
   for await (const chunk of stream) {
@@ -71,7 +71,7 @@ function outline(root) {
   return lines.join('\n');
 }
 
-export function failedSnapshots(log) {
+export function failedSnapshots(log: string) {
   const frames = new Map(), snapshots = new Map(), calls = new Map();
   let failed;
   for (const line of log.split('\n')) {
