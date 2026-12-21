@@ -5,8 +5,8 @@ import { createHash } from 'node:crypto';
 export async function compareScreenshot(target, expected, review) {
   const png = await stableScreenshot(target);
   if (expected && createHash('sha256').update(png).digest('hex') === expected) return;
-  if (png.length > 4 * 1024 * 1024) throw new Error('Screenshot too large.');
-  await review(png);
+  if (png.length <= 4 * 1024 * 1024) await review(png);
+  else if (!expected) throw new Error('Screenshot too large.');
   throw new Error(expected ? 'Screenshot differs from baseline.' : 'Screenshot needs review.');
 }
 

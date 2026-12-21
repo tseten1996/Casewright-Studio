@@ -75,6 +75,7 @@ test('review a failed screenshot and explicitly confirm replacement', async ({ p
   await page.locator('#cancel').click();
   await report.getByText('Cancel', { exact: true }).click();
   await expect(report).toContainText('Failed · Review cancelled. Baseline unchanged.');
+  await expect(report.locator('.fail').filter({ hasText: 'Faulty · Failed' }).getByText('Download trace')).toBeVisible();
   await page.locator('#good').click();
   await expect(report).toContainText('Healthy · Passed');
   await page.locator('#bad').click();

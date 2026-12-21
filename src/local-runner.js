@@ -42,21 +42,28 @@ export async function runLocal(input, origin, signal, timeout, traces, viewport,
   const browser = 'Chromium';
   if (!rows) return { ...await runWorker(plan, origin, signal, { ...options, baselines: baselines[0] }), browser };
 
+  // Each changed pair can hold two 4 MiB PNGs. Reserve a separate slot
+  // for the first missing baseline, which pauses the batch for setup.
+  let differences = 0;
   const results = [];
   for (const { name, values } of rows) {
     if (signal.aborted) break;
     const resolved = { ...plan, steps: resolveRowSteps(plan.steps, values) };
     try {
       const report = await runWorker(resolved, origin, signal, { ...options, baselines: baselines[results.length] });
+      if (report.candidate && !report.needsBaseline && ++differences > 4) {
+        delete report.candidate;
+        report.message += ' Review limit reached. Resolve earlier differences and run again.';
+      }
       results.push({ name, ...report });
-      if (report.candidate) break;
+      if (report.needsBaseline) break;
     } catch (error) {
       if (signal.aborted) break;
       if (!error.workerFailure) throw error;
       results.push({ name, passed: false, message: error.message, failedStep: error.failedStep, requests: [] });
     }
   }
-  const cancelled = results.length < rows.length && !results.at(-1)?.candidate;
+  const cancelled = results.length < rows.length && !results.at(-1)?.needsBaseline;
   return { browser, rows: results, cancelled, passed: !cancelled && results.every(row => row.passed) };
 }
 
@@ -120,7 +127,7 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
       return report;
     }
     if (skipTrace) report.traceSkipReason = skipTrace;
-    else if (traces && !report.candidate) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
+    else if (traces && !report.needsBaseline) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
     return report;
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

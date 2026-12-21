@@ -162,7 +162,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
     if (candidate) result.candidate = candidate.body;
     const trace = attachments.find(item => item.name === 'trace');
     if (skipTrace) result.traceSkipReason = skipTrace;
-    else if (traces && !candidate) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
+    else if (traces && (!candidate || baselines[plan.steps[result.failedStep - 1].value])) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
     return { ...result, browser, durationMs: Math.round(performance.now() - start) };
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

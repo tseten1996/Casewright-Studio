@@ -1040,6 +1040,7 @@ test('only a reviewed capture from an approved run becomes a baseline', async t 
   assert.equal((await run()).passed, true);
   const difference = await post('/api/run', { plan, token, faulty: true });
   assert.match(difference.message, /differs from baseline/);
+  assert.ok(difference.trace);
   assert.equal(difference.passed, false);
   assert.equal(difference.runs.failures, 1);
   assert.equal(difference.review.baseline, review.image);
@@ -1099,6 +1100,7 @@ test('configured local screenshots require destination confirmation and isolate 
   assert.equal((await run()).passed, true);
   color = 'blue';
   const changed = await run();
+  assert.ok(changed.trace);
   assert.equal(changed.review.baseline, first.review.image);
   assert.equal(changed.passed, false);
   assert.equal(changed.runs.failures, 1);

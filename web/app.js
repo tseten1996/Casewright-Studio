@@ -1750,10 +1750,7 @@ function showComparison(result, data) {
     data.advice,
   ].join('\n');
   for (const [label, run] of [['Healthy', data.healthy], ['Faulty', data.faulty]]) {
-    if (!run.review) continue;
-    const panel = document.createElement('div');
-    showScreenshotReview(panel, run, data, label);
-    result.append(panel);
+    if (run.review) showScreenshotReview(result, run, data, label);
   }
   showTrace(result, data.healthy, 'Healthy · ');
   showTrace(result, data.faulty, 'Faulty · ');
@@ -1853,7 +1850,9 @@ function screenshotDifference(before, after) {
   return canvas;
 }
 
-function showScreenshotReview(result, data, environment, label = data.name) {
+function showScreenshotReview(parent, data, environment, label = data.name) {
+  const result = document.createElement('div');
+  parent.append(result);
   const { id, image, name, baseline } = data.review;
   const input = { plan: plan(), token, id };
   result.className = baseline ? 'result fail' : 'result';
@@ -1915,7 +1914,7 @@ function showScreenshotReview(result, data, environment, label = data.name) {
 }
 
 function showLocalReport(result, data, environment) {
-  if (data.review) return showScreenshotReview(result, data, environment);
+  if (data.review && !data.review.baseline) return showScreenshotReview(result, data, environment);
   result.className = 'result ' + (data.passed ? 'ok' : 'fail');
   result.textContent = (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed') +
     (data.durationMs == null ? '' : ' · ' + (data.durationMs / 1000).toFixed(1) + 's') +
@@ -1930,6 +1929,7 @@ function showLocalReport(result, data, environment) {
     if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
     result.append('\n\nLocal requests\n' + lines.join('\n'));
   }
+  if (data.review) showScreenshotReview(result, data, environment);
   showTrace(result, data);
 }
 
@@ -1966,6 +1966,7 @@ async function runApplication(input) {
         showLocalReport(entry, row, data);
       }
     } else {
+      result.replaceChildren();
       showLocalReport(result, data, data);
     }
     showHistory(result, data.history);
@@ -2007,7 +2008,10 @@ async function run(faulty, compare = false) {
       : await api('/api/run', { plan: plan(), token, faulty, browser, screenSize });
     if (current !== version) return;
     showDetails(data);
-    if (data.review) return showScreenshotReview(result, data, data, target);
+    if (data.review && !data.review.baseline) {
+      result.replaceChildren();
+      return showScreenshotReview(result, data, data, target);
+    }
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =
@@ -2018,6 +2022,7 @@ async function run(faulty, compare = false) {
       (data.durationMs / 1000).toFixed(1) +
       's · ' + runEnvironment(data) + '\n' +
       runMessage(data);
+    if (data.review) showScreenshotReview(result, data, data, target);
     if (!faulty) offerChecks(data.suggestions);
     showTrace(result, data);
     showHistory(result, data.history);
