@@ -135,7 +135,7 @@ function checkWorkflowRef(id, version) {
   checkSecret('Workflow identifier', id);
 }
 
-function knowledgePlan(input) {
+export function knowledgePlan(input) {
   const plan = validatePlan(input);
   checkSaveData(plan);
   for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
