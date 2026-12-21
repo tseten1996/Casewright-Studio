@@ -84,7 +84,12 @@ let info,
 let applyDialog,
   submitting = false;
 function plan() {
-  return { title: $('name').value.trim(), url: $('target').value.trim(), steps, ...(rows.length ? { rows } : {}) };
+  const loginStatePath = $('login-state').value;
+  return {
+    title: $('name').value.trim(), url: $('target').value.trim(), steps,
+    ...(rows.length ? { rows } : {}),
+    ...(loginStatePath ? { loginStatePath } : {}),
+  };
 }
 async function api(route, data) {
   const response = await fetch(
@@ -609,6 +614,7 @@ function load(data, requirement = '', notes = [], keepProject = false) {
   }
   $('name').value = data.title;
   $('target').value = data.url;
+  $('login-state').value = data.loginStatePath ?? '';
   $('goal').value = requirement;
   $('notes').hidden = !notes.length;
   $('notes').textContent = notes.join('\n');
@@ -633,7 +639,7 @@ function replace(title, fn) {
 }
 $('new').onclick = () => replace('Start a new test?', () => load({ title: '', url: '', steps: [] }));
 $('example').onclick = () => replace('Load the sample test?', example);
-for (const id of ['name', 'target', 'goal']) $(id).addEventListener('input', changed);
+for (const id of ['name', 'target', 'login-state', 'goal']) $(id).addEventListener('input', changed);
 
 function options(entries, selected) {
   return Object.entries(entries)
@@ -1097,7 +1103,7 @@ function model(observation) {
           : await api('/api/draft', input);
         if (current !== version) return;
         load(
-          { ...draft.plan, rows },
+          { ...draft.plan, rows, loginStatePath: plan().loginStatePath },
           input.requirement,
           [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
           true,
@@ -1233,6 +1239,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
       preview.textContent = [plan.title, plan.url,
+        ...(plan.loginStatePath ? ['Login state required for export · ' + plan.loginStatePath] : []),
         ...(entry.summary ? ['', 'Workflow summary', entry.summary] : []),
         '', 'Steps',
         ...plan.steps.map((step, i) => (i + 1) + '. ' + describe(step)),
@@ -1540,6 +1547,7 @@ $('approve').onclick = () =>
     (/\[REDACTED\]/i.test(code)
       ? '<p>This test will use [REDACTED] literally. Studio will skip trace capture.</p>'
       : '') +
+    (plan().loginStatePath ? '<p>Login state required for export · ' + escapeHTML(plan().loginStatePath) + '</p>' : '') +
     '<p>Confirm that the final assertions reflect your requirement. Editing the plan later will reset approval.</p>' +
       '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
     'Approve version',

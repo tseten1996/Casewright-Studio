@@ -32,6 +32,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | --- | --- |
 | `title` | Nonblank string, at most 160 characters. Validation trims surrounding whitespace. |
 | `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
+| `loginStatePath` | Optional relative path such as `playwright/.auth/reviewer.json` (160 characters maximum). Use one filename directly under `playwright/.auth/` with ASCII letters, digits, underscores, hyphens and single dots between parts. |
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
 | `steps[].action` | One operation from the table below, a [screenshot comparison](#screenshot-comparisons), an [accessibility scan](#accessibility-scans), a [page URL check](#page-url-check) or a [request check](#request-checks). |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |

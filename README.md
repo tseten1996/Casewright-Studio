@@ -159,7 +159,7 @@ After **Approve test**, choose **Save to knowledge base**. Select **New entry** 
 
 Open **Saved requests** under the request form to see local submissions newest first. Choose **Delete request** and confirm to remove one submission. Browsing and deleting stay local and leave the current plan unchanged.
 
-Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, summaries, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
+Enter a **Test request** and choose **Submit request** to save it locally and search only the latest version of each workflow. Leave out secrets and personal data. Studio matches whole words in titles, summaries, step labels and expected text, ignoring case and common words. Workflows with more matching words appear first, newest first for ties. Select the workflows to include and choose **Compose draft**. The selected workflows must all specify the same login state path or all leave it blank. The draft needs approval before export or execution. Studio asks before replacing unsaved edits. No matches leave the current plan unchanged.
 
 Open **Knowledge base** and choose a workflow and version to inspect its summary, start URL, steps and expected assertions. The download link retrieves that version’s exact TypeScript file. Its SHA-256 digest identifies the spec revision, so identical files share a revision. Browsing leaves the editor and its approval unchanged.
 
@@ -182,6 +182,8 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 - **Bring existing steps.** Click **Import** to paste Playwright code, open a `.ts` or `.txt` recording, or load a saved plan in JSON. Try the [sample recording](examples/recording.txt) or [sample plan](examples/sample.json).
 - **Start with a requirement.** Click **New test**, enter the start URL and add steps manually. For **Draft with AI**, [configure a compatible model](docs/model.md) first. A draft can add steps after your recording. Review suggested locators and questions against the requirement.
 - **Pick a locator.** In the step editor, choose **Pick element** for `/demo` or a page on `CASEWRIGHT_APP_ORIGIN`. Click an element in the initial viewport to fill a unique locator. Studio opens a fresh Chromium preview for 90 seconds. It does not replay steps or send the click to the app. Review the locator and choose **Save changes** to return the plan to draft. **Cancel picking** keeps the current fields.
+
+If a workflow starts after sign-in, set **Login state path** to a name like `playwright/.auth/reviewer.json`. This records the requirement in the plan. Studio does not read the file or configure the exported test to use it. Changing or clearing the path resets approval. Never record sign-in, paste credentials or cookies, or commit a login state file.
 
 End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 

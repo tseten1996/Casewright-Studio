@@ -411,3 +411,17 @@ test('a damaged revision can still be listed and deleted', t => {
   assert.deepEqual(projects.request('delete', { id, base: 1 }), { deleted: true });
   assert.deepEqual(projects.request('list').projects, []);
 });
+
+test('composition requires matching login state paths across all workflows', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const loginStatePath = 'playwright/.auth/reviewer.json';
+  const first = store.saveKnowledge({ ...plan, title: 'Invoice list', loginStatePath });
+  const second = store.saveKnowledge({ ...plan, title: 'Invoice details', loginStatePath });
+  const other = store.saveKnowledge({ ...plan, title: 'Invoice edit', loginStatePath: 'playwright/.auth/editor.json' });
+  const publicPage = store.saveKnowledge({ ...plan, title: 'Invoice help' });
+  const compose = selected => store.composeDraft('Invoice', selected);
+  assert.equal(compose([first, second]).plan.loginStatePath, loginStatePath);
+  assert.throws(() => compose([first, other]), /same login state path/);
+  assert.throws(() => compose([first, publicPage]), /same login state path/);
+});

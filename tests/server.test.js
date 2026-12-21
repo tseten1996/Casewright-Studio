@@ -127,6 +127,7 @@ test('preview is separate from approval, and a token cannot authorize a changed 
   assert.ok(typeof token === 'string' && token.length > 0);
   await post('/api/run', { plan }, 403);
   await post('/api/run', { plan, token: 'incorrect' }, 403);
+  await post('/api/run', { plan: { ...plan, loginStatePath: 'playwright/.auth/user.json' }, token }, 403);
   const edited = structuredClone(plan);
   edited.steps.at(-1).value = '1';
   await post('/api/run', { plan: edited, token }, 403);

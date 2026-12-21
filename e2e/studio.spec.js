@@ -211,11 +211,13 @@ test('mobile users can start fresh and review model data before a request', asyn
   await page.locator('#submit').click();
   await page.locator('#target').fill('/demo');
   await page.locator('#goal').fill('Verify the driver list.');
+  await page.getByLabel('Login state path').fill('playwright/.auth/reviewer.json');
   await page.locator('#ai').click();
   await expect(page.locator('#payload')).toContainText('Verify the driver list.');
   expect(count).toBe(0);
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('toBeVisible');
+  await expect(page.getByLabel('Login state path')).toHaveValue('playwright/.auth/reviewer.json');
   await expect(page.locator('#notes')).toContainText('Is the list empty?');
   await expect(page.locator('#badge')).toHaveText('Draft');
   expect(count).toBe(1);
@@ -404,10 +406,12 @@ test('AI assertion revision requires explicit consent and returns an unapproved 
     expect(consent).toBe(true);
     expect(token).toBeTruthy();
     expect(plan.steps).toHaveLength(4);
+    delete plan.loginStatePath;
     plan.steps.push({ action: 'count', locator: { by: 'role', role: 'listitem', name: '' }, value: '0' });
     await route.fulfill({ json: { plan, questions: [], warnings: ['Verify the list count.'] } });
   });
   await page.goto('/');
+  await page.getByLabel('Login state path').fill('playwright/.auth/reviewer.json');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await approve(page);
   const comparing = page.waitForRequest('**/api/compare');
@@ -426,6 +430,7 @@ test('AI assertion revision requires explicit consent and returns an unapproved 
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
   expect(revisions).toBe(1);
+  await expect(page.getByLabel('Login state path')).toHaveValue('playwright/.auth/reviewer.json');
   await expect(page.locator('#notes')).toContainText('Verify the list count.');
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#export')).toBeHidden();
@@ -1691,4 +1696,27 @@ test('composing saved workflows explains when original values replace data rows'
     }
     await expect(page.locator('#badge')).toHaveText('Draft');
   }
+});
+
+test('a login state path survives plan download and resets approval on edit', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  const field = page.getByLabel('Login state path');
+  await field.fill('playwright/.auth/../user.json');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#validation')).toContainText('Use a filename');
+  await expect(page.locator('#save')).toBeDisabled();
+  const path = 'playwright/.auth/reviewer.json';
+  await field.fill(path);
+  await approve(page);
+  const json = await download(page, 'Save plan');
+  expect(JSON.parse(json).plan.loginStatePath).toBe(path);
+  await field.clear();
+  await expect(page.locator('#export')).toBeHidden();
+  expect(JSON.parse(await download(page, 'Save plan')).plan).not.toHaveProperty('loginStatePath');
+  await page.locator('#open').click();
+  await page.locator('#source').fill(json);
+  await page.locator('#submit').click();
+  await expect(field).toHaveValue(path);
+  await expect(page.locator('#badge')).toHaveText('Draft');
 });
