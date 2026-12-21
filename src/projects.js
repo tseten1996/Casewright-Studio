@@ -99,8 +99,12 @@ export function checkSaveData(plan, requirement = '', notes = '') {
   const rawPath = plan.url.replace(/^https?:\/\/[^/]+/i, '');
   if (credentialPath(rawPath))
     fail('Start URL contains a possible credential. Use a test URL without secrets.');
-  for (const [i, { action, locator, value = '' }] of plan.steps.entries()) {
+  for (const [i, { action, locator, path, value = '' }] of plan.steps.entries()) {
     const label = 'Step ' + (i + 1);
+    if (action === 'request') {
+      checkSecret(label + ' path', path);
+      continue;
+    }
     checkSecret(label + ' locator', locator.name);
     checkSecret(label + ' value', value);
     const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
@@ -297,7 +301,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       }
       const fields = [title, summary];
       for (const step of plan.steps) {
-        fields.push(step.locator.name);
+        fields.push(step.locator?.name ?? step.path);
         if (step.action === 'text') fields.push(step.value);
       }
       const score = terms.intersection(keywords(fields.join(' '))).size;
@@ -310,7 +314,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     const plan = validatePlan(input);
     checkSaveData(plan);
     for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
-      step => [step.locator.name, step.value, step.provenance?.environment, step.provenance?.sessionId],
+      step => [step.locator?.name ?? step.path, step.value, step.provenance?.environment, step.provenance?.sessionId],
     )]) {
       if (!value) continue;
       checkSecret('Workflow', value);

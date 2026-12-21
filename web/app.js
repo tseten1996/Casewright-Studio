@@ -48,6 +48,7 @@ const actions = {
   check: 'Check',
   uncheck: 'Uncheck',
   selectOption: 'Select option',
+  request: 'Request status',
   visible: 'Is visible',
   text: 'Has text',
   value: 'Has value',
@@ -56,7 +57,7 @@ const actions = {
   unchecked: 'Is unchecked',
   empty: 'Is empty',
 };
-const checks = ['visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
+const checks = ['request', 'visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
 const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
@@ -408,16 +409,19 @@ function changed() {
     }
   }, 140);
 }
+function requestLabel({ method, path, status }) {
+  return method + ' ' + path + ' → ' + status;
+}
 function renderSteps() {
   $('total').textContent = steps.length;
   $('steps').innerHTML =
     steps
-      .map(({ action, locator, value, provenance }, i) => {
-        const isCheck = checks.includes(action),
-          name = locator.name,
-          kind = locator.role || locator.by;
+      .map((step, i) => {
+        const { action, locator, value, provenance } = step;
+        const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = [kind, name, positionLabel(locator)].filter(Boolean).join(' · ');
+        const target = action === 'request' ? requestLabel(step)
+          : [locator.role || locator.by, locator.name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
           String(i + 1).padStart(2, '0') +
@@ -523,6 +527,11 @@ function editStep(index) {
     '<label>Action or assertion<select id="action">' +
       options(actions, old?.action || 'click') +
       '</select></label>' +
+      '<label>Method<select id="request-method">' +
+      options(Object.fromEntries(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].map(m => [m, m])), old?.method) +
+      '</select></label>' +
+      '<label>Request path<input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
+      '<label>Expected status<input id="expected-status" type="number" min="100" max="599" required></label>' +
       '<label>Find by<select id="by">' +
       options(names, loc.by) +
       '</select></label>' +
@@ -539,20 +548,38 @@ function editStep(index) {
       if (locator.by === 'role') locator.role = $('role').value;
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
-      const step = { action: $('action').value, locator };
-      if (old?.provenance) step.provenance = old.provenance;
+      const action = $('action').value;
+      const step = action === 'request'
+        ? { action, method: $('request-method').value, path: $('request-path').value, status: Number($('expected-status').value) }
+        : { action, locator };
+      if (old?.provenance && action !== 'request') step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
       const data = await api('/api/step', { step });
       steps.splice(index, old ? 1 : 0, data.step);
       renderSteps();
     },
   );
+  $('request-path').value = old?.path ?? '';
+  $('expected-status').value = old?.status ?? 200;
   $('loc').value = loc.name;
   $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
   function update() {
     const action = $('action').value,
       role = $('by').value === 'role';
+    const request = action === 'request';
+    for (const id of ['request-method', 'request-path', 'expected-status']) {
+      $(id).disabled = !request;
+      $(id).parentElement.hidden = !request;
+    }
+    for (const id of ['by', 'role', 'loc', 'position', 'value']) {
+      $(id).disabled = request;
+      $(id).parentElement.hidden = request;
+    }
+    if (request) {
+      $('hint').textContent = 'Place directly after the triggering action, or first for navigation. Use a same-origin path without secrets, queries or fragments.';
+      return;
+    }
     $('roleBox').hidden = !role;
     $('loc').required = !role;
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
@@ -899,7 +926,8 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const { plan, expectedOutcome, spec, runs } = entry;
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
-      const describe = ({ action, locator, value }) =>
+      const describe = ({ action, locator, value, method, path, status }) =>
+        action === 'request' ? requestLabel({ method, path, status }) :
         [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');

@@ -2,9 +2,9 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
 import { failureCause } from './failure.js';
-import { performStep } from './plan.js';
+import { performStep, requestChecks, requestTimeout } from './plan.js';
 import { checkTarget } from './local-runner.js';
-import { sensitive } from './sensitive.js';
+import { sensitiveSegment } from './sensitive.js';
 
 // Keep only bounded metadata from the untrusted app. Never decode paths for display.
 function requestSummary(method, pathname, step) {
@@ -12,8 +12,7 @@ function requestSummary(method, pathname, step) {
   if (pathname.length <= 512) {
     try {
       const decoded = decodeURIComponent(pathname);
-      if (!/[?#%;=\x00-\x1f]/.test(decoded) && !decoded.split('/').some(part =>
-        sensitive(part, part) || /^(session|auth|magic[-_]?link|reset|key)$/i.test(part)))
+      if (!/[?#%;=\x00-\x1f]/.test(decoded) && !decoded.split('/').some(sensitiveSegment))
         path = pathname;
     } catch {
       // Malformed escapes stay redacted.
@@ -108,6 +107,18 @@ async function execute(input, origin, report, captureTrace) {
     });
     if (captureTrace) await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
+    const statuses = new Map();
+    function armChecks(start) {
+      for (const index of requestChecks(plan.steps, start)) {
+        const { method, path } = plan.steps[index];
+        // Handle rejection immediately, even if the trigger itself fails.
+        statuses.set(index, page.waitForRequest(request => {
+          const url = new URL(request.url());
+          return request.method() === method && url.origin === origin && url.pathname === path;
+        }, { timeout: requestTimeout }).then(async request => (await request.response())?.status()).catch(() => null));
+      }
+    }
+    armChecks(0);
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
     if (!response?.ok()) return blocked ? denied() : { passed: false, message, cause: 'unknown' };
@@ -115,6 +126,15 @@ async function execute(input, origin, report, captureTrace) {
       if (blocked) return denied();
       step++;
       if (process.connected) process.send({ step });
+      if (item.action === 'request') {
+        const status = await statuses.get(step - 1);
+        message = 'Step ' + step + (status == null
+          ? ' failed. No matching request with a response.'
+          : ' failed. Expected HTTP ' + item.status + ', received ' + status + '.');
+        expect(status).toBe(item.status);
+        continue;
+      }
+      armChecks(step);
       message = 'Step ' + step + ' failed. Check the locator and expected result.';
       await performStep(page, expect.configure({ timeout: 2000 }), item);
     }

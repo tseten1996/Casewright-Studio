@@ -185,6 +185,12 @@ function popupDeclaration(node, promises, popups) {
   if (['page', 'expect', 'test'].includes(name) || promises.has(name) || popups.has(name))
     fail(node, 'Use a distinct popup variable.');
   const init = decl.initializer;
+  let call = init;
+  while (isCall(call) && ts.isPropertyAccessExpression(call.expression)) {
+    if (isId(call.expression.expression, 'page') && isId(call.expression.name, 'waitForRequest'))
+      fail(node, 'Request checks are unsupported in recordings. Import the saved JSON plan instead.');
+    call = call.expression.expression;
+  }
   if (ts.isAwaitExpression(init) && ts.isIdentifier(init.expression)) {
     if (!promises.has(init.expression.text)) fail(node, 'Expected a recorded popup promise.');
     popups.add(name);

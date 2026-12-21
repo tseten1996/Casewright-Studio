@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
+import { runDemo } from '../src/runner.js';
 import { runLocal } from '../src/local-runner.js';
 
 const plan = url => ({
@@ -242,4 +243,50 @@ test('flagged fields and literal placeholders run without saving a local trace',
       expect(saves).toBe(0);
     }
   });
+});
+
+test('reviewed request check catches fast, missing and unexpected responses', async ({ page }) => {
+  await fixture(async ({ target, studio }) => {
+    const input = plan(target + '/form');
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(input));
+    await page.locator('#submit').click();
+    input.steps.pop();
+    await page.locator('[data-trash="2"]').click();
+    await page.locator('#add').click();
+    await page.locator('#action').selectOption('request');
+    await page.locator('#request-method').selectOption('POST');
+    await page.locator('#request-path').fill('/save');
+    await page.locator('#expected-status').fill('201');
+    await page.locator('#submit').click();
+    await expect(page.locator('#steps')).toContainText('POST /save → 201');
+    await expect(page.locator('#run-local')).toBeDisabled();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#run-local')).toBeEnabled();
+    await page.locator('[data-edit="2"]').click();
+    await expect(page.locator('#request-path')).toHaveValue('/save');
+    await page.locator('#expected-status').fill('202');
+    await page.locator('#submit').click();
+    await expect(page.locator('#run-local')).toBeDisabled();
+
+    const check = { action: 'request', method: 'POST', path: '/save', status: 201 };
+    for (const [change, passed] of [[{}, true], [{ status: 202 }, false], [{ method: 'GET' }, false]]) {
+      const result = await runLocal({ ...input, steps: [...input.steps, { ...check, ...change }] },
+        target, new AbortController().signal);
+      expect(result.passed).toBe(passed);
+      if (!passed) expect(result.failedStep).toBe(3);
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
+  });
+});
+
+test('generated TypeScript observes navigation and reports the failing request step', async ({ baseURL }) => {
+  const navigation = { action: 'request', method: 'GET', path: '/demo', status: 200 };
+  const input = { title: 'Demo navigation', url: '/demo', steps: [navigation] };
+  expect((await runDemo(input, baseURL)).passed).toBe(true);
+  input.steps.push({ ...navigation, status: 201 });
+  expect(await runDemo(input, baseURL)).toMatchObject({ passed: false, failedStep: 2 });
 });

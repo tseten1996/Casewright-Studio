@@ -11,10 +11,14 @@ export function sensitive(name, value) {
   );
 }
 
+export function sensitiveSegment(part) {
+  return sensitive(part, part) || /^(session|auth|magic[-_]?link|reset|key|authorization|bearer|credentials?|cookie|session[-_]?id)$/i.test(part);
+}
+
 // Decide before Playwright starts recording, including for assertions and clicks.
 export function traceSkipReason(plan) {
   if (/\[REDACTED\]/i.test(JSON.stringify(plan)) || sensitive('', plan.title.trim()) ||
       plan.steps.some(({ locator, value = '' }) =>
-        sensitive(locator.name, locator.name.trim()) || sensitive('', value.trim())))
+        (locator && sensitive(locator.name, locator.name.trim())) || sensitive('', value.trim())))
     return 'Trace skipped because the plan may contain sensitive data.';
 }
