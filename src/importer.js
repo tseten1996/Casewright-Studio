@@ -392,6 +392,8 @@ function testTitle(call) {
 }
 
 function checkImport(node) {
+  if (ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === '@axe-core/playwright')
+    fail(node, 'Accessibility scans are unsupported on import. Add the scan in the step editor.');
   const clause = node.importClause;
   const named = clause?.namedBindings;
   if (

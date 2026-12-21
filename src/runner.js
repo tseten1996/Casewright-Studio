@@ -105,18 +105,17 @@ function describeFailure(result, cause, browserName) {
   return 'The demo test failed. Check the actions and expected results.';
 }
 
-function summarize(report, code, source, browserName) {
-  const result = report.suites[0]?.specs[0]?.tests[0]?.results[0];
+function summarize(report, code, browserName) {
+  const test = report.suites[0]?.specs[0]?.tests[0];
+  const result = test?.results[0];
   if (!result || report.errors.length)
     throw new Error('Playwright could not complete the demo. Check the installation and time limit.');
   if (code === 0 && result.status === 'passed' && report.stats.expected === 1) {
     return { passed: true, message: 'All demo steps passed.' };
   }
-  // The compiler emits one action or assertion line per step.
-  const lines = source
-    .split('\n')
-    .flatMap((line, i) => (/^\s+(?:await (?:expect|page\.getBy)|expect\((?:await status|sent))/.test(line) ? [i + 1] : []));
-  const step = lines.indexOf(result.error?.location?.line) + 1;
+  // Demo steps run sequentially and stop on failure, including inside multiline scans.
+  const started = test.annotations.findLast(item => item.type === 'demo-step-start');
+  const step = Number(started?.description ?? 0);
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);
   return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause, browserName), cause };
@@ -151,7 +150,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
     } catch {
       throw new Error('Playwright did not produce a readable report. Check the local installation.');
     }
-    const result = summarize(report, code, source, browserName);
+    const result = summarize(report, code, browserName);
     const test = report.suites[0].specs[0].tests[0];
     result.stepChanges = test.annotations
       .filter(item => item.type === 'demo-step')

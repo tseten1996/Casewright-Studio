@@ -70,6 +70,7 @@ export function checkSaveData(plan, requirement = '', notes = '') {
       checkSecret(label + ' path', path);
       continue;
     }
+    if (action === 'accessibility' && !locator) continue;
     checkSecret(label + ' locator', locator.name);
     if (locator.container) checkSecret(label + ' container', locator.container.hasText);
     checkSecret(label + ' value', value);

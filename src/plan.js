@@ -52,6 +52,7 @@ const operations = {
   selectOption: { method: 'selectOption', value: true },
   request: { assertion: true },
   noRequest: { assertion: true },
+  accessibility: { assertion: true },
   url: { assertion: true },
   visible: { method: 'toBeVisible', assertion: true },
   hidden: { method: 'toBeHidden', assertion: true },
@@ -172,7 +173,7 @@ function validateProvenance(input) {
       !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(sessionId) ||
       typeof environment !== 'string' || environment.length > 512 ||
       environment !== recordingEnvironment(environment) ||
-      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) ||
+      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) || action === 'accessibility' ||
       (action === 'url' ? target !== 'page' : ![...roles, 'label', 'text', 'testId'].includes(target)) ||
       !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
     throw new Error('Invalid recording provenance.');
@@ -194,6 +195,15 @@ export function validateStep(input, { allowRedacted = false } = {}) {
     throw new Error('Choose a supported action or assertion.');
   }
   const recorded = Object.hasOwn(input, 'provenance');
+  if (action === 'accessibility') {
+    const scoped = Object.hasOwn(input, 'locator');
+    object(input, 'Accessibility scan', scoped ? ['action', 'locator'] : ['action']);
+    if (!scoped) return { action };
+    const locator = validateLocator(input.locator);
+    checkSecret('Scan target', locator.name);
+    if (sensitiveWorkflowValue(locator.name)) throw new Error('Use a synthetic scan target without secrets.');
+    return { action, locator };
+  }
   if (action === 'url') {
     object(input, 'Page URL check', recorded ? ['action', 'path', 'provenance'] : ['action', 'path']);
     validatePath(input.path);
@@ -354,10 +364,25 @@ function stepArguments(action, value) {
 
 function compileStep({ action, locator, value, path }) {
   if (action === 'url') return `  await expect(page).toHaveURL(url => url.pathname === ${quote(path)});`;
+  if (action === 'accessibility' && !locator)
+    return '  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);';
   const operation = operations[action];
   const { position } = locator;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
   const target = compileLocator(locator) + suffix;
+  // Axe accepts CSS scopes. Mark the strict Playwright match without using page text as CSS.
+  if (action === 'accessibility') return `  {
+    const target = await ${target}.elementHandle();
+    const marker = 'data-axe-' + crypto.randomUUID();
+    try {
+      await target.evaluate((el, attr) => el.setAttribute(attr, ''), marker);
+      const results = await new AxeBuilder({ page }).include('[' + marker + ']').analyze();
+      expect(results.violations).toEqual([]);
+    } finally {
+      await target.evaluate((el, attr) => el.removeAttribute(attr), marker);
+      await target.dispose();
+    }
+  }`;
   const receiver = operation.assertion ? `expect(${target})` : target;
   const args = stepArguments(action, value);
   const argument = action === 'setInputFiles'
@@ -385,6 +410,7 @@ export function compilePlan(input, options) {
   const { title, url, steps, rows } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
   const imports = [
+    ...(steps.some(step => step.action === 'accessibility') ? ["import AxeBuilder from '@axe-core/playwright';"] : []),
     ...(observe ? ["import { demoObserver } from './demo-changes';"] : []),
     steps.some(step => step.action === 'noRequest')
       ? "import { test, expect, type Request } from '@playwright/test';"
@@ -408,7 +434,8 @@ function compileTest(title, url, steps, observe) {
     if (!observe) return lines.push(statement, ...cleanup);
     if (index === -1) return lines.push(statement, ...cleanup, '  await capture(0);');
     // Preserve evidence from a failing step without swallowing its Playwright error.
-    lines.push('  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
+    lines.push(`  test.info().annotations.push({ type: 'demo-step-start', description: '${index + 1}' });`,
+      '  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
       '  } finally {', `    await capture(${index + 1});`, '  }');
   }
   const relative = url === '/demo' && steps.some(step => isRequestCheck(step.action));
@@ -462,6 +489,21 @@ function compileTest(title, url, steps, observe) {
 export async function performStep(page, expect, input) {
   const { action, locator, value, path } = validateStep(input, { allowRedacted: true });
   if (action === 'url') return expect(page).toHaveURL(url => url.pathname === path);
+  if (action === 'accessibility') {
+    const { default: AxeBuilder } = await import('@axe-core/playwright');
+    const builder = new AxeBuilder({ page });
+    if (!locator) return expect((await builder.analyze()).violations).toEqual([]);
+    const target = await resolveLocator(page, locator).elementHandle();
+    const marker = 'data-axe-' + crypto.randomUUID();
+    try {
+      await target.evaluate((el, attr) => el.setAttribute(attr, ''), marker);
+      expect((await builder.include('[' + marker + ']').analyze()).violations).toEqual([]);
+    } finally {
+      await target.evaluate((el, attr) => el.removeAttribute(attr), marker);
+      await target.dispose();
+    }
+    return;
+  }
   const target = resolveLocator(page, locator);
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
