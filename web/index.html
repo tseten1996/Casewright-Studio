@@ -145,6 +145,14 @@
               <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
             </div>
             <p id="how">Approve the plan to run it against both versions of the sample form.</p>
+            <label id="browser-choice">Run browser
+              <select id="run-browser">
+                <option value="chromium">Chromium</option>
+                <option value="firefox">Firefox</option>
+                <option value="webkit">WebKit</option>
+              </select>
+            </label>
+            <p id="browser-limit" hidden>Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.</p>
             <div id="cases">
               <div class="run">
                 <span class="mark good" data-icon="check"></span>

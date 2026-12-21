@@ -1,3 +1,4 @@
+import { launchError } from './browsers.js';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
@@ -173,8 +174,9 @@ async function execute(input, origin, report, captureTrace, replay) {
       if (!page.isClosed()) await once(page, 'close');
       return blocked ? denied() : { passed: true, message: 'Recorder closed.' };
     }
-    return { passed: true, message: 'All local application steps passed in Chromium.' };
+    return { passed: true, message: 'All local application steps passed.' };
   } catch (error) {
+    if (!browser && !blocked) message = launchError('chromium', error.message);
     return blocked ? denied() : { passed: false, failedStep: step, message, cause: failureCause(error) };
   } finally {
     if (captureTrace && !stopping && context) {

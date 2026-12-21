@@ -1,4 +1,4 @@
-# Run the sample in Chromium
+# Run the sample in a browser
 
 The bundled form lets you check whether the generated test can catch a real difference in page behavior. The same TypeScript runs against both versions.
 
@@ -16,7 +16,8 @@ If you already have a compatible Chromium executable, you can set `CHROMIUM_PATH
 
 1. Open the local address printed by the server and load the [sample plan](../examples/sample.json).
 2. Review the steps and assertions. The expected behavior is that a blank submission shows “Enter a license number” and leaves the driver list empty. Approve the plan.
-3. Run the healthy version, then run the faulty version without changing the plan.
+3. Choose **Run browser**. Chromium is the default. To add Firefox and WebKit, run `npx playwright install firefox webkit` in the project root. Both builds in a comparison use the selected browser. The choice applies only to demo runs and stays out of the plan and exported spec.
+4. Run the healthy version, then run the faulty version without changing the plan.
 
 | Build | Alert | Driver rows | Expected test result |
 | --- | --- | --- | --- |
@@ -31,7 +32,7 @@ The [server](../src/server.js) checks that the approval token matches the curren
 
 `runDemo(plan, baseURL, faulty = false)` revalidates the [plan](plan.md) through the compiler. It writes the generated TypeScript and a separate Playwright configuration to a unique directory under the system temporary folder. Selecting the faulty build adds the `X-Casewright-Fixture` header to the browser context. The server uses this header to choose the variant on the initial page request.
 
-The runner launches the installed Playwright CLI directly with one headless Chromium worker, zero test retries and a limited environment. Assertions can wait up to two seconds for the page to match. The test timeout is 12 seconds, Playwright's overall limit is 20 seconds, and the parent stops the CLI after 25 seconds.
+The runner launches the installed Playwright CLI directly with one headless worker for the selected browser, zero test retries and a limited environment. Assertions can wait up to two seconds for the page to match. The test timeout is 12 seconds, Playwright's overall limit is 20 seconds, and the parent stops the CLI after 25 seconds.
 
 On a completed run, the UI receives a pass flag, elapsed milliseconds and a short message. A missing browser or invalid setup raises an error. A failed check returns a test failure. The runner includes a step number when Playwright identifies the source line. It reports numerical count mismatches and withholds raw text, source snippets and file paths.
 
@@ -72,7 +73,7 @@ The local app runner is off by default. Set `CASEWRIGHT_APP_ORIGIN` in the Studi
 
 The [parent](../src/local-runner.js) starts a dedicated Node process with a temporary working directory and a limited set of environment variables. Model settings, approval tokens and project history are excluded. The [worker](../src/local-worker.js) starts a fresh Chromium instance and context. It executes validated locator operations directly using the compiler’s operation table. It never runs imported source, project configuration or generated TypeScript. Exported tests use the receiving project's own Playwright environment and do not inherit these controls.
 
-Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
+Studio refuses Firefox and WebKit for local apps because the worker relies on Chromium launch flags to restrict proxy bypass, DNS resolution and WebRTC traffic. Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
 
 The **Local requests** section lists HTTP requests to the configured origin in start order, including navigation, assets and API calls. Each line shows the step running when the request started, followed by the method, path and HTTP status. Requests before the first step show **Navigation**. A delayed request can appear under a later step than the action that triggered it. **No response** means no status was available when the run ended. Redirects show their original status. Studio excludes blocked destinations, query strings, fragments, headers, cookies and bodies. These details stay out of saved workflow history.
 

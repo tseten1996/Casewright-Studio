@@ -37,7 +37,7 @@ export function checkLocalUrl(url, origin) {
 }
 
 export async function runLocal(input, origin, signal, timeout, traces) {
-  return runWorker(input, origin, signal, { timeout, traces });
+  return { ...await runWorker(input, origin, signal, { timeout, traces }), browser: 'Chromium' };
 }
 
 export async function replayLocal(input, origin, signal, replay) {

@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, expect } from '@playwright/test';
+import { test, expect, firefox, webkit } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
@@ -32,7 +33,8 @@ test('the exported spec matches the preview and catches the faulty build', async
   expect(exported).not.toContain('demoObserver');
   const healthy = page.waitForResponse('**/api/run');
   await page.locator('#good').click();
-  const { stepChanges } = await (await healthy).json();
+  const { stepChanges, browser } = await (await healthy).json();
+  expect(browser).toBe('Chromium');
   expect(stepChanges.map(item => item.step)).toEqual([1, 2, 3, 4, 5]);
   expect(stepChanges[0]).toMatchObject({
     changes: [{ kind: 'alert', before: '', after: 'Enter a license number' }],
@@ -1585,3 +1587,23 @@ test('edit and review a container before export', async ({ page }) => {
   await approve(page);
   expect(await download(page, 'Export test')).toContain('getByRole("row").filter({ hasText: "Apple" }).getByTestId("edit")');
 });
+
+for (const [engine, label] of [[firefox, 'Firefox'], [webkit, 'WebKit']]) {
+  test('approved demo reports ' + label + ' or explains how to install it', async ({ page }) => {
+    await page.goto('/');
+    const choice = page.getByLabel('Run browser');
+    await expect(choice).toHaveValue('chromium');
+    await choice.selectOption(engine.name());
+    await expect(page.locator('#good')).toBeDisabled();
+    await approve(page);
+    await page.locator('#good').click();
+    const report = page.locator('#report');
+    if (existsSync(engine.executablePath())) {
+      await expect(report).toContainText(/Healthy · Passed/, { timeout: 28000 });
+      await expect(report).toContainText(label);
+    } else {
+      await expect(report).toContainText(label + ' is not installed', { timeout: 28000 });
+      await expect(report).toContainText('npx playwright install ' + engine.name());
+    }
+  });
+}

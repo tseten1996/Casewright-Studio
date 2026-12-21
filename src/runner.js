@@ -1,3 +1,4 @@
+import { browserLabel, launchError } from './browsers.js';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,10 +10,8 @@ import { traceSkipReason } from './sensitive.js';
 import { compilePlan } from './plan.js';
 
 const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
-const installHint =
-  'Chromium could not launch. Run npx playwright install chromium or set CHROMIUM_PATH to a local Chromium executable.';
 
-function config(baseURL, faulty, skipTrace) {
+function config(baseURL, faulty, skipTrace, browserName) {
   return {
     testDir: '.',
     testMatch: 'demo.spec.ts',
@@ -26,12 +25,12 @@ function config(baseURL, faulty, skipTrace) {
     expect: { timeout: 2_000 },
     use: {
       baseURL,
-      browserName: 'chromium',
+      browserName,
       headless: true,
       actionTimeout: 4_000,
       navigationTimeout: 5_000,
       serviceWorkers: 'block',
-      launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
+      launchOptions: browserName === 'chromium' ? { executablePath: process.env.CHROMIUM_PATH } : {},
       extraHTTPHeaders: faulty ? { 'X-Casewright-Fixture': 'faulty' } : {},
       trace: skipTrace ? 'off' : { mode: 'on', sources: false },
       screenshot: 'off',
@@ -75,11 +74,11 @@ function execute(cwd) {
 }
 
 // Never return snippets, paths, locators or text copied from the reporter.
-function describeFailure(result, cause) {
+function describeFailure(result, cause, browserName) {
   const message = stripVTControlCharacters(result.error?.message ?? '');
   // A locator or expected value in the call log can itself contain error names.
   const [heading] = message.split('\n', 1);
-  if (heading.startsWith('Error: browserType.launch:')) throw new Error(installHint);
+  if (heading.startsWith('Error: browserType.launch:')) throw new Error(launchError(browserName, heading));
   if (cause === 'target not found') return 'No element matched the locator.';
   if (cause === 'target not unique')
     return 'The locator matched multiple elements. Choose a more specific target.';
@@ -99,18 +98,18 @@ function describeFailure(result, cause) {
   if (heading.includes('toBeEmpty')) return 'The expected element was not empty.';
   if (heading.includes('not.toBeChecked')) return 'The control was still checked.';
   if (heading.includes('toBeChecked')) return 'The expected control was not checked.';
-  if (heading.includes('page.goto')) return 'Chromium could not open the local demo.';
+  if (heading.includes('page.goto')) return browserLabel(browserName) + ' could not open the local demo.';
   if (result.status === 'timedOut' || heading.includes('Timeout'))
     return 'A step timed out. Check the locator and whether the control is ready.';
   return 'The demo test failed. Check the actions and expected results.';
 }
 
-function summarize(report, code, source) {
+function summarize(report, code, source, browserName) {
   const result = report.suites[0]?.specs[0]?.tests[0]?.results[0];
   if (!result || report.errors.length)
     throw new Error('Playwright could not complete the demo. Check the installation and time limit.');
   if (code === 0 && result.status === 'passed' && report.stats.expected === 1) {
-    return { passed: true, message: 'All demo steps passed in Chromium.' };
+    return { passed: true, message: 'All demo steps passed.' };
   }
   // The compiler emits one action or assertion line per step.
   const lines = source
@@ -119,10 +118,11 @@ function summarize(report, code, source) {
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);
-  return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause), cause };
+  return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause, browserName), cause };
 }
 
-export async function runDemo(plan, baseURL, faulty = false, traces) {
+export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium') {
+  const browser = browserLabel(browserName);
   if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
   const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
   if (!port || Number(port) > 65535)
@@ -141,7 +141,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),
-      'module.exports = ' + JSON.stringify(config(baseURL, faulty, skipTrace)),
+      'module.exports = ' + JSON.stringify(config(baseURL, faulty, skipTrace, browserName)),
     );
     const code = await execute(cwd);
     let report;
@@ -150,7 +150,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     } catch {
       throw new Error('Playwright did not produce a readable report. Check the local installation.');
     }
-    const result = summarize(report, code, source);
+    const result = summarize(report, code, source, browserName);
     const test = report.suites[0].specs[0].tests[0];
     result.stepChanges = test.annotations
       .filter(item => item.type === 'demo-step')
@@ -159,7 +159,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     const trace = attachments.find(item => item.name === 'trace');
     if (skipTrace) result.traceSkipReason = skipTrace;
     else if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
-    return { ...result, durationMs: Math.round(performance.now() - start) };
+    return { ...result, browser, durationMs: Math.round(performance.now() - start) };
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   }

@@ -383,6 +383,10 @@ function sync() {
   $('filename').textContent = fileName(plan().title) + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
   const local = info?.target && (plan().url === info.target || plan().url.startsWith(info.target + '/'));
+  $('browser-choice').hidden = !demo && !local;
+  $('browser-limit').hidden = !local;
+  if (local) $('run-browser').value = 'chromium';
+  $('run-browser').disabled = busy || !demo;
   $('replay').hidden = !demo && !local;
   $('replay').disabled = !approved || busy;
   $('run-local').hidden = !local;
@@ -1607,6 +1611,7 @@ function showComparison(result, data) {
   const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
     ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + runMessage(run);
   result.textContent = [
+    data.browser,
     describe('Healthy', data.healthy),
     describe('Faulty', data.faulty),
     data.advice,
@@ -1652,7 +1657,7 @@ function showComparison(result, data) {
 }
 
 $('run-local').onclick = () => {
-  const input = { plan: plan(), token, confirm: true };
+  const input = { plan: plan(), token, confirm: true, browser: $('run-browser').value };
   dialog(
     'Run against this local app?',
     '<code id="run-target"></code><p>This can change application data. Use a disposable test environment. Cancelling cannot undo actions already taken.</p>' +
@@ -1693,7 +1698,7 @@ async function runApplication(input) {
     showDetails(data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
-      ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + runMessage(data);
+      ' · ' + (data.durationMs / 1000).toFixed(1) + 's · ' + data.browser + '\n' + runMessage(data);
     if (data.requests.length) {
       const lines = data.requests.map(({ method, path, status, step }) =>
         (step === null ? 'Navigation' : 'Step ' + step) + ' · ' +
@@ -1717,6 +1722,7 @@ async function runApplication(input) {
 async function run(faulty, compare = false) {
   if (!token || busy) return;
   const current = version,
+    browser = $('run-browser').value,
     target = compare ? 'Both builds' : faulty ? 'Faulty' : 'Healthy',
     button = $(compare ? 'compare' : faulty ? 'bad' : 'good'),
     original = button.innerHTML;
@@ -1725,7 +1731,7 @@ async function run(faulty, compare = false) {
   button.textContent = 'Running…';
   const result = document.createElement('div');
   result.className = 'result';
-  result.textContent = target + ' · Launching Chromium…';
+  result.textContent = target + ' · Launching ' + $('run-browser').selectedOptions[0].text + '…';
   if (compare) {
     $('report').replaceChildren();
     $('comparison-actions').replaceChildren();
@@ -1735,8 +1741,8 @@ async function run(faulty, compare = false) {
   $('report').focus();
   try {
     const data = compare
-      ? await api('/api/compare', { plan: plan(), token })
-      : await api('/api/run', { plan: plan(), token, faulty });
+      ? await api('/api/compare', { plan: plan(), token, browser })
+      : await api('/api/run', { plan: plan(), token, faulty, browser });
     if (current !== version) return;
     showDetails(data);
     if (compare) return showComparison(result, data);
@@ -1747,7 +1753,7 @@ async function run(faulty, compare = false) {
       (data.passed ? 'Passed' : 'Failed') +
       ' · ' +
       (data.durationMs / 1000).toFixed(1) +
-      's\n' +
+      's · ' + data.browser + '\n' +
       runMessage(data);
     if (!faulty) offerChecks(data.suggestions);
     showTrace(result, data);

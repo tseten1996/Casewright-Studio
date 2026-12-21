@@ -158,6 +158,10 @@ test('comparison and revision require the exact approved demo and real compariso
     { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
   ] };
   const { token } = await post('/api/approve', { plan, reviewed: true });
+  await post('/api/run', { plan, browser: 'firefox' }, 403);
+  for (const path of ['/api/run', '/api/compare'])
+    for (const browser of ['constructor', ['chromium'], null])
+      await post(path, { plan, token, browser }, 400);
   await post('/api/compare', { plan }, 403);
   await post('/api/compare', { plan: { ...plan, title: 'Edit' }, token }, 403);
   await post('/api/revise', { plan, token, consent: true, missed: true }, 403);
@@ -200,6 +204,11 @@ test('app execution requires configuration, an exact approved plan and separate 
   const first = await post('/api/local-confirm', input);
   const second = await post('/api/local-confirm', input);
   assert.notEqual(first.confirmation, second.confirmation);
+  for (const browser of ['firefox', 'webkit']) {
+    await post('/api/local-confirm', { ...input, browser }, 400);
+    const refused = await post('/api/local', { ...input, ...second, browser }, 400);
+    assert.match(refused.error, /proxy, DNS and WebRTC/);
+  }
   await post('/api/local', { ...input, ...first }, 403);
   await post('/api/local', { plan, token }, 403);
   await post('/api/local', { plan, token, confirm: 'true' }, 403);
