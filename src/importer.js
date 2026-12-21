@@ -30,9 +30,12 @@ const assertions = new Map([
   ['toHaveCount', 'count'],
   ['toBeChecked', 'checked'],
   ['toBeEmpty', 'empty'],
+  ['not.toHaveText', 'notText'],
+  ['not.toHaveValue', 'notValue'],
+  ['not.toHaveCount', 'notCount'],
   ['not.toBeChecked', 'unchecked'],
 ]);
-const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count']);
+const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count', 'notText', 'notValue', 'notCount']);
 const isId = (node, name) => ts.isIdentifier(node) && node.text === name;
 const isCall = (node) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments;
 
@@ -233,10 +236,10 @@ function reviewScope(target, popups) {
 
 function stepFrom(call, warnings, popups) {
   let { receiver, method, args } = call;
-  if (method === 'toBeChecked' && ts.isPropertyAccessExpression(receiver) &&
+  if (assertions.has('not.' + method) && ts.isPropertyAccessExpression(receiver) &&
       !receiver.questionDotToken && isId(receiver.name, 'not')) {
     receiver = receiver.expression;
-    method = 'not.toBeChecked';
+    method = 'not.' + method;
   }
   const asserting = isCall(receiver) && isId(receiver.expression, 'expect');
   if (asserting && receiver.arguments.length !== 1) fail(receiver, 'Expected one assertion target.');
@@ -301,7 +304,7 @@ function checkedStep(receiver, method, args, asserting, target, warnings, review
     warnings.add('Converted a substring check to a full text check. Verify the complete expected text.');
   }
   const arg = args[0];
-  if (action === 'count') {
+  if (action === 'count' || action === 'notCount') {
     if (!ts.isNumericLiteral(arg) || !/^\d+$/.test(arg.text) || !Number.isSafeInteger(Number(arg.text))) {
       fail(arg, 'Use a nonnegative whole number for a count.');
     }
@@ -309,8 +312,9 @@ function checkedStep(receiver, method, args, asserting, target, warnings, review
   }
   let value = literal(arg);
   if (action === 'press' && !supportedKey(value)) fail(arg, 'Unsupported key.');
-  if (!value.trim() && !['fill', 'value'].includes(action)) fail(arg, 'Expected a nonblank value.');
-  if (['fill', 'value'].includes(action) && value && sensitive(locator.name, value)) {
+  const fieldValue = ['fill', 'value', 'notValue'].includes(action);
+  if (!value.trim() && !fieldValue) fail(arg, 'Expected a nonblank value.');
+  if (fieldValue && value && sensitive(locator.name, value)) {
     value = '[REDACTED]';
     warnings.add('Replace masked values with synthetic test data before approval.');
   }

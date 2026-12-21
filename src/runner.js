@@ -82,6 +82,9 @@ function describeFailure(result, cause) {
   if (cause === 'target not found') return 'No element matched the locator.';
   if (cause === 'target not unique')
     return 'The locator matched multiple elements. Choose a more specific target.';
+  if (heading.includes('not.toHaveCount')) return 'The number of matching elements equaled the excluded count.';
+  if (heading.includes('not.toHaveText')) return 'The element matched the excluded text.';
+  if (heading.includes('not.toHaveValue')) return 'The field matched the excluded value.';
   if (heading.includes('toHaveCount')) {
     const counts = /^Expected(?: count)?: +(\d+)\r?\nReceived(?: count)?: +(\d+)$/m.exec(message);
     if (counts) return `Expected ${counts[1]} matching elements, received ${counts[2]}.`;

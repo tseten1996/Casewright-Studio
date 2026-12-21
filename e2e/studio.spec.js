@@ -1386,3 +1386,21 @@ test('replay inserts a complete recording in order and requires fresh approval',
     server.close();
   }
 });
+
+test('editing negated checks previews .not and keeps the plan in draft', async ({ page }) => {
+  await page.goto('/');
+  for (const [action, role, value, code] of [
+    ['notText', 'alert', 'Saved', '.not.toHaveText("Saved")'],
+    ['notValue', 'textbox', '', '.not.toHaveValue("")'],
+    ['notCount', 'listitem', '1', '.not.toHaveCount(1)'],
+  ]) {
+    await page.locator('#add').click();
+    await page.locator('#action').selectOption(action);
+    await page.locator('#role').selectOption(role);
+    await page.locator('#value').fill(value);
+    await page.locator('#submit').click();
+    await expect(page.locator('#preview')).toContainText(code);
+  }
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+});
