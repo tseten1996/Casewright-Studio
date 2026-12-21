@@ -434,7 +434,8 @@ function compileTest(title, url, steps, observe) {
     if (!observe) return lines.push(statement, ...cleanup);
     if (index === -1) return lines.push(statement, ...cleanup, '  await capture(0);');
     // Preserve evidence from a failing step without swallowing its Playwright error.
-    lines.push('  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
+    lines.push(`  test.info().annotations.push({ type: 'demo-step-start', description: '${index + 1}' });`,
+      '  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
       '  } finally {', `    await capture(${index + 1});`, '  }');
   }
   const relative = url === '/demo' && steps.some(step => isRequestCheck(step.action));

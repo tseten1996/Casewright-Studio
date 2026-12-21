@@ -134,6 +134,6 @@ Choose **Accessibility scan** after the page reaches the state you want to revie
 {"action":"accessibility","locator":{"by":"role","role":"dialog","name":"Checkout"}}
 ```
 
-A scoped scan requires a single match. The test temporarily marks that element with a random data attribute for axe and removes it after scanning. The assertion fails if axe reports any violations. Passing automated checks still leaves accessibility questions for manual review.
+A scoped scan requires a single match outside shadow roots. Playwright can locate elements inside open shadow roots, but the CSS selector used to scope axe cannot reach them. Choose **Whole page** or scope the scan to the shadow host instead. The test temporarily marks that element with a random data attribute for axe and removes it after scanning. The assertion fails if axe reports any violations. Passing automated checks still leaves accessibility questions for manual review.
 
 Install `@axe-core/playwright` in the receiving Playwright project with `npm install --save-dev @axe-core/playwright`. The recording importer reports unsupported axe statements by line number. Add the scan manually after importing the other steps.
