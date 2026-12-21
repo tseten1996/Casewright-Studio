@@ -106,10 +106,10 @@ function summarize(report, code, source) {
   if (code === 0 && result.status === 'passed' && report.stats.expected === 1) {
     return { passed: true, message: 'All demo steps passed in Chromium.' };
   }
-  // The compiler emits a single await per step, preceded by page.goto.
+  // The compiler emits one action or assertion line per step.
   const lines = source
     .split('\n')
-    .flatMap((line, i) => (/^  await (?:expect|page\.getBy)/.test(line) ? [i + 1] : []));
+    .flatMap((line, i) => (/^  (?:await (?:expect|page\.getBy)|expect\(await status)/.test(line) ? [i + 1] : []));
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);

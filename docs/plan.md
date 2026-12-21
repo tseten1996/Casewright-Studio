@@ -35,7 +35,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
 | `steps[].action` | One operation from the table below. |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
-| `steps[].locator` | One supported locator. |
+| `steps[].locator` | One supported locator except for request checks. |
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 
@@ -60,6 +60,18 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `checked` | Omit | `toBeChecked()` |
 
 The last five operations are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
+
+## Request status
+
+Choose **Request status** immediately after the action that sends the request. For example, after clicking Save, add this assertion.
+
+```json
+{"action":"request","method":"POST","path":"/api/items","status":201}
+```
+
+Studio starts waiting before the preceding step. Consecutive request checks share that trigger. Checks at the start watch navigation. The first request within four seconds that matches the start origin, method and exact pathname must receive the expected status. Query strings on actual requests are ignored. Background requests can match too, so choose a distinctive endpoint.
+
+Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS and an integer status from 100 to 599. Use a plain path beginning with one slash, with ASCII letters, digits, slashes, dots, underscores, hyphens or tildes. Omit credentials, sensitive segments, dot segments, escapes, queries and fragments. The local runner still blocks redirects. To reopen these checks, import the JSON plan. The recording importer flags the generated request wait by line number.
 
 ## Locators
 
