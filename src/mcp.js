@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
-import { readSavedWorkflows } from './projects.js';
+import { knowledgePlan, readSavedWorkflows } from './projects.js';
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
@@ -12,6 +12,34 @@ function read(ref) {
   } catch {
     return { isError: true, content: [{ type: 'text', text: 'Saved data unavailable. Open Studio and list workflows again.' }] };
   }
+}
+
+async function propose({ plan }) {
+  const error = text => ({ isError: true, content: [{ type: 'text', text }] });
+  let body;
+  try {
+    body = JSON.stringify({ plan: knowledgePlan(plan) });
+  } catch (cause) {
+    return error('Invalid proposal: ' + cause.message);
+  }
+  if (Buffer.byteLength(body) > 256 * 1024) return error('Proposal exceeds 256 KiB.');
+  const port = Number(process.env.PORT || 4317);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return error('Invalid Studio port.');
+  const origin = 'http://127.0.0.1:' + port;
+  try {
+    const response = await fetch(origin + '/api/proposals', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { origin, 'Content-Type': 'application/json', 'X-Casewright': 'studio' },
+      body,
+    });
+    if (response.status === 409) return error('A proposal is pending. Open Studio before trying again.');
+    if (response.status === 400) return error('Studio rejected the plan. Check for sensitive data.');
+    if (response.status === 202 && (await response.json()).queued === true)
+      return { content: [{ type: 'text', text: 'Draft queued for human review in Studio.' }] };
+  } catch {
+    // Never forward arbitrary local server responses to the client.
+  }
+  return error('Could not queue the draft. Check that Studio is running on the configured PORT.');
 }
 
 serveStdio(() => {
@@ -32,5 +60,12 @@ serveStdio(() => {
     }),
     annotations,
   }, read);
+  server.registerTool('propose_plan', {
+    description: 'Queue a complete Studio plan (title, url, steps ending with an assertion) as an unsaved draft for human review. Use synthetic data only.',
+    inputSchema: z.strictObject({ plan: z.strictObject({
+      title: z.string(), url: z.string(), steps: z.array(z.unknown()).min(1).max(80),
+    }) }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  }, propose);
   return server;
 });

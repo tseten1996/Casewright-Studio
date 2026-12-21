@@ -1679,6 +1679,37 @@ async function run(faulty, compare = false) {
     sync();
   }
 }
+
+// Keep a claimed proposal in this tab if a dialog or run started during the request.
+let pendingProposal;
+function editorAvailable() {
+  return !document.hidden && !busy && !submitting && !$('dialog').open &&
+    !$('record-status').classList.contains('active');
+}
+
+async function checkProposals() {
+  try {
+    if (!editorAvailable()) return;
+    pendingProposal ??= (await api('/api/proposals/take', {})).plan;
+    if (!pendingProposal || !editorAvailable()) return;
+    const draft = pendingProposal;
+    pendingProposal = undefined;
+    const open = () => load(draft, '', ['Proposed by an agent. Review every step before approval.']);
+    if (library.dirty()) {
+      dialog('Load the agent’s draft?',
+        '<p>This replaces the current plan and resets approval.</p>' +
+        '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>',
+        'Load draft', open);
+    } else {
+      open();
+    }
+  } catch {
+    // Studio may be temporarily offline. Retry without interrupting editing.
+  } finally {
+    setTimeout(checkProposals, 2000);
+  }
+}
+
 $('compare').onclick = () => run(false, true);
 $('bad').onclick = () => run(true);
 $('good').onclick = () => run(false);
@@ -1688,6 +1719,7 @@ try {
   $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
   example();
   refreshWorkflows();
+  checkProposals();
 } catch {
   $('preview').textContent = 'Start the local server with npm start and refresh this page.';
 }

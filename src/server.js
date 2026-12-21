@@ -4,7 +4,7 @@ import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
-import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
+import { knowledgePlan, openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
 import { traceStore } from './traces.js';
@@ -69,6 +69,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const selection = picker();
   let recording;
   let planning = false;
+  let proposal;
   const server = http.createServer(async (req, res) => {
     const address = server.address();
     if (!address) return res.end();
@@ -131,6 +132,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/proposals') {
+        if (Object.keys(data).length !== 1) fail('Send only a plan.');
+        const plan = knowledgePlan(data.plan);
+        if (proposal) fail('A proposal is waiting for Studio.', 409);
+        proposal = plan;
+        return send({ queued: true }, 202);
+      }
+      if (path === '/api/proposals/take') {
+        const plan = proposal;
+        proposal = undefined;
+        return send({ plan });
+      }
       if (path === '/api/picker') return send(await selection.open(data.url, base, target));
       if (path === '/api/picker/finish') return send(await selection.finish(data));
       async function savePlans(plans, approval) {

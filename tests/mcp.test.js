@@ -21,8 +21,8 @@ test('stdio tools read only validated current plans and never initialize or writ
     command: process.execPath, args: ['src/mcp.js'], env: { CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
   }));
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_workflows', 'read_plan']);
-  assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_workflows', 'propose_plan', 'read_plan']);
+  for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, tool.name !== 'propose_plan');
   const list = () => client.callTool({ name: 'list_workflows', arguments: {} });
   const read = ref => client.callTool({ name: 'read_plan', arguments: ref });
   assert.equal((await list()).isError, true);
