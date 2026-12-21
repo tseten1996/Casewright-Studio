@@ -1160,15 +1160,22 @@ test('healthy run offers multiple checks and adds only the selected one as a dra
   await page.goto('/');
   for (const step of [5, 3])
     await page.getByRole('button', { name: 'Delete step ' + step }).click();
+  await page.locator('[data-edit="1"]').click();
+  await page.locator('#action').selectOption('noRequest');
+  await page.locator('#request-method').selectOption('POST');
+  await page.locator('#request-path').fill('/demo');
+  await page.locator('#submit').click();
   await approve(page);
   await page.locator('#good').click();
   await page.getByRole('button', { name: 'Review missing checks' }).click();
   await expect(page.locator('#content input:checked')).toHaveCount(0);
   await expect(page.getByLabel(/List item count/)).toBeVisible();
-  await page.getByLabel(/Alert text equals/).check();
+  await page.getByLabel(/After step 2 · Alert text equals/).check();
   await page.getByText('Add to draft', { exact: true }).click();
   await expect(page.locator('#steps li')).toHaveCount(4);
-  await expect(page.locator('#steps li').nth(1)).toContainText('Enter a license number');
+  await expect(page.locator('#steps li').nth(1)).toContainText('POST /demo · not sent');
+  await expect(page.locator('#steps li').nth(2)).toContainText('Enter a license number');
+  await expect(page.locator('#preview')).toContainText(/page.on\('request'.*?\.click\(\).*?page.off\('request'/s);
   await expect(page.locator('#preview')).toContainText('toHaveText');
   await expect(page.locator('#preview')).not.toContainText('toHaveCount');
   await expect(page.locator('#badge')).toHaveText('Draft');

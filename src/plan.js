@@ -208,8 +208,12 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   return step;
 }
 
+export function isAssertion(step) {
+  return Boolean(operations[step.action].assertion);
+}
+
 export function expectedOutcome(plan) {
-  return plan.steps.filter(step => operations[step.action].assertion);
+  return plan.steps.filter(isAssertion);
 }
 
 export function validatePlan(input, { allowRedacted = false } = {}) {
@@ -227,7 +231,7 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
       throw new Error(`Step ${i + 1}: ${error.message}`);
     }
   }
-  if (!operations[steps.at(-1).action].assertion) {
+  if (!isAssertion(steps.at(-1))) {
     throw new Error('End the plan with an assertion that checks the expected outcome.');
   }
   return { title, url, steps };

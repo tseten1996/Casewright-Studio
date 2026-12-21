@@ -55,3 +55,27 @@ test('custom plans get distinct observed checks at their original steps', () => 
     { ...rejection, changes, listCounts: [{ name: 'Drivers', count: 'private' }] },
   ] }), []);
 });
+
+test('suggestions follow the entire request group attached to the click', () => {
+  const plan = { ...sample, steps: [
+    sample.steps[0],
+    { action: 'noRequest', method: 'POST', path: '/demo' },
+    { action: 'request', method: 'GET', path: '/drivers', status: 200 },
+    sample.steps[1],
+  ] };
+  assert.deepEqual(suggestedChecks(plan, healthy), [
+    { afterStep: 3, assertion: sample.steps[2] },
+    { afterStep: 3, assertion: sample.steps[4] },
+  ]);
+});
+
+test('a count before submission does not verify the outcome of the click', () => {
+  const plan = { ...sample, steps: [sample.steps[4], sample.steps[0], sample.steps[1]] };
+  const run = { passed: true, stepChanges: [{ ...rejection, step: 2 }] };
+  assert.deepEqual(suggestedChecks(plan, run), [
+    { afterStep: 2, assertion: sample.steps[2] },
+    { afterStep: 2, assertion: sample.steps[4] },
+  ]);
+  plan.steps.push(sample.steps[4]);
+  assert.deepEqual(suggestedChecks(plan, run), [{ afterStep: 2, assertion: sample.steps[2] }]);
+});

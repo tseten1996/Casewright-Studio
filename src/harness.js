@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import sample from '../examples/sample.json' with { type: 'json' };
+import { isAssertion, requestChecks } from './plan.js';
 import { runDemo } from './runner.js';
 import { comparisonObservation } from './observations.js';
 
@@ -25,7 +26,15 @@ export function suggestedChecks(plan, healthy) {
     const locator = { by: 'role', role, name: '' };
     const matches = step => step.action === action && step.value === value &&
       isDeepStrictEqual(step.locator, locator);
-    if (plan.steps.some(matches) || suggestions.some(item => matches(item.assertion))) return;
+    // Keep the listener group adjacent to its trigger, just as compilePlan expects.
+    for (const index of requestChecks(plan.steps, afterStep)) afterStep = index + 1;
+
+    // Only assertions between the same two actions verify this outcome.
+    let start = afterStep, end = afterStep;
+    while (start > 0 && isAssertion(plan.steps[start - 1])) start--;
+    while (end < plan.steps.length && isAssertion(plan.steps[end])) end++;
+    if (plan.steps.slice(start, end).some(matches) ||
+        suggestions.some(item => item.afterStep >= start && item.afterStep <= end && matches(item.assertion))) return;
     suggestions.push({ afterStep, assertion: { action, locator, value } });
   }
 
