@@ -73,6 +73,23 @@ test('the exported spec matches the preview and catches the faulty build', async
   await expect(page.locator('#report')).toBeEmpty();
 });
 
+test('a hidden check passes for an absent row and fails for a visible row', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-edit="4"]').click();
+  await page.locator('#action').selectOption('hidden');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps li').last()).toContainText('Is hidden');
+  await expect(page.locator('#good')).toBeDisabled();
+  await approve(page);
+  expect(await download(page, 'Export test')).toContain('getByRole("listitem")).toBeHidden()');
+  await page.locator('#good').click();
+  await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
+  await page.locator('#bad').click();
+  await expect(page.locator('#report')).toContainText('Step 5 failed. The element was still visible.', {
+    timeout: 28000,
+  });
+});
+
 test('a codegen import can be extended and saved, then reopened without approval', async ({ page }) => {
   await page.goto('/');
   await page.locator('#open').click();
