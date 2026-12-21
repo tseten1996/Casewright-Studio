@@ -56,6 +56,7 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `uncheck` | Omit | `uncheck()` |
 | `selectOption` | One nonblank option value or label | `selectOption(value)` |
 | `visible` | Omit | `toBeVisible()` |
+| `hidden` | Omit | `toBeHidden()` passes if the element is hidden or absent. |
 | `text` | Nonblank expected text | `toHaveText(value)` |
 | `value` | Expected form control value, possibly empty | `toHaveValue(value)` |
 | `count` | Decimal digits such as `"0"` within the JavaScript safe integer range | `toHaveCount(number)` |

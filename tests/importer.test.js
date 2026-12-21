@@ -225,6 +225,15 @@ test('reports unsupported actions inside rejected test wrappers', () => {
   assert.throws(() => parseRecording(source), /^Error: Line 1:.*\nLine 2:.*\nLine 3:/);
 });
 
+test('hidden checks import and compile without a value', () => {
+  const { steps } = parseRecording("await expect(page.getByTestId('spinner')).toBeHidden();");
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].action, 'hidden');
+  assert.throws(() => validateStep({ ...steps[0], value: 'true' }));
+  const spec = compilePlan({ title: 'Loading finished', url: '/demo', steps });
+  assert.ok(spec.includes('await expect(page.getByTestId("spinner")).toBeHidden();'));
+});
+
 test('snapshot notes retain source positions without retaining page data', () => {
   const source = "await expect(page.locator('body')).toMatchAriaSnapshot('NOT_PUBLIC');";
   const parsed = parseRecording(source.repeat(2));
@@ -239,6 +248,7 @@ test('snapshot notes retain source positions without retaining page data', () =>
 test('recorder assertions reject expressions, optional chains and extra arguments', () => {
   for (const assertion of [
     'toBeEmpty(getSecret())',
+    'toBeHidden(getSecret())',
     'not.toBeChecked(true)',
     '?.not.toBeChecked()',
     'not.not.toBeChecked()',

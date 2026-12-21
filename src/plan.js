@@ -53,6 +53,7 @@ const operations = {
   request: { assertion: true },
   noRequest: { assertion: true },
   visible: { method: 'toBeVisible', assertion: true },
+  hidden: { method: 'toBeHidden', assertion: true },
   text: { method: 'toHaveText', assertion: true, value: true },
   value: { method: 'toHaveValue', assertion: true, value: true },
   count: { method: 'toHaveCount', assertion: true, value: true },

@@ -23,6 +23,7 @@ const actions = new Map([
 ]);
 const assertions = new Map([
   ['toBeVisible', 'visible'],
+  ['toBeHidden', 'hidden'],
   ['toHaveText', 'text'],
   ['toContainText', 'text'],
   ['toHaveValue', 'value'],

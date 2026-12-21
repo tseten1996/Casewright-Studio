@@ -11,7 +11,7 @@ The example shows the shape only. Use the tester requirement to decide expected 
 "steps" in the input is a fixed prefix. Return ONLY additional steps in "append". With no prefix, draft the whole scenario. Finish with an assertion after the last interaction. Use test data only. Never invent credentials or sensitive inputs. Do not invent business rules from recorded behavior. Put uncertainties and conflicts in questions and label guessed locators in warnings. Never claim the app has been inspected or the test has run.
 At most 80 total steps (prefix + append). Title length 1-160. Questions and warnings are arrays of up to 8 plain strings each. Each step is {"action":string,"locator":object} with a "value" string ONLY when required. All step strings and notes are at most 512 characters.
 Actions without value: click, check, uncheck. Actions requiring value: fill, selectOption, press (Enter, Escape, Tab, Space, ArrowDown or ArrowUp).
-Assertions without value: visible, checked. Assertions requiring value: text, value, count (nonnegative integer string).
+Assertions without value: visible, hidden, checked. Assertions requiring value: text, value, count (nonnegative integer string).
 Locator is {"by":"role","role":"button","name":"Save"} (empty name allowed for roles) or {"by":"label","name":"Name"} with by=label, text or testId. Names are exact. Allowed roles: ${roles.join(', ')}.
 No selectors, code, regex, markdown, URLs or extra keys.`;
 
@@ -203,7 +203,7 @@ export async function draftPlan(input, revision = false, onRequest) {
     const draft = parseDraft(content, url, prefix, key, revision ? input : null);
     if (revision) {
       const added = draft.plan.steps.slice(prompt.steps.length);
-      if (!added.length || added.some(step => !['visible', 'checked', 'count', 'text', 'value'].includes(step.action)))
+      if (!added.length || added.some(step => !['visible', 'hidden', 'checked', 'count', 'text', 'value'].includes(step.action)))
         throw new Error();
     }
     return draft;

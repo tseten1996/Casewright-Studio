@@ -51,6 +51,7 @@ const actions = {
   request: 'Request status',
   noRequest: 'Request not sent',
   visible: 'Is visible',
+  hidden: 'Is hidden',
   text: 'Has text',
   value: 'Has value',
   count: 'Has count',
@@ -59,7 +60,7 @@ const actions = {
   empty: 'Is empty',
 };
 const requestActions = ['request', 'noRequest'];
-const checks = [...requestActions, 'visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
+const checks = [...requestActions, 'visible', 'hidden', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
 const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,

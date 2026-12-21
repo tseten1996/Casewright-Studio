@@ -90,6 +90,7 @@ function describeFailure(result, cause) {
   if (heading.includes('toHaveText')) return 'The element did not match the expected text.';
   if (heading.includes('toHaveValue')) return 'The field did not match the expected value.';
   if (heading.includes('toBeVisible')) return 'The expected element was not visible.';
+  if (heading.includes('toBeHidden')) return 'The element was still visible.';
   if (heading.includes('toBeEmpty')) return 'The expected element was not empty.';
   if (heading.includes('not.toBeChecked')) return 'The control was still checked.';
   if (heading.includes('toBeChecked')) return 'The expected control was not checked.';
