@@ -124,9 +124,10 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       await run();
       const result = await (await response).json();
       expect(result.requests).toEqual([
-        { method: 'GET', path: '/form', status: 200 },
-        { method: 'POST', path: '/save', status: 201 },
-        { method: 'GET', path: '[redacted]', status: 404 },
+        { method: 'GET', path: '/form', step: null, status: 200 },
+        { method: 'POST', path: '/save', step: 2, status: 201 },
+        // This follow-up waits for /save and can start during the next step.
+        { method: 'GET', path: '[redacted]', step: expect.any(Number), status: 404 },
       ]);
       expect(JSON.stringify(result)).not.toContain('private');
       await expect(page.locator('#report .ok')).toHaveCount(i, { timeout: 12000 });
@@ -135,7 +136,9 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       expect(trace.headers()['content-type']).toBe('application/zip');
       expect((await trace.body()).includes(Buffer.from('trace.trace'))).toBe(true);
     }
-    await expect(page.locator('#report .ok').last()).toContainText('POST /save · 201');
+    const requests = page.locator('#report .ok').last();
+    await expect(requests).toContainText('Navigation · GET /form · 200');
+    await expect(requests).toContainText('Step 2 · POST /save · 201');
     expect(visits.filter(url => url === '/save?key=query-private')).toHaveLength(2);
     await checkSavedRuns('Confidence: 100% · 2 clean runs · 0 failures');
 
@@ -180,7 +183,7 @@ test('rejects redirects, cross-port requests, sockets, SharedWorkers and WebRTC 
   await fixture(async ({ target, hits }) => {
     for (const path of ['/redirect', '/image', '/fetch', '/socket', '/shared', '/rtc']) {
       const result = await runLocal(plan(target + path), target, new AbortController().signal);
-      expect(result.requests).toEqual([{ method: 'GET', path, status: path === '/redirect' ? 302 : 200 }]);
+      expect(result.requests).toEqual([{ method: 'GET', path, step: null, status: path === '/redirect' ? 302 : 200 }]);
       expect(result.passed, path).toBe(false);
       expect(result.cause, path).toBe('blocked network request');
       expect(result.message, path).toContain('Blocked network');

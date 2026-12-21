@@ -7,7 +7,7 @@ import { checkTarget } from './local-runner.js';
 import { sensitive } from './sensitive.js';
 
 // Keep only bounded metadata from the untrusted app. Never decode paths for display.
-function requestSummary(method, pathname) {
+function requestSummary(method, pathname, step) {
   let path = '[redacted]';
   if (pathname.length <= 512) {
     try {
@@ -22,6 +22,7 @@ function requestSummary(method, pathname) {
   return {
     method: /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(method) ? method : 'OTHER',
     path,
+    step: step || null,
     status: null,
   };
 }
@@ -89,7 +90,7 @@ async function execute(input, origin, report, captureTrace) {
         if (url.origin !== origin || url.username || url.password || blocked) {
           blocked = true;
         } else {
-          const entry = requestSummary(route.request().method(), url.pathname);
+          const entry = requestSummary(route.request().method(), url.pathname, step);
           if (report.requests.length < 500) report.requests.push(entry);
           else report.omitted++;
           const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });

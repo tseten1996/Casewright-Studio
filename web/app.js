@@ -1389,7 +1389,8 @@ async function runApplication(input) {
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
       ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + runMessage(data);
     if (data.requests.length) {
-      const lines = data.requests.map(({ method, path, status }) =>
+      const lines = data.requests.map(({ method, path, status, step }) =>
+        (step === null ? 'Navigation' : 'Step ' + step) + ' · ' +
         method + ' ' + path + ' · ' + (status ?? 'No response'));
       if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
       result.append('\n\nLocal requests\n' + lines.join('\n'));
