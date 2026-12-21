@@ -24,3 +24,16 @@ test('request checks reject unsafe paths, coercion and extra fields', () => {
     { status: 99 }, { status: 600 }, { status: 201.5 }, { headers: {} }, { locator: click.locator }])
     assert.throws(() => validateStep({ ...check, ...fields }));
 });
+
+test('noRequest shares request validation and observes only its trigger', () => {
+  const absent = { action: 'noRequest', method: 'POST', path: '/api/save' };
+  const input = { ...plan, steps: [click, { ...check, path: '/other' }, absent] };
+  assert.deepEqual(expectedOutcome(validatePlan(input)), input.steps.slice(1));
+  for (const fields of [{ status: 200 }, { method: 'TRACE' }, { path: '//other.test/save' },
+    { path: '/save?key=x' }, { path: '/token/x' }, { locator: click.locator }])
+    assert.throws(() => validateStep({ ...absent, ...fields }));
+  const source = compilePlan(input);
+  assert.match(source, /request.method\(\) === "POST" && url.origin === "http:\/\/127.0.0.1:3000" && url.pathname === "\/api\/save"/);
+  assert.match(source, /page.on\('request', observe3\).*\.click\(\).*page.off\('request', observe3\).*expect\(await status2\).*expect\(sent3\).toBe\(false\)/s);
+  assert.throws(() => parseRecording(source));
+});

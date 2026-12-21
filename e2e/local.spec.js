@@ -290,3 +290,43 @@ test('generated TypeScript observes navigation and reports the failing request s
   input.steps.push({ ...navigation, status: 201 });
   expect(await runDemo(input, baseURL)).toMatchObject({ passed: false, failedStep: 2 });
 });
+
+test('request not sent checks the preceding click and requires fresh approval', async ({ page }) => {
+  await fixture(async ({ target, studio }) => {
+    const input = plan(target + '/form');
+    const absent = { action: 'noRequest', method: 'POST', path: '/save' };
+    input.steps[2] = { ...absent, action: 'request', status: 201 };
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(input));
+    await page.locator('#submit').click();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#run-local')).toBeEnabled();
+    await page.locator('[data-edit="2"]').click();
+    await page.locator('#action').selectOption('noRequest');
+    await expect(page.locator('#expected-status')).toBeHidden();
+    await page.locator('#submit').click();
+    await expect(page.locator('#steps')).toContainText('POST /save · not sent');
+    await expect(page.locator('#run-local')).toBeDisabled();
+
+    input.steps[2] = absent;
+    for (const [path, passed] of [['/form', false], ['/failure', true]]) {
+      const result = await runLocal({ ...input, url: target + path }, target, new AbortController().signal);
+      expect(result.passed).toBe(passed);
+      if (!passed) expect(result.failedStep).toBe(3);
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
+  });
+});
+
+test('exported no-request assertion shares the navigation trigger with request status', async ({ baseURL }) => {
+  const absent = { action: 'noRequest', method: 'POST', path: '/demo' };
+  const input = { title: 'Navigation', url: '/demo', steps: [
+    { action: 'request', method: 'GET', path: '/demo', status: 200 }, absent,
+  ] };
+  expect((await runDemo(input, baseURL)).passed).toBe(true);
+  absent.method = 'GET';
+  expect(await runDemo(input, baseURL)).toMatchObject({ passed: false, failedStep: 2 });
+});

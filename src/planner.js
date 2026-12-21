@@ -39,7 +39,7 @@ export function modelInfo() {
 
 function safeStep(raw) {
   const step = validateStep(raw);
-  if (step.action === 'request') return step;
+  if (step.action === 'request' || step.action === 'noRequest') return step;
   const name = step.locator.name;
   const field = ['fill', 'value', 'selectOption'].includes(step.action) ? name : '';
   if (sensitive('', name.trim()) || sensitive(field, step.value?.trim() ?? '')) {

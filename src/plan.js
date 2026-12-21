@@ -51,6 +51,7 @@ const operations = {
   uncheck: { method: 'uncheck' },
   selectOption: { method: 'selectOption', value: true },
   request: { assertion: true },
+  noRequest: { assertion: true },
   visible: { method: 'toBeVisible', assertion: true },
   text: { method: 'toHaveText', assertion: true, value: true },
   value: { method: 'toHaveValue', assertion: true, value: true },
@@ -151,7 +152,7 @@ function validateProvenance(input) {
       !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(sessionId) ||
       typeof environment !== 'string' || environment.length > 512 ||
       environment !== recordingEnvironment(environment) ||
-      typeof action !== 'string' || !Object.hasOwn(operations, action) || action === 'request' ||
+      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) ||
       ![...roles, 'label', 'text', 'testId'].includes(target) ||
       !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
     throw new Error('Invalid recording provenance.');
@@ -163,8 +164,10 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
     throw new Error('Choose a supported action or assertion.');
   }
-  if (action === 'request') {
-    object(input, 'Request check', ['action', 'method', 'path', 'status']);
+  if (isRequestCheck(action)) {
+    const fields = ['action', 'method', 'path'];
+    if (action === 'request') fields.push('status');
+    object(input, 'Request check', fields);
     const { method, path, status } = input;
     if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(method))
       throw new Error('Choose a supported HTTP method.');
@@ -174,6 +177,7 @@ export function validateStep(input, { allowRedacted = false } = {}) {
         path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)) ||
         keys.some(key => key && path.includes(key)))
       throw new Error('Use a plain request path without credentials, sensitive segments, escapes, query or fragment.');
+    if (action === 'noRequest') return { action, method, path };
     if (!Number.isInteger(status) || status < 100 || status > 599)
       throw new Error('Enter an HTTP status from 100 to 599.');
     return { action, method, path, status };
@@ -276,36 +280,59 @@ function compileStep({ action, locator, value }) {
   return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
 }
 
+function isRequestCheck(action) {
+  return action === 'request' || action === 'noRequest';
+}
+
 // Arm each consecutive group before its trigger, including initial navigation.
 export function* requestChecks(steps, start) {
-  for (let i = start; steps[i]?.action === 'request'; i++) yield i;
+  for (let i = start; isRequestCheck(steps[i]?.action); i++) yield i;
 }
 
 export function compilePlan(input, options) {
   const { title, url, steps } = validatePlan(input, options);
   const lines = [];
-  const relative = url === '/demo' && steps.some(step => step.action === 'request');
+  const relative = url === '/demo' && steps.some(step => isRequestCheck(step.action));
   const origin = relative ? 'new URL(baseURL!).origin' : quote(URL.parse(url)?.origin ?? '');
   for (let i = -1; i < steps.length; i++) {
-    if (steps[i]?.action === 'request') {
-      lines.push(`  expect(await status${i + 1}).toBe(${steps[i].status});`);
+    if (isRequestCheck(steps[i]?.action)) {
+      lines.push(steps[i].action === 'noRequest'
+        ? `  expect(sent${i + 1}).toBe(false);`
+        : `  expect(await status${i + 1}).toBe(${steps[i].status});`);
       continue;
     }
+    const cleanup = [];
     for (const index of requestChecks(steps, i + 1)) {
-      const { method, path } = steps[index];
+      const { action, method, path } = steps[index];
+      const match = `request.method() === ${quote(method)} && url.origin === ${origin} && url.pathname === ${quote(path)}`;
+      if (action === 'noRequest') {
+        const n = index + 1;
+        lines.push(
+          `  let sent${n} = false;`,
+          `  const observe${n} = (request: Request) => {`,
+          '    const url = new URL(request.url());',
+          `    if (${match}) sent${n} = true;`,
+          '  };',
+          `  page.on('request', observe${n});`,
+        );
+        cleanup.push(`  page.off('request', observe${n});`);
+        continue;
+      }
       lines.push(
         `  const status${index + 1} = page.waitForRequest(request => {`,
         '    const url = new URL(request.url());',
-        `    return request.method() === ${quote(method)} && url.origin === ${origin} && url.pathname === ${quote(path)};`,
+        `    return ${match};`,
         `  }, { timeout: ${requestTimeout} })`,
         '    .then(async request => (await request.response())?.status())',
         '    .catch(() => null);',
       );
     }
-    lines.push(i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]));
+    lines.push(i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]), ...cleanup);
   }
   return [
-    "import { test, expect } from '@playwright/test';",
+    steps.some(step => step.action === 'noRequest')
+      ? "import { test, expect, type Request } from '@playwright/test';"
+      : "import { test, expect } from '@playwright/test';",
     '',
     `test(${quote(title)}, async ({ page${relative ? ', baseURL' : ''} }) => {`,
     ...lines,

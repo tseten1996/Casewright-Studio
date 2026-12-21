@@ -108,24 +108,42 @@ async function execute(input, origin, report, captureTrace) {
     if (captureTrace) await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
     const statuses = new Map();
+    const sent = new Set();
     function armChecks(start) {
+      const observers = [];
       for (const index of requestChecks(plan.steps, start)) {
-        const { method, path } = plan.steps[index];
-        // Handle rejection immediately, even if the trigger itself fails.
-        statuses.set(index, page.waitForRequest(request => {
+        const { action, method, path } = plan.steps[index];
+        const matches = request => {
           const url = new URL(request.url());
           return request.method() === method && url.origin === origin && url.pathname === path;
-        }, { timeout: requestTimeout }).then(async request => (await request.response())?.status()).catch(() => null));
+        };
+        if (action === 'noRequest') {
+          const observe = request => { if (matches(request)) sent.add(index); };
+          observers.push(observe);
+          page.on('request', observe);
+          continue;
+        }
+        // Handle rejection immediately, even if the trigger itself fails.
+        statuses.set(index, page.waitForRequest(matches, { timeout: requestTimeout }).then(async request => (await request.response())?.status()).catch(() => null));
       }
+      return () => {
+        for (const observe of observers) page.off('request', observe);
+      };
     }
-    armChecks(0);
+    const endNavigation = armChecks(0);
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
+    endNavigation();
     if (!response?.ok()) return blocked ? denied() : { passed: false, message, cause: 'unknown' };
     for (const item of plan.steps) {
       if (blocked) return denied();
       step++;
       if (process.connected) process.send({ step });
+      if (item.action === 'noRequest') {
+        message = 'Step ' + step + ' failed. A matching request was sent.';
+        expect(sent.has(step - 1)).toBe(false);
+        continue;
+      }
       if (item.action === 'request') {
         const status = await statuses.get(step - 1);
         message = 'Step ' + step + (status == null
@@ -134,9 +152,10 @@ async function execute(input, origin, report, captureTrace) {
         expect(status).toBe(item.status);
         continue;
       }
-      armChecks(step);
+      const endStep = armChecks(step);
       message = 'Step ' + step + ' failed. Check the locator and expected result.';
       await performStep(page, expect.configure({ timeout: 2000 }), item);
+      endStep();
     }
     return blocked ? denied() : { passed: true, message: 'All local application steps passed in Chromium.' };
   } catch (error) {
