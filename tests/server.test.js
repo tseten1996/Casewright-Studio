@@ -804,3 +804,33 @@ test('a separate one-use confirmation commits only saved bytes and preserves the
   assert.equal(git('rev-parse', 'HEAD'), baseline);
   assert.equal(git('show', ':other'), 'staged');
 });
+
+test('ranking sends only consented checks from the approved comparison and the requirement', async t => {
+  let messages;
+  const { get, post } = await workspace(t, undefined, {
+    runner: async () => ({ passed: true, stepChanges: [{
+      step: 1, changes: [{ kind: 'alert', index: 0, name: '', after: 'Enter a license number' }],
+      listCounts: [{ name: 'Drivers', count: 0 }],
+    }] }),
+    provider: (_, options) => {
+      messages = JSON.parse(options.body).messages;
+      return Response.json({ choices: [{ message: { content: '{"indexes":[1]}' } }] });
+    },
+  });
+  const plan = await get('/sample.json');
+  plan.steps.length = 2;
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const { suggestions } = await post('/api/compare', { plan, token });
+  assert.equal(suggestions.length, 2);
+  const requirement = 'Keep the list empty.';
+  const body = { plan, token, requirement, suggestions, consent: true };
+  await post('/api/rank', { ...body, consent: false }, 403);
+  await post('/api/rank', { ...body, suggestions: suggestions.slice(1) }, 403);
+  await post('/api/rank', { ...body, requirement: 'password=example' }, 400);
+  assert.equal(messages, undefined);
+  assert.deepEqual(await post('/api/rank', body), { ranked: true, suggestions: [suggestions[1]] });
+  assert.deepEqual(messages.map(m => m.role), ['system', 'user']);
+  assert.deepEqual(JSON.parse(messages[1].content), { requirement, suggestions });
+  plan.steps.push(suggestions[1].assertion);
+  await post('/api/run', { plan, token }, 403);
+});

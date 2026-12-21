@@ -3,7 +3,7 @@ import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
-import { openProjects, checkSaveData, checkSecret } from './projects.js';
+import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
 import { traceStore } from './traces.js';
@@ -18,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
 import { validatePlan, validateStep, compilePlan, roles } from './plan.js';
-import { draftPlan, modelInfo } from './planner.js';
+import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runDemo } from './runner.js';
 
 const files = new Map([
@@ -278,7 +278,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/preview', '/api/approve', '/api/run', '/api/compare',
         '/api/local-confirm', '/api/local'].includes(path);
@@ -373,6 +373,23 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (plan.url !== '/demo') fail('This action is only available for the bundled demo.', 403);
+      if (path === '/api/rank') {
+        if (data.consent !== true || !approval.suggestions?.length ||
+            hash(data.suggestions ?? null) !== hash(approval.suggestions))
+          fail('Review the observed checks and model request first.', 403);
+        const { requirement } = data;
+        if (typeof requirement !== 'string' || !requirement.trim() || requirement.length > 4000)
+          fail('Enter a requirement of 1 to 4,000 characters.');
+        if (hasCredential(requirement)) fail('Remove credentials before ranking checks.');
+        checkSecret('Requirement', requirement);
+        if (planning) fail('Another model request is in progress.', 409);
+        planning = true;
+        try {
+          return send(await rankChecks(requirement, approval.suggestions));
+        } finally {
+          planning = false;
+        }
+      }
       if (path === '/api/revise' || path === '/api/agent') {
         if (!approval.missed || data.consent !== true)
           fail('Compare both builds and review the model request first.', 403);
@@ -402,6 +419,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (running) fail('A test is already running.', 409);
       running = true;
       try {
+        // A faulty-only run leaves the last healthy observations available for review.
+        if (path === '/api/compare' || data.faulty !== true) approval.suggestions = undefined;
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
@@ -414,11 +433,15 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
             comparison.history = await lookupHistory(true);
+          approval.suggestions = comparison.suggestions;
           return sendRun(comparison);
         }
         const faulty = data.faulty === true;
         const result = recordRun(await runDemo(plan, base, faulty, traces));
-        if (!faulty) result.suggestions = suggestedChecks(plan, result);
+        if (!faulty) {
+          result.suggestions = suggestedChecks(plan, result);
+          approval.suggestions = result.suggestions;
+        }
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await lookupHistory(true);
