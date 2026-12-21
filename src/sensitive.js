@@ -1,3 +1,7 @@
+export function isFieldValueAction(action) {
+  return ['fill', 'selectOption', 'value', 'notValue'].includes(action);
+}
+
 // Heuristic only. Use synthetic data even when recording on a private device.
 export function sensitive(name, value) {
   const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
