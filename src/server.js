@@ -55,7 +55,7 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir) {
+export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir, replayRunner = replayLocal) {
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
@@ -326,7 +326,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         const disconnect = () => controller.abort();
         res.once('close', disconnect);
         try {
-          return send(await replayLocal(input, origin, controller.signal, { before, demo }));
+          const { passed, message, failedStep, source } = await replayRunner(input, origin, controller.signal, { before, demo });
+          if (controller.signal.aborted) return send({ cancelled: true });
+          if (!passed) return send({ passed, message, failedStep });
+          const { steps, warnings } = parseRecording(source, { start: plan.url, insertion: true });
+          checkSaveData({ ...plan, steps });
+          const combined = plan.steps.toSpliced(before - 1, 0, ...steps);
+          validatePlan({ ...plan, steps: combined }, { allowRedacted: true });
+          return send({ passed, steps, warnings });
         } catch (error) {
           if (controller.signal.aborted) return send({ cancelled: true });
           throw error;

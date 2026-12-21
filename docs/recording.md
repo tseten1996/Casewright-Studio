@@ -27,7 +27,7 @@ The command opens the [Playwright test generator](https://playwright.dev/docs/co
 
 Approve the current plan for `/demo` or your configured local application. Choose **Replay to step**, select the first step to leave unexecuted, and confirm the displayed destination. Choosing step 1 opens the starting page without running any actions. Earlier steps can change application data even if you cancel.
 
-Wait for Playwright Inspector to open on the same browser session. If a step fails, Studio identifies it and stops before recording. Copy any new actions from Inspector before closing the browser. Replay leaves the approved plan unchanged and does not save or insert the new actions.
+Wait for Playwright Inspector to open on the same browser session. If a step fails, Studio identifies it and stops before recording. Record new actions, then close the browser to insert them before the selected step. Studio keeps the existing steps in order and returns the plan to draft for review and approval. Cancel in Studio to leave the plan unchanged. If any line is unsupported, Studio lists the line numbers and inserts nothing. The temporary recording is removed when replay ends.
 
 ## Accepted recording format
 

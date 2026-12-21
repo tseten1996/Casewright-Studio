@@ -1,5 +1,5 @@
 import { fork } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validatePlan } from './plan.js';
@@ -41,8 +41,8 @@ export async function runLocal(input, origin, signal, timeout, traces) {
 }
 
 export async function replayLocal(input, origin, signal, replay) {
-  const { passed, message, failedStep } = await runWorker(input, origin, signal, { replay });
-  return { passed, message, failedStep };
+  const { passed, message, failedStep, source } = await runWorker(input, origin, signal, { replay });
+  return { passed, message, failedStep, source };
 }
 
 async function runWorker(input, origin, signal, { timeout = 25000, traces, replay }) {
@@ -59,6 +59,7 @@ async function runWorker(input, origin, signal, { timeout = 25000, traces, repla
     if (replay) {
       for (const name of ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'])
         if (process.env[name]) env[name] = process.env[name];
+      replay = { ...replay, outputFile: join(cwd, 'recording.ts') };
     }
     const report = await new Promise((resolve, reject) => {
       if (signal.aborted) return reject(new Error('Run cancelled.'));
@@ -93,7 +94,11 @@ async function runWorker(input, origin, signal, { timeout = 25000, traces, repla
       });
       child.send({ plan, origin, captureTrace: !replay && !skipTrace, replay });
     });
-    if (replay) return report;
+    if (replay) {
+      // Inspector flushes its generated test on context close, before worker exit.
+      if (report.passed) report.source = await readFile(replay.outputFile, 'utf8');
+      return report;
+    }
     if (skipTrace) report.traceSkipReason = skipTrace;
     else if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
     return report;

@@ -374,7 +374,7 @@ function checkImport(node) {
   }
 }
 
-export function parseRecording(source, { sessionId = randomUUID(), start = '' } = {}) {
+export function parseRecording(source, { sessionId = randomUUID(), start = '', insertion = false } = {}) {
   if (typeof source !== 'string' || source.length > 200_000) {
     throw new Error('Line 1: Provide at most 200,000 characters of recording source.');
   }
@@ -415,6 +415,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
           if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
           reviewNote(node, 'Popup', warnings);
         }
+        if (insertion) fail(node, 'Popup declarations cannot be inserted.');
         return;
       }
       if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
@@ -422,12 +423,16 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
       }
       const call = unpack(node.expression.expression);
       if (isId(call.receiver, 'page') && call.method === 'goto') {
+        if (insertion) fail(node, 'Navigation cannot be inserted into a plan.');
         if (url || stepCount || call.args.length !== 1)
           fail(node, 'Use one initial page.goto with a literal URL.');
         url = startUrl(call.args[0], warnings);
       } else {
         if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
         const step = stepFrom(call, warnings, popups);
+        if (insertion && !step) fail(node, 'This operation cannot be inserted into a plan.');
+        if (insertion && (sensitive('', step.locator.name.trim()) || step.value === '[REDACTED]'))
+          fail(node, 'Use synthetic data for recorded steps.');
         if (step) steps.push(step);
       }
     });
@@ -461,7 +466,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '' } 
     const lines = [...errors.keys()].sort((a, b) => a - b);
     throw new Error(lines.map((line) => `Line ${line}: ${errors.get(line)}`).join('\n'));
   }
-  if (!stepCount && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
+  if (!insertion && !stepCount && !url) throw new Error('Line 1: Provide a recorded action or assertion.');
   // Identify repeated targets within this session without retaining any locator text or values.
   const environment = recordingEnvironment(start || url);
   const targetsSeen = new Map();

@@ -102,7 +102,7 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 
 ## Create your own test
 
-- **Record a flow.** Choose **Record actions**, check the URL and click **Start recording**. Close Playwright to load the recording as a draft. See the [recording guide](docs/recording.md) for supported actions and assertions.
+- **Record a flow.** Choose **Record actions**, check the URL and click **Start recording**. Close Playwright to load the recording as a draft. To extend an approved demo or local plan, choose **Replay to step** and select where to insert new actions. See the [recording guide](docs/recording.md) for supported actions and assertions.
 - **Bring existing steps.** Click **Import** to paste Playwright code, open a `.ts` or `.txt` recording, or load a saved plan in JSON. Try the [sample recording](examples/recording.txt) or [sample plan](examples/sample.json).
 - **Start with a requirement.** Click **New test**, enter the start URL and add steps manually. For **Draft with AI**, [configure a compatible model](docs/model.md) first. A draft can add steps after your recording. Review suggested locators and questions against the requirement.
 - **Pick a locator.** In the step editor, choose **Pick element** for `/demo` or a page on `CASEWRIGHT_APP_ORIGIN`. Click an element in the initial viewport to fill a unique locator. Studio opens a fresh Chromium preview for 90 seconds. It does not replay steps or send the click to the app. Review the locator and choose **Save changes** to return the plan to draft. **Cancel picking** keeps the current fields.

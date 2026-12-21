@@ -1311,3 +1311,61 @@ test('replay confirms the destination and preserves the approved plan on failure
   await expect(page.locator('#badge')).toHaveText('Approved');
   await expect(page.locator('#steps li')).toHaveCount(5);
 });
+
+test('replay inserts a complete recording in order and requires fresh approval', async ({ page }) => {
+  const actions = [
+    "await page.getByLabel('License number').fill('ABC');",
+    "await page.getByRole('button', { name: 'Add driver' }).click();",
+  ];
+  let source;
+  const replay = async (_, origin, signal) => {
+    if (source === undefined) await once(signal, 'abort');
+    return { passed: true, source };
+  };
+  const server = makeServer(':memory:', undefined, undefined, undefined, undefined, replay).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.locator('#name').fill('Unsaved title');
+    await page.locator('#record').click();
+    await page.locator('#submit').click();
+    await expect(page.getByLabel('Discard my unsaved changes')).toBeVisible();
+    await page.locator('#cancel').click();
+    await approve(page);
+    const rows = page.locator('#steps .desc');
+    const original = await rows.allTextContents();
+    async function start() {
+      await page.locator('#replay').click();
+      await page.locator('#before').selectOption('3');
+      await page.getByRole('checkbox').check();
+      await page.locator('#submit').click();
+    }
+    await start();
+    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect(page.locator('#record-status')).toHaveText('Not recording');
+    expect(await rows.allTextContents()).toEqual(original);
+
+    source = [actions[0], 'await page.reload();', actions[1], "await expect(page).toMatchAriaSnapshot('private');"].join('\n');
+    await start();
+    await expect(page.locator('#error')).toContainText(/Line 2:.*Line 4:/s);
+    await expect(page.locator('#error')).not.toContainText('private');
+    expect(await rows.allTextContents()).toEqual(original);
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    await page.locator('#cancel').click();
+
+    source = actions.join('\n');
+    await start();
+    await expect(rows).toHaveCount(7);
+    const updated = await rows.allTextContents();
+    expect(updated.splice(2, 2)).toEqual([expect.stringContaining('ABC'), expect.stringContaining('Add driver')]);
+    expect(updated).toEqual(original);
+    await expect(page.locator('#name')).toHaveValue('Unsaved title');
+    await expect(page.locator('#badge')).toHaveText('Draft');
+    await expect(page.locator('#export')).toBeHidden();
+    await expect(page.locator('#good')).toBeDisabled();
+    await expect(page.locator('#replay')).toBeDisabled();
+    await approve(page);
+  } finally {
+    server.close();
+  }
+});
