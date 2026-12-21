@@ -37,6 +37,9 @@ async function fixture(fn) {
       }
       if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (req.url === '/demo') return res.end(`
+        <label>Item<input oninput="fetch('/save', {method:'POST'})"></label>
+        <button onclick="location.assign('/form')">Save</button>`);
       const extras = {
         '/renamed': '<script>button.textContent = "Store <img src=x onerror=alert(1)>"</script>',
         '/duplicate': '<button>Save</button>',
@@ -289,4 +292,74 @@ test('generated TypeScript observes navigation and reports the failing request s
   expect((await runDemo(input, baseURL)).passed).toBe(true);
   input.steps.push({ ...navigation, status: 201 });
   expect(await runDemo(input, baseURL)).toMatchObject({ passed: false, failedStep: 2 });
+});
+
+test('request not sent checks the preceding click and requires fresh approval', async ({ page }) => {
+  await fixture(async ({ target, studio }) => {
+    const input = plan(target + '/form');
+    const absent = { action: 'noRequest', method: 'POST', path: '/save' };
+    input.steps[2] = { ...absent, action: 'request', status: 201 };
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(input));
+    await page.locator('#submit').click();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#run-local')).toBeEnabled();
+    await page.locator('[data-edit="2"]').click();
+    await page.locator('#action').selectOption('noRequest');
+    await expect(page.locator('#expected-status')).toBeHidden();
+    await page.locator('#submit').click();
+    await expect(page.locator('#steps')).toContainText('POST /save · not sent');
+    await expect(page.locator('#run-local')).toBeDisabled();
+
+    input.steps[2] = absent;
+    for (const [path, passed] of [['/form', false], ['/failure', true]]) {
+      const result = await runLocal({ ...input, url: target + path }, target, new AbortController().signal);
+      expect(result.passed).toBe(passed);
+      if (!passed) expect(result.failedStep).toBe(3);
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
+  });
+});
+
+test('exported no-request assertion shares the navigation trigger with request status', async ({ baseURL }) => {
+  const absent = { action: 'noRequest', method: 'POST', path: '/demo' };
+  const input = { title: 'Navigation', url: '/demo', steps: [
+    { action: 'request', method: 'GET', path: '/demo', status: 200 }, absent,
+  ] };
+  expect((await runDemo(input, baseURL)).passed).toBe(true);
+  absent.method = 'GET';
+  expect(await runDemo(input, baseURL)).toMatchObject({ passed: false, failedStep: 2 });
+});
+
+test('a synchronous input fetch fails noRequest after fill in exported and local tests', async () => {
+  await fixture(async ({ target, visits }) => {
+    const [fill] = plan('/demo').steps;
+    const input = { title: 'Autosave', url: '/demo', steps: [
+      { action: 'visible', locator: fill.locator },
+      fill,
+      { action: 'noRequest', method: 'POST', path: '/save' },
+      { ...fill, action: 'value' },
+    ] };
+    const exported = await runDemo(input, target);
+    expect(visits).toContain('/save');
+    expect(exported).toMatchObject({ passed: false, failedStep: 3 });
+    const local = await runLocal({ ...input, url: target + '/demo' }, target, new AbortController().signal);
+    expect(local).toMatchObject({ passed: false, failedStep: 3 });
+  });
+});
+
+test('noRequest survives a click that navigates to another document', async () => {
+  await fixture(async ({ target, visits }) => {
+    const click = plan('/demo').steps[1];
+    const input = { title: 'Navigate', url: '/demo', steps: [
+      click, { action: 'noRequest', method: 'POST', path: '/save' },
+    ] };
+    expect((await runDemo(input, target)).passed).toBe(true);
+    expect(visits).toContain('/form');
+    const local = await runLocal({ ...input, url: target + '/demo' }, target, new AbortController().signal);
+    expect(local.passed).toBe(true);
+  });
 });

@@ -33,8 +33,10 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `title` | Nonblank string, at most 160 characters. Validation trims surrounding whitespace. |
 | `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
-| `steps[].action` | One operation from the table below. |
+| `steps[].action` | One operation from the table below or a [request check](#request-checks). |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
+| `steps[].method`, `steps[].path` | Required for both request checks only. |
+| `steps[].status` | Required for `request` only. |
 | `steps[].locator` | One supported locator except for request checks. |
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
@@ -61,7 +63,7 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 
 The last five operations are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
 
-## Request status
+## Request checks
 
 Choose **Request status** immediately after the action that sends the request. For example, after clicking Save, add this assertion.
 
@@ -69,9 +71,18 @@ Choose **Request status** immediately after the action that sends the request. F
 {"action":"request","method":"POST","path":"/api/items","status":201}
 ```
 
-Studio starts waiting before the preceding step. Consecutive request checks share that trigger. Checks at the start watch navigation. The first request within four seconds that matches the start origin, method and exact pathname must receive the expected status. Query strings on actual requests are ignored. Background requests can match too, so choose a distinctive endpoint.
+Choose **Request not sent** after an action that should stay in the browser, such as submitting an invalid form. Omit the status field.
 
-Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS and an integer status from 100 to 599. Use a plain path beginning with one slash, with ASCII letters, digits, slashes, dots, underscores, hyphens or tildes. Omit credentials, sensitive segments, dot segments, escapes, queries and fragments. The local runner still blocks redirects. To reopen these checks, import the JSON plan. The recording importer flags the generated request wait by line number.
+```json
+{"action":"noRequest","method":"POST","path":"/api/items"}
+```
+
+Both checks start watching before the preceding step. Consecutive request checks share that trigger. Checks at the start watch navigation. Only the plan’s origin, method and exact pathname count. Query strings on actual requests are ignored. Background requests can match too, so choose a distinctive endpoint.
+
+- **Request status** checks the response status of the first matching request within four seconds.
+- **Request not sent** fails if a matching request starts during the trigger, even if no response arrives. It keeps listening through one browser round trip after the trigger resolves so pending request events can arrive. Requests observed during that round trip also count. Later requests fall outside this check.
+
+Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS. For **Request status**, enter an integer from 100 to 599. Use a plain path beginning with one slash, with ASCII letters, digits, slashes, dots, underscores, hyphens or tildes. Omit credentials, sensitive segments, dot segments, escapes, queries and fragments. The local runner still blocks redirects. To reopen these checks, import the JSON plan. The recording importer does not support generated request checks.
 
 ## Locators
 

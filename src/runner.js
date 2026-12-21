@@ -109,7 +109,7 @@ function summarize(report, code, source) {
   // The compiler emits one action or assertion line per step.
   const lines = source
     .split('\n')
-    .flatMap((line, i) => (/^  (?:await (?:expect|page\.getBy)|expect\(await status)/.test(line) ? [i + 1] : []));
+    .flatMap((line, i) => (/^  (?:await (?:expect|page\.getBy)|expect\((?:await status|sent))/.test(line) ? [i + 1] : []));
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);

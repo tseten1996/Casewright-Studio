@@ -49,6 +49,7 @@ const actions = {
   uncheck: 'Uncheck',
   selectOption: 'Select option',
   request: 'Request status',
+  noRequest: 'Request not sent',
   visible: 'Is visible',
   text: 'Has text',
   value: 'Has value',
@@ -57,7 +58,8 @@ const actions = {
   unchecked: 'Is unchecked',
   empty: 'Is empty',
 };
-const checks = ['request', 'visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
+const requestActions = ['request', 'noRequest'];
+const checks = [...requestActions, 'visible', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
 const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
 let info,
   sample,
@@ -410,7 +412,7 @@ function changed() {
   }, 140);
 }
 function requestLabel({ method, path, status }) {
-  return method + ' ' + path + ' → ' + status;
+  return method + ' ' + path + (status === undefined ? ' · not sent' : ' → ' + status);
 }
 function renderSteps() {
   $('total').textContent = steps.length;
@@ -420,7 +422,7 @@ function renderSteps() {
         const { action, locator, value, provenance } = step;
         const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = action === 'request' ? requestLabel(step)
+        const target = requestActions.includes(action) ? requestLabel(step)
           : [locator.role || locator.by, locator.name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
@@ -549,10 +551,11 @@ function editStep(index) {
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
-      const step = action === 'request'
-        ? { action, method: $('request-method').value, path: $('request-path').value, status: Number($('expected-status').value) }
+      const step = requestActions.includes(action)
+        ? { action, method: $('request-method').value, path: $('request-path').value }
         : { action, locator };
-      if (old?.provenance && action !== 'request') step.provenance = old.provenance;
+      if (action === 'request') step.status = Number($('expected-status').value);
+      if (old?.provenance && !requestActions.includes(action)) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
       const data = await api('/api/step', { step });
       steps.splice(index, old ? 1 : 0, data.step);
@@ -567,10 +570,11 @@ function editStep(index) {
   function update() {
     const action = $('action').value,
       role = $('by').value === 'role';
-    const request = action === 'request';
+    const request = requestActions.includes(action);
     for (const id of ['request-method', 'request-path', 'expected-status']) {
-      $(id).disabled = !request;
-      $(id).parentElement.hidden = !request;
+      const hidden = !request || (id === 'expected-status' && action === 'noRequest');
+      $(id).disabled = hidden;
+      $(id).parentElement.hidden = hidden;
     }
     for (const id of ['by', 'role', 'loc', 'position', 'value']) {
       $(id).disabled = request;
@@ -927,7 +931,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value, method, path, status }) =>
-        action === 'request' ? requestLabel({ method, path, status }) :
+        requestActions.includes(action) ? requestLabel({ method, path, status }) :
         [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
