@@ -1404,3 +1404,19 @@ test('editing negated checks previews .not and keeps the plan in draft', async (
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
 });
+
+test('page URL path edits remain drafts until approval', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('[data-edit="4"]').click();
+  await page.locator('#action').selectOption('url');
+  await expect(page.locator('#by')).toBeHidden();
+  await expect(page.locator('#request-method')).toBeHidden();
+  await page.getByLabel('Expected page path').fill('/demo');
+  await page.locator('#submit').click();
+  await expect(page.locator('#preview')).toContainText('toHaveURL(url => url.pathname === "/demo")');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  await page.locator('#good').click();
+  await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 15000 });
+});

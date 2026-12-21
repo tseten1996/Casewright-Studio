@@ -52,6 +52,7 @@ const operations = {
   selectOption: { method: 'selectOption', value: true },
   request: { assertion: true },
   noRequest: { assertion: true },
+  url: { assertion: true },
   visible: { method: 'toBeVisible', assertion: true },
   hidden: { method: 'toBeHidden', assertion: true },
   text: { method: 'toHaveText', assertion: true, value: true },
@@ -157,16 +158,33 @@ function validateProvenance(input) {
       typeof environment !== 'string' || environment.length > 512 ||
       environment !== recordingEnvironment(environment) ||
       typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) ||
-      ![...roles, 'label', 'text', 'testId'].includes(target) ||
+      (action === 'url' ? target !== 'page' : ![...roles, 'label', 'text', 'testId'].includes(target)) ||
       !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
     throw new Error('Invalid recording provenance.');
   return { sessionId, environment, action, target, targetId };
+}
+
+function validatePath(path) {
+  string(path, 'Path');
+  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
+  if (!/^\/(?!\/)[a-zA-Z0-9._~/-]*$/.test(path) ||
+      path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)) ||
+      keys.some(key => key && path.includes(key)))
+    throw new Error('Use a plain path without credentials, sensitive segments, escapes, query or fragment.');
 }
 
 export function validateStep(input, { allowRedacted = false } = {}) {
   const action = ownValue(input, 'action');
   if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
     throw new Error('Choose a supported action or assertion.');
+  }
+  const recorded = Object.hasOwn(input, 'provenance');
+  if (action === 'url') {
+    object(input, 'Page URL check', recorded ? ['action', 'path', 'provenance'] : ['action', 'path']);
+    validatePath(input.path);
+    const step = { action, path: input.path };
+    if (recorded) step.provenance = validateProvenance(input.provenance);
+    return step;
   }
   if (isRequestCheck(action)) {
     const fields = ['action', 'method', 'path'];
@@ -175,12 +193,7 @@ export function validateStep(input, { allowRedacted = false } = {}) {
     const { method, path, status } = input;
     if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(method))
       throw new Error('Choose a supported HTTP method.');
-    string(path, 'Request path');
-    const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
-    if (!/^\/(?!\/)[a-zA-Z0-9._~/-]*$/.test(path) ||
-        path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)) ||
-        keys.some(key => key && path.includes(key)))
-      throw new Error('Use a plain request path without credentials, sensitive segments, escapes, query or fragment.');
+    validatePath(path);
     if (action === 'noRequest') return { action, method, path };
     if (!Number.isInteger(status) || status < 100 || status > 599)
       throw new Error('Enter an HTTP status from 100 to 599.');
@@ -188,7 +201,6 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   }
   const needsValue = operations[action].value;
   const fields = needsValue ? ['action', 'locator', 'value'] : ['action', 'locator'];
-  const recorded = Object.hasOwn(input, 'provenance');
   if (recorded) fields.push('provenance');
   object(input, 'Step', fields);
   const step = { action, locator: validateLocator(input.locator, allowRedacted) };
@@ -273,7 +285,8 @@ function stepArguments(action, value) {
   return operation.value ? [operation.method === 'toHaveCount' ? Number(value) : value] : [];
 }
 
-function compileStep({ action, locator, value }) {
+function compileStep({ action, locator, value, path }) {
+  if (action === 'url') return `  await expect(page).toHaveURL(url => url.pathname === ${quote(path)});`;
   const operation = operations[action];
   const { position } = locator;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
@@ -364,7 +377,8 @@ export function compilePlan(input, options) {
 
 // Execute only the same validated operations used by the TypeScript compiler.
 export async function performStep(page, expect, input) {
-  const { action, locator, value } = validateStep(input, { allowRedacted: true });
+  const { action, locator, value, path } = validateStep(input, { allowRedacted: true });
+  if (action === 'url') return expect(page).toHaveURL(url => url.pathname === path);
   const target = resolveLocator(page, locator);
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;

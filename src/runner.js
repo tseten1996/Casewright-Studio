@@ -90,6 +90,7 @@ function describeFailure(result, cause) {
     if (counts) return `Expected ${counts[1]} matching elements, received ${counts[2]}.`;
     return 'The number of matching elements differed from the expected count.';
   }
+  if (heading.includes('toHaveURL')) return 'The page URL path did not match.';
   if (heading.includes('toHaveText')) return 'The element did not match the expected text.';
   if (heading.includes('toHaveValue')) return 'The field did not match the expected value.';
   if (heading.includes('toBeVisible')) return 'The expected element was not visible.';

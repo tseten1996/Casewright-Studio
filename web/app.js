@@ -49,6 +49,7 @@ const actions = {
   uncheck: 'Uncheck',
   selectOption: 'Select option',
   request: 'Request status',
+  url: 'Page URL path equals',
   noRequest: 'Request not sent',
   visible: 'Is visible',
   hidden: 'Is hidden',
@@ -64,7 +65,7 @@ const actions = {
 };
 const requestActions = ['request', 'noRequest'];
 const valueChecks = ['text', 'value', 'count', 'notText', 'notValue', 'notCount'];
-const checks = [...requestActions, 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
+const checks = [...requestActions, 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
 const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
 let info,
   sample,
@@ -429,7 +430,7 @@ function renderSteps() {
         const { action, locator, value, provenance } = step;
         const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = requestActions.includes(action) ? requestLabel(step)
+        const target = action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
           : [locator.role || locator.by, locator.name, positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
@@ -589,7 +590,7 @@ function editStep(index) {
       '<label>Method<select id="request-method">' +
       options(Object.fromEntries(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].map(m => [m, m])), old?.method) +
       '</select></label>' +
-      '<label>Request path<input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
+      '<label><span id="path-label">Request path</span><input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
       '<label>Expected status<input id="expected-status" type="number" min="100" max="599" required></label>' +
       '<button type="button" id="pick">Pick element</button>' +
       '<label>Find by<select id="by">' +
@@ -609,7 +610,7 @@ function editStep(index) {
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
-      const step = requestActions.includes(action)
+      const step = action === 'url' ? { action, path: $('request-path').value } : requestActions.includes(action)
         ? { action, method: $('request-method').value, path: $('request-path').value }
         : { action, locator };
       if (action === 'request') step.status = Number($('expected-status').value);
@@ -629,15 +630,22 @@ function editStep(index) {
     const action = $('action').value,
       role = $('by').value === 'role';
     const request = requestActions.includes(action);
-    $('pick').hidden = request;
+    const pagePath = action === 'url';
+    $('path-label').textContent = pagePath ? 'Expected page path' : 'Request path';
+    $('pick').hidden = request || pagePath;
     for (const id of ['request-method', 'request-path', 'expected-status']) {
-      const hidden = !request || (id === 'expected-status' && action === 'noRequest');
+      const hidden = id === 'request-path' ? !request && !pagePath :
+        !request || (id === 'expected-status' && action === 'noRequest');
       $(id).disabled = hidden;
       $(id).parentElement.hidden = hidden;
     }
     for (const id of ['by', 'role', 'loc', 'position', 'value']) {
-      $(id).disabled = request;
-      $(id).parentElement.hidden = request;
+      $(id).disabled = request || pagePath;
+      $(id).parentElement.hidden = request || pagePath;
+    }
+    if (pagePath) {
+      $('hint').textContent = 'Enter a path such as /orders. Omit secrets, queries and fragments.';
+      return;
     }
     if (request) {
       $('hint').textContent = 'Place directly after the triggering action, or first for navigation. Use a same-origin path without secrets, queries or fragments.';
@@ -1043,6 +1051,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const confidence = document.createElement('p');
       confidence.textContent = confidenceLabel(runs);
       const describe = ({ action, locator, value, method, path, status }) =>
+        action === 'url' ? actions.url + ' ' + path :
         requestActions.includes(action) ? requestLabel({ method, path, status }) :
         [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');

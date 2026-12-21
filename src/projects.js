@@ -101,7 +101,7 @@ export function checkSaveData(plan, requirement = '', notes = '') {
     fail('Start URL contains a possible credential. Use a test URL without secrets.');
   for (const [i, { action, locator, path, value = '' }] of plan.steps.entries()) {
     const label = 'Step ' + (i + 1);
-    if (action === 'request' || action === 'noRequest') {
+    if (action === 'url' || action === 'request' || action === 'noRequest') {
       checkSecret(label + ' path', path);
       continue;
     }

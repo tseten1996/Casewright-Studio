@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
 import { sensitive } from './sensitive.js';
-import { roles, supportedKey, validateUrl, recordingEnvironment } from './plan.js';
+import { roles, supportedKey, validateStep, validateUrl, recordingEnvironment } from './plan.js';
 
 const targets = new Map([
   ['getByRole', 'role'],
@@ -244,6 +244,15 @@ function stepFrom(call, warnings, popups) {
   const asserting = isCall(receiver) && isId(receiver.expression, 'expect');
   if (asserting && receiver.arguments.length !== 1) fail(receiver, 'Expected one assertion target.');
   const target = asserting ? receiver.arguments[0] : receiver;
+  if (asserting && method === 'toHaveURL' && isId(target, 'page')) {
+    if (args.length !== 1) fail(receiver, 'Expected one literal page path.');
+    const path = literal(args[0]);
+    try {
+      return validateStep({ action: 'url', path });
+    } catch {
+      fail(receiver, 'Use a plain page path without secrets, queries or fragments.');
+    }
+  }
   const scope = reviewScope(target, popups);
   if (scope) {
     // Validate the same literal arguments, but never return a scoped step to the compiler.
@@ -436,7 +445,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '', i
         if (++stepCount > 80) fail(node, 'Split recordings longer than 80 steps.');
         const step = stepFrom(call, warnings, popups);
         if (insertion && !step) fail(node, 'This operation cannot be inserted into a plan.');
-        if (insertion && (sensitive('', step.locator.name.trim()) || step.value === '[REDACTED]'))
+        if (insertion && step.locator && (sensitive('', step.locator.name.trim()) || step.value === '[REDACTED]'))
           fail(node, 'Use synthetic data for recorded steps.');
         if (step) steps.push(step);
       }
@@ -476,11 +485,11 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '', i
   const environment = recordingEnvironment(start || url);
   const targetsSeen = new Map();
   for (const step of steps) {
-    const key = JSON.stringify(step.locator);
+    const key = JSON.stringify(step.locator ?? 'page');
     if (!targetsSeen.has(key)) targetsSeen.set(key, targetsSeen.size + 1);
     step.provenance = {
       sessionId, environment, action: step.action,
-      target: step.locator.role ?? step.locator.by, targetId: targetsSeen.get(key),
+      target: step.locator?.role ?? step.locator?.by ?? 'page', targetId: targetsSeen.get(key),
     };
   }
   return { title: wrapped?.title ?? '', url, steps, warnings: [...warnings] };

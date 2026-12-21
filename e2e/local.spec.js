@@ -413,3 +413,14 @@ test('negated checks fail when the fixture matches the excluded text, value or c
     }
   });
 });
+
+test('page URL check follows Save and fails on a different path', async () => {
+  await fixture(async ({ target }) => {
+    const input = plan(target + '/demo');
+    input.steps = [input.steps[1], { action: 'url', path: '/form' }];
+    const run = () => runLocal(input, target, new AbortController().signal);
+    expect(await run()).toMatchObject({ passed: true });
+    input.steps[1].path = '/for';
+    expect(await run()).toMatchObject({ passed: false, failedStep: 2, message: expect.stringContaining('URL path') });
+  });
+});
