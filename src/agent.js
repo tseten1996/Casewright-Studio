@@ -1,6 +1,6 @@
 import { Agent, Runner, Usage } from '@openai/agents-core';
 import { z } from 'zod';
-import { missingCheck } from './harness.js';
+import { mockCheck } from './harness.js';
 import { comparisonObservation } from './observations.js';
 import { validatePlan } from './plan.js';
 import { checkSaveData } from './projects.js';
@@ -32,7 +32,7 @@ export async function proposeCheck(input, signal, { provider = mockProvider(), o
   signal.throwIfAborted();
   const plan = validatePlan(input);
   checkSaveData(plan);
-  const assertion = missingCheck(plan);
+  const assertion = mockCheck(plan);
   if (!assertion) throw new Error('Use the demo sample without its last check.');
 
   const agent = new Agent({
