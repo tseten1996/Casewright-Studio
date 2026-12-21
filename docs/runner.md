@@ -35,6 +35,10 @@ The runner launches the installed Playwright CLI directly with one headless Chro
 
 On a completed run, the UI receives a pass flag, elapsed milliseconds and a short message. A missing browser or invalid setup raises an error. A failed check returns a test failure. The runner includes a step number when Playwright identifies the source line. It reports numerical count mismatches and withholds raw text, source snippets and file paths.
 
+Each demo result includes `stepChanges`. The temporary test reads the page after navigation and after each attempted step, including a failed assertion. It compares visible alerts, statuses, list item counts and field values by position within each group (up to 20 per group). Each entry includes the step number, changed values and current list counts, so a rejected submission can show zero drivers even when the count stayed the same. A missing page snapshot skips that comparison.
+
+Studio masks suspected sensitive values with `[REDACTED]` and keeps these observations local to the run. It makes no model call and leaves exported tests, saved projects and knowledge versions unchanged.
+
 Demo, comparison and local app reports show one cause for each failure. Studio uses local Playwright diagnostics and the worker’s network block flag. A locator that never resolves is labeled **target not found**. Multiple matches for a single target give **target not unique**. Other labels are **assertion did not match**, **blocked network request**, **timed out** and **unknown** when the evidence is insufficient. Classification makes no model call and does not affect confidence counts.
 
 ## Local files and data

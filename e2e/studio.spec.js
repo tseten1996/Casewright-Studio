@@ -29,10 +29,25 @@ test('the exported spec matches the preview and catches the faulty build', async
   const preview = await page.locator('.line > span:last-child').allTextContents();
   const exported = await download(page, 'Export test');
   expect(exported).toEqual(preview.join('\n') + '\n');
+  expect(exported).not.toContain('demoObserver');
+  const healthy = page.waitForResponse('**/api/run');
   await page.locator('#good').click();
+  const { stepChanges } = await (await healthy).json();
+  expect(stepChanges.map(item => item.step)).toEqual([1, 2, 3, 4, 5]);
+  expect(stepChanges[0]).toMatchObject({
+    changes: [{ kind: 'alert', before: '', after: 'Enter a license number' }],
+    listCounts: [{ name: 'Drivers', count: 0 }],
+  });
+  expect(stepChanges.slice(1).every(item => !item.changes.length)).toBe(true);
   await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
   await expect(page.locator('.snapshots')).toHaveCount(0);
+  const faulty = page.waitForResponse('**/api/run');
   await page.locator('#bad').click();
+  const failed = await (await faulty).json();
+  expect(failed.stepChanges.at(-1)).toMatchObject({ step: 5, changes: [] });
+  expect(failed.stepChanges[0].changes).toContainEqual(
+    expect.objectContaining({ kind: 'listCount', name: 'Drivers', before: 0, after: 1 }),
+  );
   await expect(page.locator('#report')).toContainText('Expected 0 matching elements, received 1.', {
     timeout: 28000,
   });
@@ -1102,4 +1117,34 @@ test('save approved workflows together, cancel, and review a conflict separately
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+test('demo observations mask sensitive fields and messages and ignore hidden content', async ({ page }) => {
+  const { demoObserver } = await import('../src/demo-changes.js');
+  await page.setContent(`
+    <label>Item<input></label><label>Token<input></label>
+    <div role="status">Waiting</div><div role="alert" hidden></div>
+    <ul><li>First</li></ul>`);
+  const info = { annotations: [] };
+  const capture = demoObserver(page, info);
+  await capture(0);
+  await page.getByLabel('Item').fill('Pear');
+  await page.getByLabel('Token').fill('private-value');
+  await page.evaluate(() => {
+    document.querySelector('[role=status]').textContent = 'Saved user@example.org';
+    document.querySelector('[role=alert]').textContent = 'Hidden warning';
+    document.querySelector('ul').insertAdjacentHTML('beforeend', '<li hidden>Second</li>');
+  });
+  await capture(1);
+  await page.getByLabel('Token').fill('');
+  await capture(2);
+  const [first, second] = info.annotations.map(item => JSON.parse(item.description));
+  expect(first.changes).toMatchObject([
+    { kind: 'status', before: 'Waiting', after: '[REDACTED]' },
+    { kind: 'field', name: 'Item', after: 'Pear' },
+    { kind: 'field', name: 'Token', after: '[REDACTED]' },
+  ]);
+  expect(first.listCounts).toEqual([{ name: '', count: 1 }]);
+  expect(second.changes).toMatchObject([{ kind: 'field', before: '[REDACTED]' }]);
+  expect(JSON.stringify(info)).not.toMatch(/private-value|user@example|Hidden warning/);
 });

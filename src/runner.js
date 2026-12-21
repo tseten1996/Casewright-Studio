@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,7 +109,7 @@ function summarize(report, code, source) {
   // The compiler emits one action or assertion line per step.
   const lines = source
     .split('\n')
-    .flatMap((line, i) => (/^  (?:await (?:expect|page\.getBy)|expect\((?:await status|sent))/.test(line) ? [i + 1] : []));
+    .flatMap((line, i) => (/^\s+(?:await (?:expect|page\.getBy)|expect\((?:await status|sent))/.test(line) ? [i + 1] : []));
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);
@@ -122,7 +122,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
   if (!port || Number(port) > 65535)
     throw new Error('The demo requires a numeric loopback origin and port.');
   if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
-  const source = compilePlan(plan, { allowRedacted: true });
+  const source = compilePlan(plan, { allowRedacted: true, observeDemo: true });
   const skipTrace = traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-demo-'));
@@ -130,6 +130,8 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
     // Packaged resources can be read-only. Resolve the generated spec's import
     // against the bundled Playwright even when running outside the app.
     await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'junction');
+    for (const file of ['demo-changes.js', 'sensitive.js'])
+      await copyFile(new URL(file, import.meta.url), join(cwd, file));
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),
@@ -143,7 +145,11 @@ export async function runDemo(plan, baseURL, faulty = false, traces) {
       throw new Error('Playwright did not produce a readable report. Check the local installation.');
     }
     const result = summarize(report, code, source);
-    const attachments = report.suites[0].specs[0].tests[0].results[0].attachments;
+    const test = report.suites[0].specs[0].tests[0];
+    result.stepChanges = test.annotations
+      .filter(item => item.type === 'demo-step')
+      .map(item => JSON.parse(item.description));
+    const { attachments } = test.results[0];
     const trace = attachments.find(item => item.name === 'trace');
     if (skipTrace) result.traceSkipReason = skipTrace;
     else if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
