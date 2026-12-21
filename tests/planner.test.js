@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { draftPlan, modelInfo } from '../src/planner.js';
+import { draftPlan, modelInfo, rankChecks } from '../src/planner.js';
 
 const click = { action: 'click', locator: { by: 'role', role: 'button', name: 'Save' } };
 const check = { action: 'text', locator: { by: 'role', role: 'status', name: '' }, value: 'Saved' };
@@ -213,4 +213,21 @@ test('recording metadata stays local and only the original prefix can carry it',
   assert.doesNotMatch(stub.mock.calls[0].arguments[1].body, /private.example.test|provenance|12345678/);
   stub.mock.mockImplementation(() => chat({ ...answer, append: [{ ...check, provenance: { ...provenance, environment: '/demo' } }] }));
   await assert.rejects(draftPlan(input));
+});
+
+test('ranking accepts only a unique subset of observed indexes and falls back atomically', async t => {
+  const suggestions = [{ afterStep: 1, assertion: check }, { afterStep: 3, assertion: check }];
+  let reply;
+  provider(t, () => reply);
+  for (const indexes of [[1, 0], [1], []]) {
+    reply = chat({ indexes });
+    assert.deepEqual(await rankChecks(input.requirement, suggestions), indexes.map(i => suggestions[i]));
+  }
+  for (const invalid of [null, [1], { indexes: [1], append: [check] },
+    ...[[1, 2], [-1], [1, 1], [0.5], ['1'], [check], null].map(indexes => ({ indexes }))]) {
+    reply = chat(invalid);
+    assert.equal(await rankChecks(input.requirement, suggestions), suggestions);
+  }
+  reply = new Response('invalid');
+  assert.equal(await rankChecks(input.requirement, suggestions), suggestions);
 });

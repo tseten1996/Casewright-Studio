@@ -51,7 +51,7 @@ function credentialPath(rawPath) {
   });
 }
 
-function hasCredential(text) {
+export function hasCredential(text) {
   return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
 }
 

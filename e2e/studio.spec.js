@@ -1182,3 +1182,37 @@ test('healthy run offers multiple checks and adds only the selected one as a dra
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
 });
+
+test('ranking requires separate consent and leaves selection and approval to the reviewer', async ({ page }) => {
+  await page.route('**/api/info', async route => {
+    const response = await route.fetch();
+    const provider = { enabled: true, origin: 'https://mock.example.test', model: 'mock' };
+    await route.fulfill({ json: { ...await response.json(), provider } });
+  });
+  let requests = 0;
+  await page.route('**/api/rank', async route => {
+    requests++;
+    const { consent, suggestions } = route.request().postDataJSON();
+    expect(consent).toBe(true);
+    await route.fulfill({ json: { suggestions: [suggestions[1]] } });
+  });
+  await page.goto('/');
+  for (const step of [5, 3])
+    await page.getByRole('button', { name: 'Delete step ' + step }).click();
+  await approve(page);
+  await page.locator('#good').click();
+  await page.getByText('Rank checks with model').click();
+  await expect(page.locator('#content')).toContainText('https://mock.example.test');
+  await expect(page.locator('#content')).toContainText('Enter a license number');
+  expect(requests).toBe(0);
+  await page.getByText('Send and rank').click();
+  await expect(page.locator('#content input')).toHaveCount(1);
+  expect(requests).toBe(1);
+  await expect(page.getByLabel(/List item count/)).not.toBeChecked();
+  await expect(page.locator('#badge')).toHaveText('Approved');
+  await page.getByLabel(/List item count/).check();
+  await page.getByText('Add to draft', { exact: true }).click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
+});

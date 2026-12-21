@@ -53,7 +53,9 @@ You can also click **Compare both builds** to run them in sequence. If the healt
 
 Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check**, select the list item count and choose **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. After a passing healthy demo run or comparison, Studio offers missing checks for the observed driver count and blank-license alert. Selected checks follow the observed step and any request checks attached to it. A check before an action does not verify its outcome.
 
-With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one request to the model. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
+With a [configured model](docs/model.md) and a requirement, choose **Rank checks with model** to review the data before sending it. The model can reorder or omit observed checks. **Review missing checks** still shows the full list offline.
+
+When both builds pass with a model configured, you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one revision request. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 

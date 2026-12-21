@@ -70,6 +70,12 @@ The provider receives one nonstreaming request with system and user messages and
 
 Only the original target URL is used. A draft grants no approval and triggers no browser action. The adapter has no repository, shell or browser tools. Limits are 4,000 requirement characters, 80 total steps, an assertion at the end, up to eight questions and eight warnings, 45 seconds and 128 KiB of provider response. Redirects and automatic retries are disabled. If a draft is rejected, check the endpoint prefix, model JSON support, credentials, expected outcome and step count. Provider errors are intentionally kept out of the browser.
 
+## Ranking observed checks
+
+After a passing healthy demo run or comparison, choose **Rank checks with model** to preview the requirement and observed checks. **Send and rank** authorizes one request. Studio verifies the approved plan, token and exact suggestion list locally at `POST /api/rank`. Only the requirement and observed suggestions go into the provider’s user message.
+
+The model returns a JSON object such as `{"indexes":[2,0]}` to show the third check first and the first check second. An empty array omits all checks. Duplicate or unknown indexes, extra fields, malformed replies and provider failures preserve the original list. You can always review the full list offline. Select checks to add, then review and approve the changed draft before export or execution. Ranking leaves the comparison revision available.
+
 ## Comparison feedback
 
 After both demo builds pass in one comparison, the editor can request a revision via `POST /api/revise`. Studio checks the approved plan and token against in-memory comparison state and requires fresh consent. The server consumes the revision when it starts the provider request. Local validation failures, a disabled planner, missing consent and a busy planner do not consume an attempt. An error response with `revisionConsumed: true` means the provider request started and another comparison is required. No request is retried automatically. Editing the scenario or requirement still clears approval. The provider receives the usual drafting fields plus a summary that both builds passed. The summary adds the known faulty-build behavior only when the steps establish a blank license submission. The token, report and title stay local. Studio requires at least one appended assertion, rejects new interactions and validates the existing title in place of any model-suggested title. Existing steps stay intact. Check for redundant or contradictory assertions before approving.

@@ -1328,7 +1328,7 @@ function offerChecks(suggestions) {
   const button = document.createElement('button');
   button.id = 'review-checks';
   button.textContent = suggestions.length === 1 ? 'Review missing check' : 'Review missing checks';
-  button.onclick = () => {
+  function review(suggestions) {
     if (busy) return toast('Finish the current action first.');
     const choices = suggestions.map(({ afterStep, assertion }) => {
       const label = assertion.action === 'count' ? 'List item count' : 'Alert text';
@@ -1344,12 +1344,40 @@ function offerChecks(suggestions) {
         if (!selected.length) throw new Error('Choose at least one check.');
         if (steps.length + selected.length > 80) throw new Error('A plan can have at most 80 steps.');
         // Insert backwards so each position still refers to the approved version.
-        for (const { afterStep, assertion } of selected.reverse())
+        for (const { afterStep, assertion } of selected.sort((a, b) => a.afterStep - b.afterStep).reverse())
           steps.splice(afterStep, 0, assertion);
         renderSteps();
       });
-  };
+  }
+  button.onclick = () => review(suggestions);
   $('comparison-actions').append(button);
+  const { enabled, origin, model } = info.provider;
+  const requirement = $('goal').value;
+  if (!enabled || !requirement.trim()) return;
+  const rank = document.createElement('button');
+  rank.textContent = 'Rank checks with model';
+  rank.onclick = () => {
+    if (busy) return toast('Finish the current action first.');
+    const payload = { requirement, suggestions };
+    dialog('Review model request',
+      '<p>Send only this requirement and these observed checks to ' + escapeHTML(origin) +
+      ' using ' + escapeHTML(model) + '? Your provider may log or charge for this request. ' +
+      'The model can reorder or omit checks. The full list stays available.</p><code>' +
+      escapeHTML(JSON.stringify(payload, null, 2)) + '</code>',
+      'Send and rank', async () => {
+        if (busy || version !== current || !token) throw new Error('Review the run again.');
+        $('submit').textContent = 'Ranking…';
+        const result = await api('/api/rank', { plan: plan(), token, ...payload, consent: true });
+        if (version !== current) return;
+        if (!result.suggestions.length) {
+          toast('No checks ranked as relevant. You can still review all checks.');
+          return;
+        }
+        review(result.suggestions);
+        return false;
+      });
+  };
+  $('comparison-actions').append(rank);
 }
 
 function showComparison(result, data) {
