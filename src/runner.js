@@ -130,7 +130,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
   if (!port || Number(port) > 65535)
     throw new Error('The demo requires a numeric loopback origin and port.');
   if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
-  const source = compilePlan(plan, { allowRedacted: true, observeDemo: true, originalValues: true, baselines });
+  const source = compilePlan(plan, { studioRun: true, allowRedacted: true, observeDemo: true, originalValues: true, baselines });
   const skipTrace = traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-demo-'));

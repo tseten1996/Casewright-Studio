@@ -1,7 +1,7 @@
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const {
-  constants, openSync, closeSync, fstatSync, readSync, renameSync, unlinkSync,
+  constants, openSync, closeSync, fchmodSync, fstatSync, readSync, renameSync, unlinkSync,
   lstatSync, mkdirSync, mkdtempSync, rmSync, realpathSync, statSync, writeFileSync,
 } = require('node:fs');
 const { join } = require('node:path');
@@ -27,7 +27,7 @@ function snapshot(name) {
     const source = bytes.subarray(0, -1);
     const text = source.toString('utf8');
     if (text.includes('\0') || !Buffer.from(text).equals(source)) refuse(4);
-    return { id: `${info.dev}:${info.ino}:${info.ctimeNs}`, text };
+    return { id: `${info.dev}:${info.ino}:${info.ctimeNs}`, mode: Number(info.mode & 0o777n), text };
   } finally {
     closeSync(fd);
   }
@@ -39,6 +39,7 @@ function replace(name, code, existing) {
   try {
     try {
       writeFileSync(fd, code);
+      if (name === '.gitignore') fchmodSync(fd, existing.mode);
     } finally {
       closeSync(fd);
     }
@@ -89,13 +90,21 @@ function writeWorkflow(directory, root, workflow) {
   if (current.dev !== root.dev || current.ino !== root.ino) refuse(3);
 }
 
-process.once('message', async ({ directory, dev, ino, setup, browsers, names, code, baseURL, review, existing, initGit, workflow, addWorkflow }) => {
+process.once('message', async ({ directory, dev, ino, setup, browsers, names, code, baseURL, review, reviewIgnore, ignore, existing, initGit, workflow, addWorkflow }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
     if (!isDeepStrictEqual(await inspect('.'), setup)) refuse(3);
+    const previousIgnore = reviewIgnore || ignore ? snapshot('.gitignore') : undefined;
+    if (review && !setup.testsId)
+      return process.send({ ignore: previousIgnore }, () => process.exit(0));
+    if (ignore && !isDeepStrictEqual(previousIgnore, ignore.existing)) refuse(3);
     if (!review && !existing && setup.testsId &&
         names.some(name => lstatSync(join('tests', name), { throwIfNoEntry: false }))) refuse(2);
+    if (ignore && ignore.after !== previousIgnore?.text) {
+      if (previousIgnore) replace('.gitignore', ignore.after, previousIgnore);
+      else writeFileSync('.gitignore', ignore.after, exclusive);
+    }
     if (!review && addWorkflow) writeWorkflow(directory, current, workflow);
     if (!review && initGit && setup.canInitGit) initializeGit();
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
@@ -116,7 +125,7 @@ process.once('message', async ({ directory, dev, ino, setup, browsers, names, co
         if (entry && (!entry.isFile() || entry.nlink !== 1)) refuse(4);
         return Boolean(entry);
       });
-      return process.send(result, () => process.exit(0));
+      return process.send({ result, ignore: previousIgnore }, () => process.exit(0));
     }
     if (existing) replace(names[0], code[0], existing);
     else {

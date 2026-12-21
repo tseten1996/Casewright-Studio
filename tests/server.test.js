@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
+import { chmod, stat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
@@ -1145,4 +1145,49 @@ test('large local captures survive worker shutdown and settle before comparison'
   await post('/api/baseline', { plan, token, action: 'save', confirm: true, id: review.id });
   delay = 400;
   assert.equal((await run()).passed, true);
+});
+
+test('marked project saves bind .gitignore edits to a reviewed snapshot', async t => {
+  const { get, post } = await workspace(t);
+  const plan = { ...await get('/sample.json'), loginStatePath: 'playwright/.auth/reviewer.json' };
+  const { token, code } = await post('/api/approve', { plan, reviewed: true });
+  assert.ok(code.includes('test.use({ storageState: "playwright/.auth/reviewer.json" });'));
+  const folder = await temporaryFolder(t);
+  const path = join(folder, '.gitignore');
+  const review = () => post('/api/spec-path', { plan, token, folder });
+  const save = (confirmation, updateIgnore, status = 200) => post('/api/save-spec',
+    { plan, token, confirmation, confirm: true, createProject: true, updateIgnore }, status);
+  const first = await review();
+  assert.deepEqual(await readdir(folder), []);
+  writeFileSync(path, 'dist/');
+  await save(first.confirmation, true, 409);
+  const second = await review();
+  assert.match(second.ignoreDiff, /\+playwright\/\.auth\//);
+  await save(second.confirmation, false, 403);
+  assert.equal(await readFile(path, 'utf8'), 'dist/');
+  writeFileSync(path, 'dist/\r\nlogs/');
+  await save(second.confirmation, true, 409);
+  assert.deepEqual(await readdir(folder), ['.gitignore']);
+  await chmod(path, 0o644);
+  const mode = (await stat(path)).mode;
+  const third = await review();
+  await save(third.confirmation, true);
+  assert.equal((await stat(path)).mode, mode);
+  assert.equal(await readFile(path, 'utf8'), 'dist/\r\nlogs/\r\nplaywright/.auth/\r\n');
+  assert.equal(await readFile(third.path, 'utf8'), code);
+  assert.equal((await review()).ignoreDiff, undefined);
+
+  const fresh = await temporaryFolder(t);
+  const created = await post('/api/spec-path', { plan, token, folder: fresh });
+  const { commit } = await post('/api/save-spec', {
+    plan, token, confirm: true, createProject: true, initGit: true, confirmation: created.confirmation,
+  });
+  assert.ok(commit.files.includes('.gitignore'));
+  const git = (...args) => execFileSync('git', args, { cwd: fresh, encoding: 'utf8' });
+  git('config', 'user.name', 'Reviewer');
+  git('config', 'user.email', 'reviewer@example.test');
+  await post('/api/commit-specs', { confirmation: commit.confirmation, confirm: true });
+  assert.equal(git('show', 'HEAD:.gitignore'), 'playwright/.auth/\n');
+  assert.equal(git('status', '--porcelain'), '');
+  assert.equal(await readFile(join(fresh, '.gitignore'), 'utf8'), 'playwright/.auth/\n');
 });

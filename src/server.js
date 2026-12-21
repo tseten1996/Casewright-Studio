@@ -157,7 +157,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         const codes = plans.map(plan => compilePlan(plan));
         const binding = hash([data.workflows, plans]);
         if (path === '/api/spec-path') {
-          const target = await destination(data.folder, plans.map(plan => plan.title));
+          const target = await destination(data.folder, plans.map(plan => plan.title), plans.some(plan => plan.loginStatePath));
           const { paths } = target;
           if (target.conflicts?.some(Boolean))
             return send({ paths, conflicts: target.conflicts });
@@ -170,20 +170,29 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
               : createTwoFilesPatch('Saved spec', 'Approved spec', text, code, '', '', { maxEditLength: 2000 });
             if (!diff) fail('Too many changes to review safely. Choose another destination.');
           }
+          let ignoreDiff;
+          if (target.ignore) {
+            const { existing, after } = target.ignore;
+            if (existing) checkSecret('Existing .gitignore', existing.text);
+            if (existing?.text !== after)
+              ignoreDiff = createTwoFilesPatch(existing ? '.gitignore' : '/dev/null', '.gitignore', existing?.text ?? '', after);
+          }
           const confirmation = randomUUID();
           const options = target.setup.createProject ? project.projectOptions(base, target.workflow) : undefined;
-          const review = { target, confirmation, binding, options };
+          const updateIgnore = Boolean(target.ignore?.existing && ignoreDiff);
+          const review = { target, confirmation, binding, options, updateIgnore };
           if (approval) approval.save = review;
           else {
             if (savedReviews.size >= 16) savedReviews.delete(savedReviews.keys().next().value);
             savedReviews.set(confirmation, review);
           }
           const { createProject, canInitGit, files, testsId } = target.setup;
-          return send({ path: paths[0], paths, confirmation, diff, options, createProject, canInitGit, workflow: target.workflow, files, createTests: !testsId });
+          return send({ path: paths[0], paths, confirmation, diff, ignoreDiff, updateIgnore, options, createProject, canInitGit, workflow: target.workflow, files, createTests: !testsId });
         }
         const pending = approval ? approval.save : savedReviews.get(data.confirmation);
         if (!pending || pending.binding !== binding || data.confirm !== true || data.confirmation !== pending.confirmation ||
             (pending.target.setup.createProject && data.createProject !== true) ||
+            (pending.updateIgnore && data.updateIgnore !== true) ||
             (data.addWorkflow === true && !pending.target.workflow) ||
             (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
