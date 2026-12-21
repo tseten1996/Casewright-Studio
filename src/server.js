@@ -328,6 +328,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      // Studio's temporary runs have no persistent Playwright baselines.
+      function checkRunnable(steps) {
+        if (steps.some(step => step.action === 'screenshot'))
+          fail('Run screenshot comparisons in the exported Playwright project with local baselines.');
+      }
+      if (['/api/run', '/api/compare', '/api/local-confirm', '/api/local'].includes(path))
+        checkRunnable(plan.steps);
       if (path === '/api/replay-confirm' || path === '/api/replay') {
         const { before, id } = data;
         const demo = plan.url === '/demo';
@@ -338,6 +345,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (!Number.isInteger(before) || before < 1 || before > plan.steps.length ||
             typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))
           fail('Choose a step and recording ID.');
+        checkRunnable(plan.steps.slice(0, before - 1));
         if (running || recording) fail('Close the current run or recorder first.', 409);
         const input = checkTarget({ ...plan, url }, origin);
         if (path === '/api/replay-confirm') {

@@ -53,6 +53,7 @@ const operations = {
   request: { assertion: true },
   noRequest: { assertion: true },
   accessibility: { assertion: true },
+  screenshot: { assertion: true, method: 'toHaveScreenshot', value: true },
   url: { assertion: true },
   visible: { method: 'toBeVisible', assertion: true },
   hidden: { method: 'toBeHidden', assertion: true },
@@ -173,7 +174,7 @@ function validateProvenance(input) {
       !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(sessionId) ||
       typeof environment !== 'string' || environment.length > 512 ||
       environment !== recordingEnvironment(environment) ||
-      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) || action === 'accessibility' ||
+      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) || action === 'accessibility' || action === 'screenshot' ||
       (action === 'url' ? target !== 'page' : ![...roles, 'label', 'text', 'testId'].includes(target)) ||
       !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
     throw new Error('Invalid recording provenance.');
@@ -195,14 +196,24 @@ export function validateStep(input, { allowRedacted = false } = {}) {
     throw new Error('Choose a supported action or assertion.');
   }
   const recorded = Object.hasOwn(input, 'provenance');
-  if (action === 'accessibility') {
+  if (action === 'accessibility' || action === 'screenshot') {
     const scoped = Object.hasOwn(input, 'locator');
-    object(input, 'Accessibility scan', scoped ? ['action', 'locator'] : ['action']);
-    if (!scoped) return { action };
+    const fields = action === 'screenshot' ? ['action', 'value'] : ['action'];
+    if (scoped) fields.push('locator');
+    object(input, action === 'screenshot' ? 'Screenshot' : 'Accessibility scan', fields);
+    const step = { action };
+    if (action === 'screenshot') {
+      const name = dataText(input.value, 'Snapshot name', 100);
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*\.png$/.test(name) ||
+          /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name))
+        throw new Error('Use a .png filename starting with a letter or digit. Only letters, digits, underscores and hyphens are allowed before .png.');
+      step.value = name;
+    }
+    if (!scoped) return step;
     const locator = validateLocator(input.locator);
     checkSecret('Scan target', locator.name);
     if (sensitiveWorkflowValue(locator.name)) throw new Error('Use a synthetic scan target without secrets.');
-    return { action, locator };
+    return { ...step, locator };
   }
   if (action === 'url') {
     object(input, 'Page URL check', recorded ? ['action', 'path', 'provenance'] : ['action', 'path']);
@@ -313,9 +324,16 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
     throw new Error('A plan needs 1 to 80 steps.');
   }
   const steps = [];
+  const snapshots = new Set();
   for (let i = 0; i < input.steps.length; i++) {
     try {
-      steps.push(validateStep(ownValue(input.steps, i), { allowRedacted }));
+      const step = validateStep(ownValue(input.steps, i), { allowRedacted });
+      if (step.action === 'screenshot') {
+        const name = step.value.toLowerCase();
+        if (snapshots.has(name)) throw new Error('Use a unique snapshot name. Names ignore letter case.');
+        snapshots.add(name);
+      }
+      steps.push(step);
     } catch (error) {
       throw new Error(`Step ${i + 1}: ${error.message}`);
     }
@@ -367,9 +385,9 @@ function compileStep({ action, locator, value, path }) {
   if (action === 'accessibility' && !locator)
     return '  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);';
   const operation = operations[action];
-  const { position } = locator;
+  const position = locator?.position;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
-  const target = compileLocator(locator) + suffix;
+  const target = locator ? compileLocator(locator) + suffix : 'page';
   // Axe accepts CSS scopes. Mark the strict Playwright match without using page text as CSS.
   if (action === 'accessibility') return `  {
     const target = await ${target}.elementHandle();
@@ -420,8 +438,11 @@ export function compilePlan(input, options) {
   if (!rows || options?.originalValues) {
     return [...imports, ...compileTest(title, url, steps, observe), ''].join('\n');
   }
-  const tests = rows.map(({ name, values }) => {
-    const resolved = resolveRowSteps(steps, values);
+  const tests = rows.map(({ name, values }, index) => {
+    // Named baselines share a directory across all tests in this spec.
+    const resolved = resolveRowSteps(steps, values).map(step => step.action === 'screenshot'
+      ? { ...step, value: `row-${index + 1}-${step.value}` }
+      : step);
     return compileTest(name, url, resolved, observe).map(line => '  ' + line).join('\n');
   });
   return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');
@@ -522,7 +543,7 @@ export async function performStep(page, expect, input) {
     }
     return;
   }
-  const target = resolveLocator(page, locator);
+  const target = locator ? resolveLocator(page, locator) : page;
   const operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
   const args = stepArguments(action, value);
