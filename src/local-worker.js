@@ -157,7 +157,9 @@ async function execute(input, origin, report, captureTrace, replay) {
         continue;
       }
       const endStep = armChecks(step);
-      message = 'Step ' + step + ' failed. Check the locator and expected result.';
+      message = 'Step ' + step + (item.action === 'url'
+        ? ' failed. The page URL path did not match.'
+        : ' failed. Check the locator and expected result.');
       await performStep(page, expect.configure({ timeout: 2000 }), item);
       await endStep();
     }

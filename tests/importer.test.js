@@ -394,3 +394,19 @@ test('negated checks retain literal arguments and compile with .not', () => {
   assert.equal(masked.steps[0].value, '[REDACTED]');
   assert.doesNotMatch(JSON.stringify(masked), /private-input/);
 });
+
+test('page URL checks import a literal path and export an exact pathname predicate', () => {
+  const recording = arg => `await expect(page).toHaveURL(${arg});`;
+  const { steps } = parseRecording(recording("'/orders/42'"));
+  assert.equal(steps[0].provenance.target, 'page');
+  assert.equal(steps[0].path, '/orders/42');
+  assert.ok(compilePlan({ title: 'Orders', url: '/demo', steps })
+    .includes('await expect(page).toHaveURL(url => url.pathname === "/orders/42");'));
+  for (const path of ['orders', '//host', '/a?b', '/a#c', '/user:pass@host', '/token/abc',
+    '/session/abc', '/a/../b', '/%73ecret', 'https://example.org/orders']) {
+    assert.throws(() => validateStep({ action: 'url', path }));
+    assert.throws(() => parseRecording(recording(JSON.stringify(path))), /Line 1/);
+  }
+  for (const arg of ['path', '/orders/', 'url => true', "'/orders', {}"])
+    assert.throws(() => parseRecording(recording(arg)), /Line 1/);
+});

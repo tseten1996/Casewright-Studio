@@ -33,11 +33,11 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `title` | Nonblank string, at most 160 characters. Validation trims surrounding whitespace. |
 | `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
-| `steps[].action` | One operation from the table below or a [request check](#request-checks). |
+| `steps[].action` | One operation from the table below, a [page URL check](#page-url-check) or a [request check](#request-checks). |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
-| `steps[].method`, `steps[].path` | Required for both request checks only. |
+| `steps[].method`, `steps[].path` | Request checks require both. Page URL checks require only `path`. |
 | `steps[].status` | Required for `request` only. |
-| `steps[].locator` | One supported locator except for request checks. |
+| `steps[].locator` | One supported locator except for page URL and request checks. |
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 
@@ -68,6 +68,16 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `checked` | Omit | `toBeChecked()` |
 
 The operations from `visible` through `checked` are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
+
+## Page URL check
+
+Choose **Page URL path equals** after an interaction to check where the browser arrived.
+
+```json
+{"action":"url","path":"/orders"}
+```
+
+Studio exports `await expect(page).toHaveURL(url => url.pathname === "/orders");`. Playwright retries until the pathname matches exactly, including case and trailing slashes. The actual origin, query and fragment do not affect this assertion. Enter a plain path starting with a single slash. Omit credentials, sensitive segments, escapes, dot segments, queries and fragments.
 
 ## Request checks
 
