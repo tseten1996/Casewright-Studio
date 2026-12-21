@@ -69,12 +69,13 @@ function initializeGit() {
   }
 }
 
-process.once('message', async ({ directory, dev, ino, setup, name, code, baseURL, review, existing, initGit }) => {
+process.once('message', async ({ directory, dev, ino, setup, names, code, baseURL, review, existing, initGit }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
     if (!isDeepStrictEqual(await inspect('.'), setup)) refuse(3);
-    if (!review && !existing && setup.testsId && lstatSync(join('tests', name), { throwIfNoEntry: false })) process.exit(2);
+    if (!review && !existing && setup.testsId &&
+        names.some(name => lstatSync(join('tests', name), { throwIfNoEntry: false }))) refuse(2);
     if (!review && initGit && setup.canInitGit) initializeGit();
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
     const tests = lstatSync('tests', { bigint: true });
@@ -88,9 +89,32 @@ process.once('message', async ({ directory, dev, ino, setup, name, code, baseURL
     const pinned = statSync('.', { bigint: true });
     if (realpathSync('.') !== join(directory, 'tests') || pinned.dev !== tests.dev || pinned.ino !== tests.ino ||
         (setup.testsId && setup.testsId !== `${pinned.dev}:${pinned.ino}`)) refuse(3);
-    if (review) return process.send(snapshot(name), () => process.exit(0));
-    if (existing) replace(name, code, existing);
-    else writeFileSync(name, code, exclusive);
+    if (review) {
+      const result = names.length === 1 ? snapshot(names[0]) : names.map(name => {
+        const entry = lstatSync(name, { throwIfNoEntry: false });
+        if (entry && (!entry.isFile() || entry.nlink !== 1)) refuse(4);
+        return Boolean(entry);
+      });
+      return process.send(result, () => process.exit(0));
+    }
+    if (existing) replace(names[0], code[0], existing);
+    else {
+      // Reserve every filename exclusively before writing any spec content.
+      const created = [];
+      try {
+        for (const name of names) created.push({ name, fd: openSync(name, 'wx', exclusive.mode) });
+        created.forEach(({ fd }, index) => writeFileSync(fd, code[index]));
+      } catch (error) {
+        for (const { name, fd } of created) {
+          const entry = lstatSync(name, { throwIfNoEntry: false });
+          const original = fstatSync(fd);
+          if (entry?.ino === original.ino && entry.dev === original.dev) unlinkSync(name);
+        }
+        throw error;
+      } finally {
+        for (const { fd } of created) closeSync(fd);
+      }
+    }
     process.exit(0);
   } catch (error) {
     process.exit(error.status ?? (error.code === 'EEXIST' ? 2 : 1));

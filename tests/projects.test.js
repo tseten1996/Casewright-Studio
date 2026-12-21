@@ -350,3 +350,18 @@ test('saved requests delete independently and a stale row cannot delete its repl
   t.after(() => reopened.close());
   assert.deepEqual(reopened.listRequests().requests.map(row => row.body), ['Check receipt']);
 });
+
+test('batch choices exclude changed plans even when the stored review and spec are intact', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); store.close(); });
+  store.request('save', initial, 'Approved');
+  store.saveKnowledge({ ...plan, title: 'Knowledge workflow' });
+  const refs = store.saveChoices();
+  assert.equal(refs.length, 2);
+  for (const table of ['revisions', 'knowledge'])
+    db.exec(`UPDATE ${table} SET content = json_set(content, '$.plan.title', 'Different workflow')`);
+  assert.deepEqual(store.saveChoices(), []);
+  for (const ref of refs) assert.throws(() => store.approvedPlan(ref), { status: 409 });
+});

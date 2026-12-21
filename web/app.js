@@ -980,7 +980,7 @@ $('save').onclick = () => {
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
 };
-function setupFolderPicker() {
+function setupFolderPicker(selection) {
   const input = $('folder');
   const browse = $('browse');
   const picker = $('picker');
@@ -1003,7 +1003,7 @@ function setupFolderPicker() {
     picker.replaceChildren('Loading folders…');
     $('error').textContent = '';
     try {
-      const { directory, parent, children } = await api('/api/folders', { plan: plan(), token, folder });
+      const { directory, parent, children } = await api('/api/folders', { ...selection(), folder });
       const current = document.createElement('code');
       current.textContent = directory;
       const list = document.createElement('div');
@@ -1035,18 +1035,59 @@ function setupFolderPicker() {
   }
 }
 
-$('save-spec').onclick = () => {
+$('save-spec').onclick = () => saveDialog();
+$('save-suite').onclick = async () => {
+  dialog('Save approved specs', '<p>Loading approved workflows…</p>');
+  const marker = $('content').firstChild;
+  try {
+    const choices = await api('/api/save-choices', {});
+    if (!marker.isConnected) return;
+    if (!choices.length) {
+      marker.textContent = 'Approve a workflow and save a local revision or knowledge base version first.';
+      return;
+    }
+    dialog('Select approved workflows', '<p>Choose current approved versions to save together.</p>' +
+      choices.map(({ title, source, version, id }, i) =>
+        '<label class="inline"><input type="checkbox" name="workflow" value="' + i + '">' +
+        escapeHTML(title) + ' · ' + (source === 'project' ? 'Project' : 'Knowledge base') +
+        ' v' + version + ' · ' + escapeHTML(id.slice(0, 6)) + '</label>').join(''),
+    'Choose folder', () => {
+      const selected = Array.from($('content').querySelectorAll('input:checked'), input => choices[input.value]);
+      if (!selected.length) throw new Error('Select at least one workflow.');
+      saveDialog(selected);
+      return false;
+    });
+  } catch (error) {
+    if (marker.isConnected) marker.textContent = error.message;
+  }
+};
+
+function saveDialog(workflows, initialFolder = '') {
+  const selection = () => workflows ? { workflows } : { plan: plan(), token };
+  const title = workflows ? 'Save approved specs (' + workflows.length + ')' : 'Save spec to folder';
   let pending, folder;
   const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
     '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
     '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
-  dialog('Save spec to folder', prompt, 'Review path', async () => {
+  dialog(title, prompt, 'Review path', async () => {
     if (!pending) {
       folder = $('folder').value;
-      pending = await api('/api/spec-path', { plan: plan(), token, folder });
-      $('dialog-title').textContent = pending.createProject ? 'Create a Playwright project and save?' : 'Save this approved spec?';
+      const review = await api('/api/spec-path', { ...selection(), folder });
+      if (review.conflicts) {
+        dialog('Files already exist', '<p>Nothing was written. Select one existing file to review an update separately.</p>' +
+          review.paths.map((path, i) => (review.conflicts[i]
+            ? '<label class="inline"><input type="radio" required name="conflict" value="' + i + '">Existing file</label>'
+            : '') + '<code>' + escapeHTML(path) + '</code>').join(''),
+        'Review update', () => {
+          saveDialog([workflows[$('content').querySelector('input:checked').value]], folder);
+          return false;
+        });
+        return false;
+      }
+      pending = review;
+      $('dialog-title').textContent = pending.createProject ? 'Create a Playwright project and save?' : pending.paths.length > 1 ? 'Save these approved specs?' : 'Save this approved spec?';
       $('content').innerHTML = '<code id="destination"></code><p>Check that the test contains only synthetic data.</p>';
-      $('destination').textContent = pending.path;
+      $('destination').textContent = pending.paths.join('\n');
       if (pending.diff) {
         $('dialog-title').textContent = 'Replace the saved spec?';
         const changes = document.createElement('pre');
@@ -1069,29 +1110,30 @@ $('save-spec').onclick = () => {
           '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
           '<p>Studio will not commit, push or configure a remote.</p>');
       }
-      $('submit').textContent = pending.createProject ? 'Create project and save' : 'Save spec';
+      $('submit').textContent = pending.createProject ? 'Create project and save' : pending.paths.length > 1 ? 'Save specs' : 'Save spec';
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
     }
     try {
       await api('/api/save-spec', {
-        plan: plan(), token, confirmation: pending.confirmation, confirm: true,
+        ...selection(), confirmation: pending.confirmation, confirm: true,
         initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });
-      toast('Saved ' + pending.path);
+      toast(pending.paths.length > 1 ? 'Saved ' + pending.paths.length + ' specs.' : 'Saved ' + pending.path);
     } catch (error) {
       pending = undefined;
-      $('dialog-title').textContent = 'Save spec to folder';
+      $('dialog-title').textContent = title;
       $('content').innerHTML = prompt;
-      setupFolderPicker();
+      setupFolderPicker(selection);
       $('folder').value = folder;
       $('submit').textContent = 'Review path';
       throw error;
     }
   });
-  setupFolderPicker();
-};
+  setupFolderPicker(selection);
+  $('folder').value = initialFolder;
+}
 $('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText(code);

@@ -202,6 +202,8 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
         const restoredFrom = action === 'restore' ? positive(data.revision) : null;
         if (restoredFrom && restoredFrom >= head) fail('Choose an earlier revision.');
         const content = snapshot(restoredFrom ? read(id, restoredFrom) : data);
+        if (!restoredFrom && review.startsWith('Approved'))
+          content.approvedDigest = specRevision(JSON.stringify(content.plan));
         if (issue) content.issue = issue;
         if (runs) content.runs = runs;
         const revision = (head ?? 0) + 1;
@@ -372,5 +374,44 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     return { plan: knowledgePlan(plan), summary: workflowSummary(summary), spec, expectedOutcome, issue, runs };
   }
 
-  return { request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  // Only current heads are eligible. Re-read them for both review and confirmation.
+  function approvedPlan({ id, version, source }) {
+    if (typeof id !== 'string') fail('Choose a workflow.');
+    const stale = () => fail('Workflow changed. Select approved workflows again.', 409);
+    if (source === 'project') {
+      const row = db.prepare('SELECT revision, review, content FROM revisions WHERE id = ? ORDER BY revision DESC LIMIT 1').get(id);
+      if (!row || row.revision !== version || !row.review.startsWith('Approved')) stale();
+      const saved = JSON.parse(row.content);
+      const { plan } = snapshot(saved);
+      if (saved.approvedDigest !== specRevision(JSON.stringify(plan))) stale();
+      return plan;
+    }
+    if (source !== 'knowledge') stale();
+    const row = db.prepare('SELECT version, content FROM knowledge WHERE id = ? ORDER BY version DESC LIMIT 1').get(id);
+    if (!row || row.version !== version) stale();
+    const { plan, spec } = decodeKnowledge(row.content);
+    if (compilePlan(plan) !== spec.code) stale();
+    return plan;
+  }
+
+  function saveChoices() {
+    const choices = [];
+    const seen = new Set();
+    function add(ref) {
+      try {
+        choices.push({ ...ref, title: approvedPlan(ref).title });
+      } catch {
+        // Invalid, sensitive or unverifiable revisions are never selectable.
+      }
+    }
+    for (const { id, revision, review } of request('list').projects)
+      if (review.startsWith('Approved')) add({ source: 'project', id, version: revision });
+    for (const { id, version } of listKnowledge()) {
+      if (!seen.has(id)) add({ source: 'knowledge', id, version });
+      seen.add(id);
+    }
+    return choices;
+  }
+
+  return { approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }
