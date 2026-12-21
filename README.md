@@ -195,6 +195,16 @@ Select **Add a GitHub Actions workflow** during project review to save the displ
 
 After saving at the root of a Git working tree on a branch, review the file list and message. **Commit locally** includes only the saved specs and any setup files created by that save. **Cancel** leaves the files on disk without staging or committing them. Studio uses your existing Git identity and never pushes or changes remotes or Git settings. It skips hooks, signing and clean filters. If your project requires those, cancel and commit manually. If the branch or saved files change before confirmation, review the changes in Git and commit manually.
 
+### Mark parameters and add data rows
+
+Edit a Fill, Select option, or text, value or count assertion step. Enter a unique **Parameter name** and save. Under **Data rows**, choose **Add row**, name the case and enter synthetic values for each parameter. Click a row to edit it or use its trash button to delete it.
+
+New columns start with the step’s original value. Renaming a parameter keeps its values. Clearing the parameter name or deleting the step removes its column. Removing the last column clears all rows. Parameter and row edits return the test to Draft.
+
+Composing a draft from one saved workflow keeps its parameters and rows. Combining several workflows uses their original step values and explains the omission in the draft notes. The source workflows keep their data.
+
+Plan JSON and project revisions keep up to 100 named rows within the existing size limits. Runs and Playwright exports still use the original step values.
+
 ## Scope and privacy
 
 Studio handles one scenario of up to 80 steps. It parses a subset of Playwright source without executing the import. Studio runs `/demo` and one optional local HTTP origin. For other destinations, export the approved spec and run it in your Playwright project with its fixtures and test data.

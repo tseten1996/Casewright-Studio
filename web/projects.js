@@ -9,6 +9,7 @@ function difference(before, after) {
   }
   field('Name', before.plan.title, after.plan.title);
   field('URL', before.plan.url, after.plan.url);
+  field('Data rows', before.plan.rows, after.plan.rows);
   field('Requirement', before.requirement, after.requirement);
   field('Notes', before.notes, after.notes);
   const a = before.plan.steps, b = after.plan.steps;

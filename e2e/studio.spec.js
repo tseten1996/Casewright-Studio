@@ -1620,3 +1620,71 @@ for (const [engine, label] of [[firefox, 'Firefox'], [webkit, 'WebKit']]) {
     }
   });
 }
+
+test('parameter and data row edits retire approval and preserve named columns', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  const mark = async name => {
+    await page.locator('[data-edit="2"]').click();
+    await page.getByLabel('Parameter name').fill(name);
+    await page.locator('#submit').click();
+    await expect(page.locator('#steps')).toContainText('Parameter · ' + name);
+    await expect(page.locator('#badge')).toHaveText('Draft');
+  };
+  await mark('Message');
+  await approve(page);
+  await page.locator('#add-row').click();
+  await page.getByLabel('Row name').fill('Missing license');
+  await page.getByLabel('Message', { exact: true }).fill('person@example.org');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('sensitive');
+  await page.locator('#cell-0').fill('Required');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await approve(page);
+  await mark('Alert');
+  await expect(page.locator('#data-rows')).toContainText('Alert = “Required”');
+  await approve(page);
+  await page.locator('[data-row="0"]').click();
+  await page.locator('#cell-0').fill('Missing');
+  await page.locator('#submit').click();
+  await expect(page.locator('#data-rows')).toContainText('Alert = “Missing”');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await approve(page);
+  await page.getByRole('button', { name: 'Delete row Missing license' }).click();
+  await expect(page.locator('#data-rows')).toBeEmpty();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});
+
+test('composing saved workflows explains when original values replace data rows', async ({ page }) => {
+  await page.goto('/');
+  for (const title of ['Parcel pickup', 'Parcel delivery']) {
+    await page.locator('#name').fill(title);
+    await page.locator('[data-edit="2"]').click();
+    await page.getByLabel('Parameter name').fill('Message');
+    await page.locator('#submit').click();
+    await page.locator('#add-row').click();
+    await page.getByLabel('Row name').fill('Example');
+    await page.locator('#submit').click();
+    await approve(page);
+    await page.locator('#save-knowledge').click();
+    await page.getByRole('button', { name: 'Save workflow' }).click();
+    await expect(page.locator('#save-knowledge')).toBeHidden();
+    await page.reload();
+  }
+  const request = page.getByLabel('Test request');
+  const results = page.locator('#request-matches');
+  for (const count of [1, 2]) {
+    await request.fill('Parcel');
+    await request.press('Enter');
+    for (let i = 0; i < count; i++) await results.getByRole('checkbox').nth(i).check();
+    await results.getByRole('button', { name: 'Compose draft' }).click();
+    await expect(page.locator('#steps li')).toHaveCount(5 * count);
+    if (count === 1) await expect(page.locator('#data-rows')).toContainText('Example');
+    else {
+      await expect(page.locator('#data')).toBeHidden();
+      await expect(page.locator('#notes')).toContainText('Parameters and data rows remain in the source workflows.');
+    }
+    await expect(page.locator('#badge')).toHaveText('Draft');
+  }
+});

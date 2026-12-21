@@ -1,4 +1,4 @@
-import { hasCredential, sensitive, sensitiveSegment } from './sensitive.js';
+import { sensitiveWorkflowValue, checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
 
 // The compiler consumes JSON data only. Approval is checked by the caller.
 export const roles = Object.freeze([
@@ -217,12 +217,21 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   const needsValue = operations[action].value;
   const fields = needsValue ? ['action', 'locator', 'value'] : ['action', 'locator'];
   if (recorded) fields.push('provenance');
+  const marked = Object.hasOwn(input, 'parameter') && needsValue &&
+    (action === 'fill' || action === 'selectOption' || operations[action].assertion);
+  if (marked) fields.push('parameter');
   object(input, 'Step', fields);
   const step = { action, locator: validateLocator(input.locator, allowRedacted) };
   if (recorded) step.provenance = validateProvenance(input.provenance);
   if (!needsValue) return step;
 
   const value = string(input.value, 'Value', { allowRedacted, empty: ['fill', 'value', 'notValue'].includes(action) });
+  if (marked) {
+    step.parameter = dataText(input.parameter, 'Parameter name', 64).trim();
+    if (isFieldValueAction(action) && sensitive(step.locator.name, ''))
+      throw new Error('Choose a non-sensitive field for synthetic data.');
+    dataText(value, 'Default value', 512, true);
+  }
   if (action === 'press' && !supportedKey(value)) {
     throw new Error(`Choose a supported key or a shortcut such as ControlOrMeta+a.`);
   }
@@ -247,8 +256,47 @@ export function expectedOutcome(plan) {
   return plan.steps.filter(isAssertion);
 }
 
+function dataText(input, label, max, empty = false) {
+  const value = string(input, label, { max, empty });
+  checkSecret(label, value);
+  if (sensitiveWorkflowValue(value))
+    throw new Error(label + ' contains sensitive data. Use synthetic data.');
+  return value;
+}
+
+// Steps have already passed validateStep. Bind by name so reordering keeps each column intact.
+export function validateRows(steps, rows) {
+  const parameters = steps.filter(step => step.parameter);
+  const names = parameters.map(step => step.parameter);
+  if (new Set(names.map(name => name.toLowerCase())).size !== names.length)
+    throw new Error('Use a unique name for each parameter.');
+  if (!Array.isArray(rows) || rows.length > 100 || (rows.length && !names.length))
+    throw new Error('Use up to 100 rows with at least one parameter.');
+  const seen = new Set();
+  const result = [];
+  for (let i = 0; i < rows.length; i++) {
+    try {
+      const row = ownValue(rows, i);
+      object(row, 'Row', ['name', 'values']);
+      const name = dataText(row.name, 'Row name', 80).trim();
+      if (seen.has(name.toLowerCase())) throw new Error('Use a unique row name.');
+      seen.add(name.toLowerCase());
+      object(row.values, 'Row values', names);
+      const values = Object.fromEntries(parameters.map(step => {
+        const value = validateStep({ ...step, value: row.values[step.parameter] }).value;
+        return [step.parameter, value];
+      }));
+      result.push({ name, values });
+    } catch (error) {
+      throw new Error(`Row ${i + 1}: ${error.message}`);
+    }
+  }
+  return result;
+}
+
 export function validatePlan(input, { allowRedacted = false } = {}) {
-  object(input, 'Plan', ['title', 'url', 'steps']);
+  const hasRows = Object.hasOwn(input ?? {}, 'rows');
+  object(input, 'Plan', hasRows ? ['title', 'url', 'steps', 'rows'] : ['title', 'url', 'steps']);
   const title = string(input.title, 'Title', { allowRedacted, max: 160 }).trim();
   const url = validateUrl(input.url);
   if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 80) {
@@ -265,7 +313,8 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
   if (!isAssertion(steps.at(-1))) {
     throw new Error('End the plan with an assertion that checks the expected outcome.');
   }
-  return { title, url, steps };
+  const rows = validateRows(steps, hasRows ? input.rows : []);
+  return rows.length ? { title, url, steps, rows } : { title, url, steps };
 }
 
 // Keep user text inside quoted TypeScript literals, even when it contains line separators.

@@ -233,3 +233,12 @@ test('ranking accepts only a unique subset of observed indexes and falls back at
   reply = new Response('invalid');
   assert.deepEqual(await rankChecks(input.requirement, suggestions), { ranked: false, suggestions });
 });
+
+test('only reviewer steps can carry parameters through model drafting', async t => {
+  const marked = { ...check, parameter: 'Message' };
+  const stub = provider(t);
+  const request = { ...input, steps: [marked] };
+  assert.deepEqual((await draftPlan(request)).plan.steps, [marked, check]);
+  stub.mock.mockImplementation(() => chat({ ...answer, append: [{ ...check, parameter: 'Injected' }] }));
+  await assert.rejects(draftPlan(request));
+});

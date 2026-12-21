@@ -70,6 +70,7 @@ const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', ...valueCh
 let info,
   sample,
   steps = [],
+  rows = [],
   savedToken, workflowId, workflowSummary = '',
   token = '',
   code = '',
@@ -80,7 +81,7 @@ let info,
 let applyDialog,
   submitting = false;
 function plan() {
-  return { title: $('name').value.trim(), url: $('target').value.trim(), steps };
+  return { title: $('name').value.trim(), url: $('target').value.trim(), steps, ...(rows.length ? { rows } : {}) };
 }
 async function api(route, data) {
   const response = await fetch(
@@ -222,6 +223,7 @@ function showMatches(text, matches) {
         const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
         if (notes.length > 1)
           notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
+        if (draft.warning) notes.push(draft.warning);
         load(draft.plan, text, ['Composed from', ...notes]);
         library.markClean();
         requestMatches.replaceChildren();
@@ -467,7 +469,75 @@ function changed() {
 function requestLabel({ method, path, status }) {
   return method + ' ' + path + (status === undefined ? ' · not sent' : ' → ' + status);
 }
+function parameters(list = steps) {
+  return list.filter(step => step.parameter);
+}
+
+function updateColumns(old, next) {
+  const columns = parameters(steps.filter(step => step !== old));
+  if (next?.parameter) columns.push(next);
+  const updated = columns.length ? rows.map(({ name, values }) => {
+    const cells = { ...values };
+    if (old?.parameter) delete cells[old.parameter];
+    if (next?.parameter) {
+      const value = old?.parameter ? values[old.parameter] : next.value;
+      return { name, values: { ...cells, [next.parameter]: value } };
+    }
+    return { name, values: cells };
+  }) : [];
+  return { parameters: columns, rows: updated };
+}
+
+function renderRows() {
+  const columns = parameters();
+  $('data').hidden = !columns.length;
+  $('add-row').disabled = rows.length >= 100;
+  $('data-rows').innerHTML = rows.map(({ name, values }, i) =>
+    '<div class="row between"><button class="plain desc" title="Edit row" data-row="' + i + '">' +
+    '<strong>' + escapeHTML(name) + '</strong>' +
+    columns.map(({ parameter }) => '<small>' + escapeHTML(parameter) + ' = “' +
+      escapeHTML(values[parameter]) + '”</small>').join('') +
+    '</button><button class="plain" data-remove="' + i + '" aria-label="Delete row ' +
+    escapeHTML(name) + '">' + icon('trash') + '</button></div>'
+  ).join('');
+}
+
+function editRow(index) {
+  const old = rows[index];
+  const columns = parameters();
+  dialog(old ? 'Edit data row' : 'Add data row',
+    '<p>Use synthetic values only.</p><label>Row name<input id="row-name" required maxlength="80" autocomplete="off"></label>' +
+    columns.map(({ parameter }, i) => '<label>' + escapeHTML(parameter) +
+      '<textarea id="cell-' + i + '" rows="2" maxlength="512" autocomplete="off"></textarea></label>').join(''),
+    old ? 'Save row' : 'Add row',
+    async () => {
+      const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, $('cell-' + i).value]));
+      const candidate = rows.slice();
+      candidate[index] = { name: $('row-name').value, values };
+      rows = (await api('/api/rows', { parameters: columns, rows: candidate })).rows;
+      renderRows();
+      changed();
+      returnFocus = $('data-rows').querySelector('[data-row="' + index + '"]');
+    });
+  $('row-name').value = old?.name ?? '';
+  columns.forEach(({ parameter, value }, i) => {
+    $('cell-' + i).value = old ? old.values[parameter] : value;
+  });
+}
+
+$('add-row').onclick = () => editRow(rows.length);
+$('data-rows').onclick = event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.hasAttribute('data-row')) return editRow(Number(button.dataset.row));
+  rows.splice(Number(button.dataset.remove), 1);
+  renderRows();
+  changed();
+  $('add-row').focus();
+};
+
 function renderSteps() {
+  renderRows();
   $('total').textContent = steps.length;
   $('steps').innerHTML =
     steps
@@ -489,6 +559,7 @@ function renderSteps() {
           '<button class="desc plain" title="Edit step" data-edit="' + i +
           '" id="edit-' + i + '" aria-labelledby="edit-label-' + i + ' edit-' + i + '">' +
           escapeHTML(desc) +
+          (step.parameter ? '<small>Parameter · ' + escapeHTML(step.parameter) + '</small>' : '') +
           '<small>' +
           escapeHTML(target) +
           '</small>' +
@@ -534,6 +605,7 @@ function load(data, requirement = '', notes = [], keepProject = false) {
   $('notes').hidden = !notes.length;
   $('notes').textContent = notes.join('\n');
   steps = structuredClone(data.steps);
+  rows = structuredClone(data.rows ?? []);
   renderSteps();
 }
 function example() {
@@ -654,6 +726,7 @@ function editStep(index) {
       '<label>Container text includes<textarea id="container-text" rows="2" maxlength="512" autocomplete="off" required></textarea></label>' +
       '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
       '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
+      '<label id="parameter-box">Parameter name<input id="parameter" maxlength="64" placeholder="Optional · leave blank for a fixed value" autocomplete="off"></label>' +
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
     async () => {
@@ -670,7 +743,11 @@ function editStep(index) {
       if (action === 'request') step.status = Number($('expected-status').value);
       if (old?.provenance && !requestActions.includes(action)) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
+      if (!$('parameter').disabled && $('parameter').value.trim()) step.parameter = $('parameter').value.trim();
       const data = await api('/api/step', { step });
+      if (old?.parameter || data.step.parameter) {
+        rows = (await api('/api/rows', updateColumns(old, data.step))).rows;
+      }
       steps.splice(index, old ? 1 : 0, data.step);
       renderSteps();
       if (old || $('add').disabled) returnFocus = $('steps').querySelector('[data-edit="' + index + '"]');
@@ -682,11 +759,13 @@ function editStep(index) {
   $('container-text').value = loc.container?.hasText ?? '';
   $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
+  $('parameter').value = old?.parameter ?? '';
   function update() {
     const action = $('action').value,
       role = $('by').value === 'role';
     const request = requestActions.includes(action);
     const pagePath = action === 'url';
+    $('parameter-box').hidden = $('parameter').disabled = !['fill', 'selectOption', ...valueChecks].includes(action);
     $('path-label').textContent = pagePath ? 'Expected page path' : 'Request path';
     $('pick').hidden = request || pagePath;
     for (const id of ['request-method', 'request-path', 'expected-status']) {
@@ -740,8 +819,10 @@ $('steps').onclick = (e) => {
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
   let pos = i;
-  if (cmd === 'trash') steps.splice(i, 1);
-  else {
+  if (cmd === 'trash') {
+    if (steps[i].parameter) rows = updateColumns(steps[i]).rows;
+    steps.splice(i, 1);
+  } else {
     pos = cmd === 'up' ? i - 1 : i + 1;
     [steps[i], steps[pos]] = [steps[pos], steps[i]];
   }
@@ -783,8 +864,8 @@ $('open').onclick = () => {
         ) {
           throw new Error('Invalid requirement or notes in the saved plan.');
         }
-        await api('/api/preview', { plan: saved });
-        load(saved, requirement, notes ? [notes] : []);
+        const { plan: validated } = await api('/api/preview', { plan: saved, importing: true });
+        load(validated, requirement, notes ? [notes] : []);
       } else {
         loadRecording(await api('/api/import', { source }));
       }
@@ -990,7 +1071,7 @@ function model(observation) {
           : await api('/api/draft', input);
         if (current !== version) return;
         load(
-          draft.plan,
+          { ...draft.plan, rows },
           input.requirement,
           [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
           true,

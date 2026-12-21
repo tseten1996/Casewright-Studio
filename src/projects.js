@@ -4,38 +4,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
+import { sensitiveWorkflowValue, checkSecret, credentialValue, hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
 import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status });
-}
-
-// Ordinary route names and validation messages can contain credential labels.
-// Look at the associated value, including common sequences used as weak secrets.
-function credentialValue(value) {
-  if (!value || value.length < 8) return false;
-  return /^[a-f\d]{8,}$/i.test(value) ||
-    'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
-    /\d|[_+/=~@#$%&*!]|\w\.\w/.test(value) ||
-    (/[A-Z]/.test(value.slice(1)) && /[a-z]/.test(value)) ||
-    value.length >= 24;
-}
-
-function containsSecret(text) {
-  if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
-    return true;
-  // A standalone authorization header can contain even a short opaque token.
-  if (/^(?:authorization:\s*bearer\s+[\w.+/~=-]+|bearer\s+[\w.+/~=-]{8,})$/im.test(text.trim())) return true;
-  for (const [, encoded] of text.matchAll(/\bBasic\s+([a-z\d+/]{10,}={0,2})/gi)) {
-    if (encoded.length >= 12 && (Buffer.from(encoded, 'base64').includes(':') ||
-        /[A-Z\d+/=]/.test(encoded))) return true;
-  }
-  const fields = /(?:\bBearer\s+|(?:password|token|secret|api[-_]?key)\s*[:=]\s*["']?)([^\s"',;]+)/gi;
-  for (const [, value] of text.matchAll(fields)) {
-    if (credentialValue(value)) return true;
-  }
-  return false;
 }
 
 function credentialPath(rawPath) {
@@ -51,13 +24,7 @@ function credentialPath(rawPath) {
   });
 }
 
-export { hasCredential };
-
-export function checkSecret(field, value) {
-  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
-  if (keys.some(key => key && value.includes(key)) || containsSecret(value))
-    fail(field + ' contains a possible secret or redacted data. Remove it before saving.');
-}
+export { checkSecret, hasCredential };
 
 function workflowSummary(value = '') {
   if (typeof value !== 'string' || value.length > 280 || !value.isWellFormed() || value.includes('\0'))
@@ -143,7 +110,7 @@ export function knowledgePlan(input) {
   )]) {
     if (!value) continue;
     checkSecret('Workflow', value);
-    if (sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value))
+    if (sensitiveWorkflowValue(value))
       fail('Remove possible credentials before saving this workflow.');
   }
   return plan;
@@ -330,16 +297,26 @@ export function openProjects(file = defaultFile) {
     if (matches.length !== selected.length)
       fail('Choose distinct, current matches. Submit the request again to refresh the list.');
 
-    const sources = [];
-    const steps = [];
+    const sources = matches.map(({ entry: { id, version } }) => ({ id, version }));
     const first = matches[0].plan;
-    for (const { entry: { id, version }, plan } of matches) {
+    if (matches.length === 1) return { plan: first, sources };
+
+    const steps = [];
+    for (const { plan } of matches) {
       if (plan.url !== first.url) fail('Select workflows with the same start URL.');
       if (steps.length + plan.steps.length > 80) fail('Select workflows totaling at most 80 steps.');
-      sources.push({ id, version });
       steps.push(...plan.steps);
     }
-    return { plan: knowledgePlan({ title: first.title, url: first.url, steps }), sources };
+    // Independently named rows have no defined pairing across workflows.
+    const combined = { title: first.title, url: first.url, steps };
+    if (steps.some(step => step.parameter)) {
+      combined.steps = steps.map(({ parameter, ...step }) => step);
+      return {
+        plan: knowledgePlan(combined), sources,
+        warning: 'This combined draft uses original step values. Parameters and data rows remain in the source workflows.',
+      };
+    }
+    return { plan: knowledgePlan(combined), sources };
   }
 
   function searchKnowledge(text) {

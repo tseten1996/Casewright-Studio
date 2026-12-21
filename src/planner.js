@@ -132,7 +132,7 @@ function parseDraft(content, url, prefix, key, revisionInput) {
     throw new Error();
   if (!Array.isArray(draft.append) || draft.append.length + prefix.length > 80) throw new Error();
   if (revisionInput) draft.title = revisionInput.title;
-  if (draft.append.some(step => Object.hasOwn(step, 'provenance'))) throw new Error();
+  if (draft.append.some(step => Object.hasOwn(step, 'provenance') || Object.hasOwn(step, 'parameter'))) throw new Error();
   checkData(draft, key);
   const steps = [...prefix, ...draft.append.map(safeStep)];
   const plan = validatePlan({ title: draft.title, url, steps });
