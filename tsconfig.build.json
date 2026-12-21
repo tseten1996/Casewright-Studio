@@ -6,5 +6,5 @@
     "rootDir": ".",
     "outDir": "dist/build"
   },
-  "include": ["src", "tests", "e2e", "desktop/sign.js", "playwright.config.js"]
+  "include": ["src", "web", "tests", "e2e", "desktop/sign.js", "playwright.config.js"]
 }

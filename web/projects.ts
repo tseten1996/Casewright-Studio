@@ -1,7 +1,12 @@
+import type { ProjectControls } from './app.js';
+
+type Snapshot = ReturnType<ProjectControls['snapshot']>;
+type Revision = Snapshot & { id: string, revision: number, review: string };
+
 // Compare data, never executable code. Include the full value of each changed field.
-function difference(before, after) {
-  const lines = [];
-  function field(label, a, b) {
+function difference(before: Snapshot, after: Snapshot) {
+  const lines: string[] = [];
+  function field(label: string, a: unknown, b: unknown) {
     if (JSON.stringify(a) === JSON.stringify(b)) return;
     lines.push(label);
     if (a !== undefined) lines.push('− ' + JSON.stringify(a));
@@ -19,11 +24,12 @@ function difference(before, after) {
   return lines.join('\n') || 'No scenario changes.';
 }
 
-export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails }) {
+export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails }: ProjectControls) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
-  let active, clean, downloaded;
+  let active: { id: string, revision: number, title: string };
+  let clean: string, downloaded: string;
   const dirty = () => clean !== JSON.stringify(snapshot());
-  function warnBeforeLeaving(event) {
+  function warnBeforeLeaving(event: BeforeUnloadEvent) {
     event.preventDefault();
     event.returnValue = true;
   }
@@ -75,7 +81,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
   };
 
   $('projects').onclick = () => reviewProject();
-  async function reviewProject(id) {
+  async function reviewProject(id?: string) {
     dialog('Local projects', '<p role="status" aria-label="Project list">Loading projects…</p>');
     const container = $('content');
     const marker = container.firstChild;
@@ -107,7 +113,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       return;
     }
 
-    let selected, head, pending = 0;
+    let selected: Revision, head: Revision, pending = 0;
     dialog(
       'Local projects',
       '<label>Project<select id="project-list"></select></label>' +
@@ -141,7 +147,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     }
 
     // Ignore late responses after a selection change or a closed dialog.
-    async function refresh(projectChanged) {
+    async function refresh(projectChanged: boolean) {
       const ticket = ++pending;
       const current = () => list.isConnected && ticket === pending;
       selected = null;
@@ -165,7 +171,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
         }
         const revision = Number(history.value);
         const restore = revision !== head.revision;
-        const read = revision => request('read', { id, revision });
+        const read = (revision: number) => request('read', { id, revision });
         const [target, before] = await Promise.all([
           read(revision), restore ? read(head.revision) : revision > 1 ? read(revision - 1) : null,
         ]);
