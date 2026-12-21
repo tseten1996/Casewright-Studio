@@ -327,7 +327,10 @@ export function compilePlan(input, options) {
         '    .catch(() => null);',
       );
     }
-    lines.push(i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]), ...cleanup);
+    lines.push(i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]));
+    // A trigger can resolve before its request events arrive. A locator round
+    // trip also retries if navigation replaces the execution context.
+    if (cleanup.length) lines.push("  await page.locator(':root').waitFor({ state: 'attached' });", ...cleanup);
   }
   return [
     steps.some(step => step.action === 'noRequest')

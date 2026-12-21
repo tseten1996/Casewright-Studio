@@ -80,7 +80,7 @@ Choose **Request not sent** after an action that should stay in the browser, suc
 Both checks start watching before the preceding step. Consecutive request checks share that trigger. Checks at the start watch navigation. Only the plan’s origin, method and exact pathname count. Query strings on actual requests are ignored. Background requests can match too, so choose a distinctive endpoint.
 
 - **Request status** checks the response status of the first matching request within four seconds.
-- **Request not sent** fails if a matching request starts during the trigger, even if no response arrives. It stops watching when the trigger finishes. A delayed request that starts afterward falls outside this check.
+- **Request not sent** fails if a matching request starts during the trigger, even if no response arrives. It keeps listening through one browser round trip after the trigger resolves so pending request events can arrive. Requests observed during that round trip also count. Later requests fall outside this check.
 
 Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS. For **Request status**, enter an integer from 100 to 599. Use a plain path beginning with one slash, with ASCII letters, digits, slashes, dots, underscores, hyphens or tildes. Omit credentials, sensitive segments, dot segments, escapes, queries and fragments. The local runner still blocks redirects. To reopen these checks, import the JSON plan. The recording importer does not support generated request checks.
 

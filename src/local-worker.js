@@ -126,14 +126,16 @@ async function execute(input, origin, report, captureTrace) {
         // Handle rejection immediately, even if the trigger itself fails.
         statuses.set(index, page.waitForRequest(matches, { timeout: requestTimeout }).then(async request => (await request.response())?.status()).catch(() => null));
       }
-      return () => {
+      return async () => {
+        // Match the export's navigation-safe round trip before detaching listeners.
+        if (observers.length) await page.locator(':root').waitFor({ state: 'attached' });
         for (const observe of observers) page.off('request', observe);
       };
     }
     const endNavigation = armChecks(0);
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
-    endNavigation();
+    await endNavigation();
     if (!response?.ok()) return blocked ? denied() : { passed: false, message, cause: 'unknown' };
     for (const item of plan.steps) {
       if (blocked) return denied();
@@ -155,7 +157,7 @@ async function execute(input, origin, report, captureTrace) {
       const endStep = armChecks(step);
       message = 'Step ' + step + ' failed. Check the locator and expected result.';
       await performStep(page, expect.configure({ timeout: 2000 }), item);
-      endStep();
+      await endStep();
     }
     return blocked ? denied() : { passed: true, message: 'All local application steps passed in Chromium.' };
   } catch (error) {

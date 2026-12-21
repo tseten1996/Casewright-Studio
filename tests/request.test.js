@@ -34,6 +34,6 @@ test('noRequest shares request validation and observes only its trigger', () => 
     assert.throws(() => validateStep({ ...absent, ...fields }));
   const source = compilePlan(input);
   assert.match(source, /request.method\(\) === "POST" && url.origin === "http:\/\/127.0.0.1:3000" && url.pathname === "\/api\/save"/);
-  assert.match(source, /page.on\('request', observe3\).*\.click\(\).*page.off\('request', observe3\).*expect\(await status2\).*expect\(sent3\).toBe\(false\)/s);
+  assert.match(source, /page.on\('request', observe3\).*\.click\(\).*page\.locator\(':root'\)\.waitFor.*page.off\('request', observe3\).*expect\(await status2\).*expect\(sent3\).toBe\(false\)/s);
   assert.throws(() => parseRecording(source));
 });
