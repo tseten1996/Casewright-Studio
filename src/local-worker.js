@@ -166,7 +166,9 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
       if (item.action === 'screenshot') {
         const target = item.locator ? resolveLocator(page, item.locator) : page;
         await compareScreenshot(target, baselines[item.value], png => {
-          if (!blocked) report.candidate = png.toString('base64');
+          if (blocked) return;
+          report.candidate = png.toString('base64');
+          if (!baselines[item.value]) report.needsBaseline = true;
         });
       } else await performStep(page, expect.configure({ timeout: 2000 }), item);
       await endStep();

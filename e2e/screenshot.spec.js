@@ -46,3 +46,42 @@ test('review a page screenshot and scope it to an element before export', async 
   await expect(report.getByRole('img')).toBeVisible();
   await report.getByText('Cancel', { exact: true }).click();
 });
+
+test('review a failed screenshot and explicitly confirm replacement', async ({ page }) => {
+  await page.goto('/');
+  const remove = page.locator('[data-trash]');
+  while (await remove.count()) await remove.last().click();
+  await page.locator('#add').click();
+  await page.locator('#action').selectOption('screenshot');
+  await page.getByLabel('Snapshot name').fill('build.png');
+  await page.locator('#submit').click();
+  await page.getByRole('button', { name: 'Approve test' }).click();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Approve version' }).click();
+  const report = page.locator('#report');
+  await page.locator('#good').click();
+  await report.getByText('Save baseline').click();
+  await expect(report).toContainText('Baseline saved locally');
+  await page.locator('#bad').click();
+  await expect(report.getByRole('img', { name: 'Baseline for build.png' })).toBeVisible();
+  await expect(report.getByRole('img', { name: 'New image for build.png' })).toBeVisible();
+  const diff = report.getByRole('img', { name: 'Difference' });
+  await expect(diff).toBeVisible();
+  expect(await diff.evaluate(canvas => {
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    return pixels.some((value, i) => i % 4 === 1 && value === 0);
+  })).toBe(true);
+  await report.getByText('Replace baseline…').click();
+  await page.locator('#cancel').click();
+  await report.getByText('Cancel', { exact: true }).click();
+  await expect(report).toContainText('Failed · Review cancelled. Baseline unchanged.');
+  await expect(report.locator('.fail').filter({ hasText: 'Faulty · Failed' }).getByText('Download trace')).toBeVisible();
+  await page.locator('#good').click();
+  await expect(report).toContainText('Healthy · Passed');
+  await page.locator('#bad').click();
+  await report.getByText('Replace baseline…').click();
+  await page.getByRole('button', { name: 'Confirm replacement' }).click();
+  await expect(report).toContainText('Failed · Baseline replaced locally');
+  await page.locator('#bad').click();
+  await expect(report).toContainText('Faulty · Passed');
+});

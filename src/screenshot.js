@@ -4,13 +4,10 @@ import { createHash } from 'node:crypto';
 // Both runners stop at the first unreviewed image. Only the server can persist it.
 export async function compareScreenshot(target, expected, review) {
   const png = await stableScreenshot(target);
-  if (!expected) {
-    if (png.length > 4 * 1024 * 1024) throw new Error('Screenshot too large.');
-    await review(png);
-    throw new Error('Screenshot needs review.');
-  }
-  if (createHash('sha256').update(png).digest('hex') !== expected)
-    throw new Error('Screenshot differs from baseline.');
+  if (expected && createHash('sha256').update(png).digest('hex') === expected) return;
+  if (png.length <= 4 * 1024 * 1024) await review(png);
+  else if (!expected) throw new Error('Screenshot too large.');
+  throw new Error(expected ? 'Screenshot differs from baseline.' : 'Screenshot needs review.');
 }
 
 async function stableScreenshot(target) {

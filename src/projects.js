@@ -209,6 +209,20 @@ export function openProjects(file = defaultFile) {
     return Object.fromEntries(Array.from(rows.iterate(digest, environment), ({ name, digest }) => [name, digest]));
   }
 
+  function baselineImage(plan, environment, name, digest) {
+    const row = db.prepare('SELECT png FROM baselines WHERE plan = ? AND environment = ? AND name = ? AND digest = ?')
+      .get(plan, environment, name, digest);
+    if (!row) fail('Baseline changed. Run again.', 409);
+    return Buffer.from(row.png).toString('base64');
+  }
+
+  function replaceBaseline({ digest, environment, name, png, expected }) {
+    const saved = db.prepare(`UPDATE baselines SET digest = ?, png = ?
+      WHERE plan = ? AND environment = ? AND name = ? AND digest = ?`)
+      .run(specRevision(png), png, digest, environment, name, expected);
+    if (!saved.changes) fail('Baseline changed. Run again.', 409);
+  }
+
   function saveBaseline({ digest, environment, name, png }) {
     const saved = db.prepare('INSERT OR IGNORE INTO baselines VALUES (?, ?, ?, ?, ?)')
       .run(digest, environment, name, specRevision(png), png);
@@ -462,5 +476,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }
