@@ -46,7 +46,9 @@ a,
   text-decoration: none;
   font-size: 13px;
 }
-a:hover {
+a:hover,
+summary:hover {
+  text-underline-offset: 3px;
   text-decoration: underline;
 }
 .frame {
@@ -126,12 +128,14 @@ button {
   border-radius: 8px;
   padding: 8px 14px;
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background-color 120ms, border-color 120ms, color 120ms, box-shadow 120ms;
   line-height: 1.4;
   white-space: nowrap;
 }
-button:hover {
+button:where(:enabled):hover {
   background: #f2f6f4;
+  border-color: var(--accent);
+  box-shadow: 0 2px 5px #19363526;
 }
 button:disabled {
   opacity: 0.46;
@@ -153,8 +157,9 @@ pre:focus-visible {
 .plain {
   color: #506360;
 }
-.plain:hover,
-.link:hover {
+.plain:where(:enabled):hover,
+.link:where(:enabled):hover {
+  box-shadow: none;
   color: var(--accent);
   background: transparent;
   text-decoration: underline;
@@ -164,7 +169,8 @@ pre:focus-visible {
   color: white;
   border-color: var(--accent);
 }
-.primary:hover {
+.primary:where(:enabled):hover {
+  border-color: #075241;
   background: #075241;
 }
 .soft {
@@ -174,7 +180,7 @@ pre:focus-visible {
   min-height: 32px;
   padding: 7px 12px;
 }
-.soft:hover {
+.soft:where(:enabled):hover {
   background: #d9eee6;
 }
 .dot {
@@ -303,6 +309,14 @@ li {
 li:last-child {
   padding-bottom: 0;
 }
+#steps li {
+  transition: background-color 120ms, box-shadow 120ms;
+}
+#steps li:hover,
+#steps li:focus-within {
+  background: var(--mist);
+  box-shadow: inset 3px 0 var(--accent);
+}
 li .idx {
   color: #84918f;
   font: 12px var(--mono);
@@ -350,8 +364,8 @@ li .idx {
   min-height: 30px;
   color: #637675;
 }
-.controls button:hover {
-  background: var(--mist);
+.controls button:where(:enabled):hover {
+  background: #d9eee6;
 }
 .controls button:disabled {
   opacity: 0.2;
@@ -907,3 +921,56 @@ dialog {
 }
 .screenshot-comparison > :nth-child(3) { grid-column: 1 / -1; }
 .screenshot-comparison canvas { display: block; max-width: 100%; margin: 1rem 0; }
+
+/* Keep native visibility and modal focus handling. Only the paint fades
+   while display and top-layer removal wait for the exit transition. */
+dialog,
+dialog::backdrop,
+#toast,
+#data,
+#notes {
+  transition: opacity 140ms ease-out, display 140ms allow-discrete, overlay 140ms allow-discrete;
+}
+dialog:not([open]),
+dialog:not([open])::backdrop,
+#toast[hidden],
+#data[hidden],
+#notes[hidden] {
+  opacity: 0;
+  pointer-events: none;
+  interactivity: inert;
+}
+@starting-style {
+  dialog[open],
+  dialog[open]::backdrop,
+  #toast:not([hidden]),
+  #data:not([hidden]),
+  #notes:not([hidden]) {
+    opacity: 0;
+  }
+}
+
+#saved-requests::details-content {
+  opacity: 0;
+  transition: opacity 140ms ease-out, content-visibility 140ms allow-discrete;
+}
+#saved-requests[open]::details-content {
+  opacity: 1;
+}
+#saved-requests:not([open])::details-content {
+  interactivity: inert;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  #steps li,
+  dialog,
+  dialog::backdrop,
+  #toast,
+  #data,
+  #notes,
+  #saved-requests::details-content {
+    transition: none;
+  }
+}
