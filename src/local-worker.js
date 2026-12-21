@@ -119,7 +119,7 @@ async function execute(input, origin, report, captureTrace) {
     }
     return blocked ? denied() : { passed: true, message: 'All local application steps passed in Chromium.' };
   } catch (error) {
-    return blocked ? denied() : { passed: false, message, cause: failureCause(error) };
+    return blocked ? denied() : { passed: false, failedStep: step, message, cause: failureCause(error) };
   } finally {
     if (captureTrace && !stopping && context) {
       await context.tracing.stop({ path: 'trace.zip' }).catch(() => {});

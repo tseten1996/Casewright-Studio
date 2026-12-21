@@ -79,3 +79,7 @@ After both demo builds pass in one comparison, the editor can request a revision
 Load the sample, delete step 5, approve the shortened plan and choose **Compare both builds**. When both pass, select **Try mock agent** and review the observation before choosing **Request draft**. Check the new zero-count assertion and approve again to run or export.
 
 Studio loads the OpenAI Agents SDK core on demand for `POST /api/agent`. This route always uses a local mock, even with provider credentials configured. It shares the comparison’s single revision opportunity with the optional planner. The SDK gets one turn, no tools, no tracing and only the sanitized comparison observation. The strict response allows `appendEmptyDriverCheck` or `refuse`. Studio supplies the assertion from the bundled sample, validates the draft and grants no approval. Refusal, invalid output and cancellation produce no draft. This experiment covers only the shortened demo sample.
+
+## Offline locator repair
+
+For a missing target, `POST /api/repair` checks that the trace belongs to the approved run and reads the candidates again from that trace. The local mock receives only the action and each candidate’s index, locator type and optional role. It picks index zero. The one-turn SDK response must contain only `choice`, either a zero-based integer within the list or `"refuse"`. Studio validates the proposed plan and checks it for secrets before showing the change for review. The reviewer decides whether to load the draft.

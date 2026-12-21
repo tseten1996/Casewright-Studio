@@ -160,7 +160,19 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       by: 'role', role: 'button', name: 'Store <img src=x onerror=alert(1)>',
     }));
     await expect(report.locator('img')).toHaveCount(0);
+    const repair = report.getByRole('button', { name: 'Ask mock agent for a repair' });
+    await repair.click();
+    await expect(page.locator('#dialog pre')).toContainText('Store <img');
+    await expect(page.locator('#dialog img')).toHaveCount(0);
+    await page.locator('#cancel').click();
+    await expect(page.locator('#badge')).toHaveText('Approved');
     await expect(page.locator('#run-local')).toBeEnabled();
+    await repair.click();
+    await page.getByRole('button', { name: 'Load repair as draft' }).click();
+    await expect(page.locator('#badge')).toHaveText('Draft');
+    await expect(page.locator('#preview')).toContainText('Store <img');
+    await expect(page.locator('#export')).toBeHidden();
+    await expect(page.locator('#run-local')).toBeDisabled();
   });
 });
 
