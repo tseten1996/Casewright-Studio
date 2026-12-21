@@ -34,7 +34,7 @@ async function stop() {
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin, report, captureTrace, replay) {
+async function execute(input, origin, report, captureTrace, replay, viewport) {
   let context;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
@@ -63,7 +63,7 @@ async function execute(input, origin, report, captureTrace, replay) {
         '--host-resolver-rules=MAP * ~NOTFOUND'],
     });
     if (stopping) return;
-    context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    context = await browser.newContext({ viewport, serviceWorkers: 'block', acceptDownloads: false });
     context.setDefaultTimeout(4000);
     // These APIs can initiate traffic outside Playwright's page routes. Refuse
     // them up front as well as keeping the browser-level network restrictions.
@@ -190,7 +190,7 @@ async function execute(input, origin, report, captureTrace, replay) {
 process.on('message', async data => {
   if (data.stop) return stop();
   const report = { requests: [], omitted: 0 };
-  const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay);
+  const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport);
   if (process.connected) {
     process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
     process.disconnect();

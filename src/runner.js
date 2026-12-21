@@ -11,7 +11,7 @@ import { compilePlan } from './plan.js';
 
 const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
 
-function config(baseURL, faulty, skipTrace, browserName) {
+function config(baseURL, faulty, skipTrace, browserName, viewport) {
   return {
     testDir: '.',
     testMatch: 'demo.spec.ts',
@@ -26,6 +26,7 @@ function config(baseURL, faulty, skipTrace, browserName) {
     use: {
       baseURL,
       browserName,
+      viewport,
       headless: true,
       actionTimeout: 4_000,
       navigationTimeout: 5_000,
@@ -121,7 +122,7 @@ function summarize(report, code, source, browserName) {
   return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause, browserName), cause };
 }
 
-export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium') {
+export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium', viewport) {
   const browser = browserLabel(browserName);
   if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
   const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
@@ -141,7 +142,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
       join(cwd, 'playwright.config.cjs'),
-      'module.exports = ' + JSON.stringify(config(baseURL, faulty, skipTrace, browserName)),
+      'module.exports = ' + JSON.stringify(config(baseURL, faulty, skipTrace, browserName, viewport)),
     );
     const code = await execute(cwd);
     let report;

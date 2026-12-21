@@ -36,8 +36,8 @@ export function checkLocalUrl(url, origin) {
     throw new Error('Remove sensitive URL values before running.');
 }
 
-export async function runLocal(input, origin, signal, timeout, traces) {
-  return { ...await runWorker(input, origin, signal, { timeout, traces }), browser: 'Chromium' };
+export async function runLocal(input, origin, signal, timeout, traces, viewport) {
+  return { ...await runWorker(input, origin, signal, { timeout, traces, viewport }), browser: 'Chromium' };
 }
 
 export async function replayLocal(input, origin, signal, replay) {
@@ -45,7 +45,7 @@ export async function replayLocal(input, origin, signal, replay) {
   return { passed, message, failedStep, source };
 }
 
-async function runWorker(input, origin, signal, { timeout = 25000, traces, replay }) {
+async function runWorker(input, origin, signal, { timeout = 25000, traces, viewport, replay }) {
   const plan = checkTarget(input, origin);
   const skipTrace = !replay && traceSkipReason(plan);
   const start = performance.now();
@@ -92,7 +92,7 @@ async function runWorker(input, origin, signal, { timeout = 25000, traces, repla
           reject(new Error(stopped || 'Local worker stopped unexpectedly.'));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
-      child.send({ plan, origin, captureTrace: !replay && !skipTrace, replay });
+      child.send({ plan, origin, viewport, captureTrace: !replay && !skipTrace, replay });
     });
     if (replay) {
       // Inspector flushes its generated test on context close, before worker exit.
