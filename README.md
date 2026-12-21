@@ -197,13 +197,15 @@ After saving at the root of a Git working tree on a branch, review the file list
 
 ### Mark parameters and add data rows
 
+For a configured local app, approve the plan and confirm the run once for all rows. Studio runs them in order, each in a fresh Chromium session. Application data can persist between rows. The report shows each row’s name, result and any failed step. A failure does not stop later rows. Cancel stops the active row and skips the rest. Only completed rows count toward confidence. Without rows, Studio runs the original steps once.
+
 Edit a Fill, Select option, or text, value or count assertion step. Enter a unique **Parameter name** and save. Under **Data rows**, choose **Add row**, name the case and enter synthetic values for each parameter. Click a row to edit it or use its trash button to delete it.
 
 New columns start with the step’s original value. Renaming a parameter keeps its values. Clearing the parameter name or deleting the step removes its column. Removing the last column clears all rows. Parameter and row edits return the test to Draft.
 
 Composing a draft from one saved workflow keeps its parameters and rows. Combining several workflows uses their original step values and explains the omission in the draft notes. The source workflows keep their data.
 
-Plan JSON and project revisions keep up to 100 named rows within the existing size limits. After approval, export creates a Playwright suite named for the plan with one test per row. Each test uses the row name and values. Without rows, export uses the original step values. Studio runs always use the original values. To edit rows again, reopen the plan JSON. The recording importer reports the suite as unsupported with a line number.
+Plan JSON and project revisions keep up to 100 named rows within the existing size limits. After approval, export creates a Playwright suite named for the plan with one test per row. Each test uses the row name and values. Without rows, export uses the original step values. Demo runs and recorder replay use the original values. To edit rows again, reopen the plan JSON. The recording importer reports the suite as unsupported with a line number.
 
 ## Scope and privacy
 

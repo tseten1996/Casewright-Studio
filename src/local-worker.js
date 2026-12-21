@@ -44,6 +44,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport) {
   let message = 'Could not launch Chromium. Check your Playwright installation.';
   const denied = () => ({
     passed: false,
+    failedStep: step || undefined,
     cause: 'blocked network request',
     message: (step ? 'Step ' + step + ' failed. ' : '') +
       'Blocked network request. Use one origin without redirects, WebSockets, SharedWorkers or WebRTC.',

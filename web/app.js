@@ -1776,8 +1776,24 @@ $('run-local').onclick = () => {
       void runApplication({ ...input, confirmation });
     },
   );
-  $('run-target').textContent = input.plan.url;
+  $('run-target').textContent = input.plan.url +
+    (input.plan.rows?.length ? ' · All ' + input.plan.rows.length + ' data rows' : '');
 };
+
+function showLocalReport(result, data, environment) {
+  result.className = 'result ' + (data.passed ? 'ok' : 'fail');
+  result.textContent = (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed') +
+    (data.durationMs == null ? '' : ' · ' + (data.durationMs / 1000).toFixed(1) + 's') +
+    ' · ' + runEnvironment(environment) + '\n' + runMessage(data);
+  if (data.requests.length) {
+    const lines = data.requests.map(({ method, path, status, step }) =>
+      (step === null ? 'Navigation' : 'Step ' + step) + ' · ' +
+      method + ' ' + path + ' · ' + (status ?? 'No response'));
+    if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
+    result.append('\n\nLocal requests\n' + lines.join('\n'));
+  }
+  showTrace(result, data);
+}
 
 async function runApplication(input) {
   const current = version;
@@ -1803,17 +1819,17 @@ async function runApplication(input) {
     const data = await api('/api/local', input);
     if (current !== version) return;
     showDetails(data);
-    result.className = 'result ' + (data.passed ? 'ok' : 'fail');
-    result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
-      ' · ' + (data.durationMs / 1000).toFixed(1) + 's · ' + runEnvironment(data) + '\n' + runMessage(data);
-    if (data.requests.length) {
-      const lines = data.requests.map(({ method, path, status, step }) =>
-        (step === null ? 'Navigation' : 'Step ' + step) + ' · ' +
-        method + ' ' + path + ' · ' + (status ?? 'No response'));
-      if (data.omitted) lines.push(data.omitted + ' more requests omitted.');
-      result.append('\n\nLocal requests\n' + lines.join('\n'));
+    if (data.rows) {
+      result.textContent = (data.cancelled ? 'Run cancelled' : 'Local app') +
+        ' · ' + data.rows.length + ' of ' + input.plan.rows.length + ' rows completed';
+      for (const row of data.rows) {
+        const entry = document.createElement('div');
+        result.append(entry);
+        showLocalReport(entry, row, data);
+      }
+    } else {
+      showLocalReport(result, data, data);
     }
-    showTrace(result, data);
     showHistory(result, data.history);
   } catch (error) {
     result.className = 'result fail';

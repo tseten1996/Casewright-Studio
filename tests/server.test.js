@@ -203,6 +203,20 @@ test('project snapshots keep review metadata without persisting authority or arb
   assert.equal(edited.review, 'Draft');
 });
 
+test('changing a row invalidates both local approval and confirmation', async t => {
+  const target = 'http://127.0.0.1:3100';
+  const { post, get } = await workspace(t, target);
+  const plan = { ...(await get('/sample.json')), url: target + '/form' };
+  plan.steps[2].parameter = 'message';
+  plan.rows = [{ name: 'Missing license', values: { message: 'Required' } }];
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const input = { plan, token, confirm: true };
+  const confirmation = await post('/api/local-confirm', input);
+  plan.rows[0].values.message = 'Edited';
+  await post('/api/local-confirm', input, 403);
+  await post('/api/local', { ...input, ...confirmation }, 403);
+});
+
 test('app execution requires configuration, an exact approved plan and separate confirmation', async t => {
   const target = 'http://127.0.0.1:3100';
   const { post, get } = await workspace(t, target);

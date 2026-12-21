@@ -377,6 +377,10 @@ export function* requestChecks(steps, start) {
   for (let i = start; isRequestCheck(steps[i]?.action); i++) yield i;
 }
 
+export function resolveRowSteps(steps, values) {
+  return steps.map(step => step.parameter ? { ...step, value: values[step.parameter] } : step);
+}
+
 export function compilePlan(input, options) {
   const { title, url, steps, rows } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
@@ -391,7 +395,7 @@ export function compilePlan(input, options) {
     return [...imports, ...compileTest(title, url, steps, observe), ''].join('\n');
   }
   const tests = rows.map(({ name, values }) => {
-    const resolved = steps.map(step => step.parameter ? { ...step, value: values[step.parameter] } : step);
+    const resolved = resolveRowSteps(steps, values);
     return compileTest(name, url, resolved, observe).map(line => '  ' + line).join('\n');
   });
   return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');

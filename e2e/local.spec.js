@@ -30,6 +30,7 @@ async function fixture(fn) {
     const target = await bind(createServer((req, res) => {
       visits.push(req.url);
       if (req.url === '/wait') return;
+      if (req.url === '/batch' && visits.filter(path => path === '/batch').length === 2) return;
       if (req.url === '/redirect') return res.writeHead(302, { location: other + '/away' }).end();
       if (req.url === '/save?key=query-private') {
         res.setHeader('Set-Cookie', 'session=cookie-private');
@@ -86,6 +87,65 @@ async function fixture(fn) {
     }
   }
 }
+
+test('one local confirmation runs named rows in order and counts completed rows', async ({ page }) => {
+  await fixture(async ({ studio, target, visits }) => {
+    const draft = plan(target + '/form');
+    draft.steps[2].parameter = 'expected';
+    draft.rows = [
+      { name: 'Mismatch', values: { expected: 'Apple' } },
+      { name: 'Match', values: { expected: 'Pear' } },
+    ];
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(draft));
+    await page.locator('#submit').click();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await page.locator('#run-local').click();
+    await expect(page.locator('#run-target')).toContainText('All 2 data rows');
+    await page.getByRole('checkbox').check();
+    const response = page.waitForResponse('**/api/local');
+    await page.locator('#submit').click();
+    const result = await (await response).json();
+    expect(result.rows).toMatchObject([
+      { name: 'Mismatch', passed: false, failedStep: 3 },
+      { name: 'Match', passed: true },
+    ]);
+    expect(result.runs).toMatchObject({ clean: 1, failures: 1 });
+    await expect(page.locator('#report .fail')).toContainText('Mismatch · Failed');
+    await expect(page.locator('#report .fail')).toContainText('Step 3 failed');
+    await expect(page.locator('#report .ok')).toContainText('Match · Passed');
+    expect(visits.filter(path => path === '/form')).toHaveLength(2);
+  });
+});
+
+test('cancelling a batch keeps completed results and skips remaining rows', async ({ request }) => {
+  await fixture(async ({ studio, target, visits }) => {
+    const draft = plan(target + '/batch');
+    draft.steps[0].parameter = 'item';
+    draft.rows = ['Pear', 'Apple', 'Orange'].map(item => ({ name: item, values: { item } }));
+    async function post(path, data) {
+      const response = await request.post(studio + '/api/' + path, {
+        headers: { Origin: studio, 'X-Casewright': 'studio' }, data,
+      });
+      expect(response.ok()).toBe(true);
+      return response.json();
+    }
+    const { token } = await post('approve', { plan: draft, reviewed: true });
+    const input = { plan: draft, token, confirm: true };
+    const confirmation = await post('local-confirm', input);
+    const running = post('local', { ...input, ...confirmation });
+    const navigations = () => visits.filter(path => path === '/batch').length;
+    await expect.poll(navigations).toBe(2);
+    await post('cancel', { token });
+    expect(await running).toMatchObject({
+      cancelled: true, rows: [{ name: 'Pear', passed: true }], runs: { clean: 1, failures: 0 },
+    });
+    expect(navigations()).toBe(2);
+  });
+});
 
 test('explicit local run, cancellation and clean browser state on rerun', async ({ page }) => {
   await fixture(async ({ studio, target, visits }) => {
