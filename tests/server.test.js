@@ -828,7 +828,7 @@ test('ranking sends only consented checks from the approved comparison and the r
   await post('/api/rank', { ...body, suggestions: suggestions.slice(1) }, 403);
   await post('/api/rank', { ...body, requirement: 'password=example' }, 400);
   assert.equal(messages, undefined);
-  assert.deepEqual(await post('/api/rank', body), { suggestions: [suggestions[1]] });
+  assert.deepEqual(await post('/api/rank', body), { ranked: true, suggestions: [suggestions[1]] });
   assert.deepEqual(messages.map(m => m.role), ['system', 'user']);
   assert.deepEqual(JSON.parse(messages[1].content), { requirement, suggestions });
   plan.steps.push(suggestions[1].assertion);

@@ -74,7 +74,7 @@ Only the original target URL is used. A draft grants no approval and triggers no
 
 After a passing healthy demo run or comparison, choose **Rank checks with model** to preview the requirement and observed checks. **Send and rank** authorizes one request. Studio verifies the approved plan, token and exact suggestion list locally at `POST /api/rank`. Only the requirement and observed suggestions go into the provider’s user message.
 
-The model returns a JSON object such as `{"indexes":[2,0]}` to show the third check first and the first check second. An empty array omits all checks. Duplicate or unknown indexes, extra fields, malformed replies and provider failures preserve the original list. You can always review the full list offline. Select checks to add, then review and approve the changed draft before export or execution. Ranking leaves the comparison revision available.
+The model returns a JSON object such as `{"indexes":[2,0]}` to show the third check first and the first check second. An empty array omits all checks. If the model returns duplicate or unknown indexes, extra fields or a malformed reply, Studio shows a notice and the original list. Provider failures have the same fallback. Running only the faulty build keeps the last healthy suggestions available for the same approved plan. You can always review the full list offline. Select checks to add, then review and approve the changed draft before export or execution. Ranking leaves the comparison revision available.
 
 ## Comparison feedback
 

@@ -385,7 +385,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (planning) fail('Another model request is in progress.', 409);
         planning = true;
         try {
-          return send({ suggestions: await rankChecks(requirement, approval.suggestions) });
+          return send(await rankChecks(requirement, approval.suggestions));
         } finally {
           planning = false;
         }
@@ -419,7 +419,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (running) fail('A test is already running.', 409);
       running = true;
       try {
-        approval.suggestions = undefined;
+        // A faulty-only run leaves the last healthy observations available for review.
+        if (path === '/api/compare' || data.faulty !== true) approval.suggestions = undefined;
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {

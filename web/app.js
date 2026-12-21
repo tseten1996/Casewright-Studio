@@ -1323,12 +1323,13 @@ function runMessage(run) {
 
 function offerChecks(suggestions) {
   $('review-checks')?.remove();
+  $('rank-checks')?.remove();
   if (!suggestions?.length) return;
   const current = version;
   const button = document.createElement('button');
   button.id = 'review-checks';
   button.textContent = suggestions.length === 1 ? 'Review missing check' : 'Review missing checks';
-  function review(suggestions) {
+  function review(suggestions, fallback = false) {
     if (busy) return toast('Finish the current action first.');
     const choices = suggestions.map(({ afterStep, assertion }) => {
       const label = assertion.action === 'count' ? 'List item count' : 'Alert text';
@@ -1336,6 +1337,7 @@ function offerChecks(suggestions) {
         ' · ' + label + ' equals “' + escapeHTML(assertion.value) + '”</label>';
     });
     dialog('Review missing checks',
+      (fallback ? '<p>Ranking was unavailable. Showing all observed checks in their original order.</p>' : '') +
       '<p>Choose checks from the healthy run. Adding them resets approval.</p>' + choices.join(''),
       'Add to draft', () => {
         if (busy || version !== current || !token) throw new Error('Review the run again.');
@@ -1355,6 +1357,7 @@ function offerChecks(suggestions) {
   const requirement = $('goal').value;
   if (!enabled || !requirement.trim()) return;
   const rank = document.createElement('button');
+  rank.id = 'rank-checks';
   rank.textContent = 'Rank checks with model';
   rank.onclick = () => {
     if (busy) return toast('Finish the current action first.');
@@ -1367,13 +1370,19 @@ function offerChecks(suggestions) {
       'Send and rank', async () => {
         if (busy || version !== current || !token) throw new Error('Review the run again.');
         $('submit').textContent = 'Ranking…';
-        const result = await api('/api/rank', { plan: plan(), token, ...payload, consent: true });
+        let result;
+        try {
+          result = await api('/api/rank', { plan: plan(), token, ...payload, consent: true });
+        } catch (error) {
+          $('submit').textContent = 'Send and rank';
+          throw error;
+        }
         if (version !== current) return;
         if (!result.suggestions.length) {
           toast('No checks ranked as relevant. You can still review all checks.');
           return;
         }
-        review(result.suggestions);
+        review(result.suggestions, !result.ranked);
         return false;
       });
   };
@@ -1506,6 +1515,7 @@ async function run(faulty, compare = false) {
     $('report').replaceChildren();
     $('comparison-actions').replaceChildren();
   }
+  if (!compare && !faulty) offerChecks([]);
   $('report').append(result);
   try {
     const data = compare

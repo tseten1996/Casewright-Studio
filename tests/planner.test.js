@@ -221,13 +221,13 @@ test('ranking accepts only a unique subset of observed indexes and falls back at
   provider(t, () => reply);
   for (const indexes of [[1, 0], [1], []]) {
     reply = chat({ indexes });
-    assert.deepEqual(await rankChecks(input.requirement, suggestions), indexes.map(i => suggestions[i]));
+    assert.deepEqual(await rankChecks(input.requirement, suggestions), { ranked: true, suggestions: indexes.map(i => suggestions[i]) });
   }
   for (const invalid of [null, [1], { indexes: [1], append: [check] },
     ...[[1, 2], [-1], [1, 1], [0.5], ['1'], [check], null].map(indexes => ({ indexes }))]) {
     reply = chat(invalid);
-    assert.equal(await rankChecks(input.requirement, suggestions), suggestions);
+    assert.deepEqual(await rankChecks(input.requirement, suggestions), { ranked: false, suggestions });
   }
   reply = new Response('invalid');
-  assert.equal(await rankChecks(input.requirement, suggestions), suggestions);
+  assert.deepEqual(await rankChecks(input.requirement, suggestions), { ranked: false, suggestions });
 });
