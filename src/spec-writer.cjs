@@ -69,13 +69,34 @@ function initializeGit() {
   }
 }
 
-process.once('message', async ({ directory, dev, ino, setup, names, code, baseURL, review, existing, initGit }) => {
+// Pin each parent before creating its child, then revalidate the project root.
+function writeWorkflow(directory, root, workflow) {
+  const parts = workflow.path.split('/');
+  const name = parts.pop();
+  let parent = directory;
+  for (const part of parts) {
+    if (!lstatSync(part, { throwIfNoEntry: false })) mkdirSync(part, { mode: 0o700 });
+    const entry = lstatSync(part, { bigint: true });
+    if (!entry.isDirectory()) refuse(3);
+    process.chdir(part);
+    parent = join(parent, part);
+    const pinned = statSync('.', { bigint: true });
+    if (realpathSync('.') !== parent || pinned.dev !== entry.dev || pinned.ino !== entry.ino) refuse(3);
+  }
+  writeFileSync(name, workflow.contents, exclusive);
+  process.chdir(directory);
+  const current = statSync('.', { bigint: true });
+  if (current.dev !== root.dev || current.ino !== root.ino) refuse(3);
+}
+
+process.once('message', async ({ directory, dev, ino, setup, names, code, baseURL, review, existing, initGit, workflow, addWorkflow }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
     if (!isDeepStrictEqual(await inspect('.'), setup)) refuse(3);
     if (!review && !existing && setup.testsId &&
         names.some(name => lstatSync(join('tests', name), { throwIfNoEntry: false }))) refuse(2);
+    if (!review && addWorkflow) writeWorkflow(directory, current, workflow);
     if (!review && initGit && setup.canInitGit) initializeGit();
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
     const tests = lstatSync('tests', { bigint: true });

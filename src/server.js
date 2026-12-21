@@ -172,18 +172,19 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             savedReviews.set(confirmation, review);
           }
           const { createProject, canInitGit, files, testsId } = target.setup;
-          return send({ path: paths[0], paths, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
+          return send({ path: paths[0], paths, confirmation, diff, createProject, canInitGit, workflow: target.workflow, files, createTests: !testsId });
         }
         const pending = approval ? approval.save : savedReviews.get(data.confirmation);
         if (!pending || pending.binding !== binding || data.confirm !== true || data.confirmation !== pending.confirmation ||
             (pending.target.setup.createProject && data.createProject !== true) ||
+            (data.addWorkflow === true && !pending.target.workflow) ||
             (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
         if (Boolean(pending.target.existing) !== (data.replace === true))
           fail('Review and confirm replacement of the existing spec.', 409);
         if (approval) delete approval.save;
         else savedReviews.delete(data.confirmation);
-        await saveSpec(pending.target, codes, base, data.initGit === true);
+        await saveSpec(pending.target, codes, base, data.initGit === true, data.addWorkflow === true);
         const offer = await reviewCommit(pending.target, codes, base);
         if (offer) {
           if (commits.size >= 16) commits.delete(commits.keys().next().value);

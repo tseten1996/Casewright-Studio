@@ -69,4 +69,44 @@ async function inspect(directory) {
   return { createProject, canInitGit, files, testsId: tests ? `${tests.dev}:${tests.ino}` : null };
 }
 
-module.exports = { inspect, template };
+const workflow = {
+  path: '.github/workflows/playwright.yml',
+  contents: `name: Playwright tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+`,
+};
+
+// An inaccessible or occupied path should never block an ordinary spec save.
+async function availableWorkflow(directory) {
+  try {
+    for (const folder of ['.github', '.github/workflows']) {
+      const info = await entry(join(directory, folder));
+      if (!info) return workflow;
+      if (!info.isDirectory()) return null;
+    }
+    return await entry(join(directory, workflow.path)) ? null : workflow;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { inspect, template, availableWorkflow };
