@@ -449,7 +449,9 @@ function showDetails({ history, issue = history?.issue, runs } = {}) {
   $('workflow-confidence').textContent = confidenceLabel(runs);
 }
 
-let draftRecord;
+// History snapshots share step objects. Keep each proposal linked until
+// approval or until its step is unreachable from the editor and both stacks.
+const draftRecords = new Map();
 let decisions = Promise.resolve();
 
 function decide(id, decision) {
@@ -458,7 +460,7 @@ function decide(id, decision) {
 }
 
 function addedDraft(id, step) {
-  draftRecord = { id, step };
+  draftRecords.set(step, id);
   decide(id, 'added');
 }
 
@@ -501,9 +503,11 @@ $('agent-history').onclick = async () => {
 function changed() {
   $('undo').disabled = !undoStack.length;
   $('redo').disabled = !redoStack.length;
-  if (draftRecord && !steps.includes(draftRecord.step)) {
-    decide(draftRecord.id, 'discarded');
-    draftRecord = undefined;
+  for (const [step, id] of draftRecords) {
+    if (steps.includes(step) || undoStack.some(entry => entry.steps.includes(step)) ||
+        redoStack.some(entry => entry.steps.includes(step))) continue;
+    decide(id, 'discarded');
+    draftRecords.delete(step);
   }
   showDetails();
   const current = ++version;
@@ -622,10 +626,13 @@ function rememberEdit() {
 
 function restore(from, to) {
   if (!from.length) return;
+  const undoing = from === undoStack;
+  const moveFocus = from.length === 1 && document.activeElement === $(undoing ? 'undo' : 'redo');
   to.push(stepSnapshot());
   ({ steps, rows } = from.pop());
   renderSteps();
-  toast(from === undoStack ? 'Change undone' : 'Change redone');
+  if (moveFocus) $(undoing ? 'redo' : 'undo').focus();
+  toast(undoing ? 'Change undone' : 'Change redone');
 }
 
 $('undo').onclick = () => restore(undoStack, redoStack);
@@ -1658,8 +1665,9 @@ $('approve').onclick = () =>
     'Approve version',
     async () => {
       await decisions;
-      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecord?.id });
-      draftRecord = undefined;
+      const proposal = steps.find(step => draftRecords.has(step));
+      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal) });
+      draftRecords.delete(proposal);
       returnFocus = $('export');
       token = data.token;
       code = data.code;
