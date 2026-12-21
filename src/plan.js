@@ -317,7 +317,18 @@ export function validateRows(steps, rows) {
 
 export function validatePlan(input, { allowRedacted = false } = {}) {
   const hasRows = Object.hasOwn(input ?? {}, 'rows');
-  object(input, 'Plan', hasRows ? ['title', 'url', 'steps', 'rows'] : ['title', 'url', 'steps']);
+  const hasLoginState = Object.hasOwn(input ?? {}, 'loginStatePath');
+  const fields = ['title', 'url', 'steps'];
+  if (hasRows) fields.push('rows');
+  if (hasLoginState) fields.push('loginStatePath');
+  object(input, 'Plan', fields);
+  if (hasLoginState) {
+    const path = string(input.loginStatePath, 'Login state path', { max: 160 });
+    const name = /^playwright\/\.auth\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(path)?.[1];
+    if (!name || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) || hasCredential(name))
+      throw new Error('Use a filename like playwright/.auth/reviewer.json with only letters, numbers, dots, underscores or hyphens.');
+    checkSecret('Login state filename', name);
+  }
   const title = string(input.title, 'Title', { allowRedacted, max: 160 }).trim();
   const url = validateUrl(input.url);
   if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 80) {
@@ -342,7 +353,10 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
     throw new Error('End the plan with an assertion that checks the expected outcome.');
   }
   const rows = validateRows(steps, hasRows ? input.rows : []);
-  return rows.length ? { title, url, steps, rows } : { title, url, steps };
+  const plan = { title, url, steps };
+  if (rows.length) plan.rows = rows;
+  if (hasLoginState) plan.loginStatePath = input.loginStatePath;
+  return plan;
 }
 
 // Keep user text inside quoted TypeScript literals, even when it contains line separators.

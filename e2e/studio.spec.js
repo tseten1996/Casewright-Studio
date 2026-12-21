@@ -1692,3 +1692,26 @@ test('composing saved workflows explains when original values replace data rows'
     await expect(page.locator('#badge')).toHaveText('Draft');
   }
 });
+
+test('a login state path survives plan download and resets approval on edit', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  const field = page.getByLabel('Login state path');
+  await field.fill('playwright/.auth/../user.json');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#validation')).toContainText('Use a filename');
+  await expect(page.locator('#save')).toBeDisabled();
+  const path = 'playwright/.auth/reviewer.json';
+  await field.fill(path);
+  await approve(page);
+  const json = await download(page, 'Save plan');
+  expect(JSON.parse(json).plan.loginStatePath).toBe(path);
+  await field.clear();
+  await expect(page.locator('#export')).toBeHidden();
+  expect(JSON.parse(await download(page, 'Save plan')).plan).not.toHaveProperty('loginStatePath');
+  await page.locator('#open').click();
+  await page.locator('#source').fill(json);
+  await page.locator('#submit').click();
+  await expect(field).toHaveValue(path);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});
