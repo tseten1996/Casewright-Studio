@@ -45,7 +45,7 @@
       <section class="card row between project-bar" aria-label="Local project">
         <div>
           <div class="eyebrow">LOCAL PROJECT</div>
-          <strong id="project-status" role="status">Unsaved scenario</strong>
+          <strong id="project-status" role="status" aria-label="Local project">Unsaved scenario</strong>
         </div>
         <div class="row">
           <button id="knowledge">Knowledge base</button>
@@ -100,7 +100,7 @@
               <h2 id="steps-heading">Test steps <span id="total"></span></h2>
               <button id="add" data-icon="plus" class="link small">Add step</button>
             </div>
-            <div id="record-status" role="status" tabindex="-1">Not recording</div>
+            <div id="record-status" role="status" aria-label="Recording" tabindex="-1">Not recording</div>
             <div id="notes" hidden></div>
             <ol id="steps"></ol>
           </section>
@@ -110,7 +110,7 @@
             <section aria-label="Workflow details">
               <div class="row between">
                 <h2>Playwright preview</h2>
-                <span class="badge" id="badge">Draft</span>
+                <span class="badge" id="badge" role="status" aria-label="Approval">Draft</span>
               </div>
               <div class="workflow-meta">
                 <div id="workflow-issue"></div>
@@ -128,7 +128,8 @@
                     disabled
                   ></button>
                 </div>
-                <pre id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
+                <div id="validation" class="sr-only" role="status" aria-label="Plan validation"></div>
+                <pre role="region" id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
               </div>
             </section>
             <div class="row between review">
@@ -148,19 +149,19 @@
               <div class="run">
                 <span class="mark good" data-icon="check"></span>
                 <div><strong>Healthy build</strong><small>Saves only valid drivers</small></div>
-                <button id="good" class="runbtn" data-icon="play" disabled>Run</button>
+                <button id="good" aria-label="Run healthy build" class="runbtn" data-icon="play" disabled>Run</button>
               </div>
               <div class="run">
                 <span class="mark bug" data-icon="bug"></span>
                 <div><strong>Faulty build</strong><small>Adds an invalid driver</small></div>
-                <button id="bad" class="runbtn" data-icon="play" disabled>Run</button>
+                <button id="bad" aria-label="Run faulty build" class="runbtn" data-icon="play" disabled>Run</button>
               </div>
               <button id="compare" disabled>Compare both builds</button>
             </div>
             <button id="replay" hidden disabled>Replay to step</button>
             <button id="run-local" hidden disabled>Run local app</button>
             <button id="cancel-local" hidden>Cancel run</button>
-            <div id="report" role="status"></div>
+            <div id="report" tabindex="-1" role="status" aria-label="Run results"></div>
             <div id="comparison-actions"></div>
           </section>
         </div>
@@ -173,7 +174,7 @@
           <button type="submit" class="soft" id="send-request">Submit request</button>
         </div>
         <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
-        <div role="status">
+        <div role="status" aria-label="Request results">
           <div id="request-status"></div>
           <div id="request-matches"></div>
         </div>
@@ -190,24 +191,24 @@
     <template id="picker-template">
       <dialog id="element-picker" aria-label="Pick element">
         <form method="dialog"><button>Cancel picking</button></form>
-        <p id="picker-status" role="status"></p>
+        <p id="picker-status" role="status" aria-label="Element picker"></p>
         <canvas id="picker-page" hidden></canvas>
       </dialog>
     </template>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="form">
         <div class="row between">
-          <h2 id="dialog-title"></h2>
+          <h2 id="dialog-title" tabindex="-1" autofocus></h2>
           <button class="plain" type="button" id="close" data-icon="close" aria-label="Close"></button>
         </div>
         <div id="content"></div>
-        <p class="error" id="error" role="alert"></p>
+        <p class="error" id="error" role="alert" aria-label="Dialog error"></p>
         <div class="row actions">
           <button type="button" id="cancel">Cancel</button
           ><button class="primary" type="submit" id="submit">Save</button>
         </div>
       </form>
     </dialog>
-    <div role="status" id="toast" hidden></div>
+    <div role="status" aria-label="Studio notifications"><div id="toast" hidden></div></div>
   </body>
 </html>

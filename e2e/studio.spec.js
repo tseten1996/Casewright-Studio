@@ -528,6 +528,77 @@ test('a failed recording leaves the current steps available for review', async (
   await expect(page.locator('#steps li')).toHaveCount(4);
 });
 
+async function tabTo(page, target, reverse = false) {
+  await expect(target).toBeVisible();
+  for (let i = 0; i < 75; i++) {
+    if (await target.evaluate(el => el === document.activeElement)) return;
+    await page.keyboard.press(reverse ? 'Shift+Tab' : 'Tab');
+  }
+  await expect(target).toBeFocused();
+}
+
+test('keyboard authoring, approval, export, run and saved workflow review', async ({ page }) => {
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const press = key => page.keyboard.press(key);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const activate = async (target, reverse) => {
+    await tabTo(page, target, reverse);
+    await press('Enter');
+  };
+  try {
+    await page.goto('http://127.0.0.1:' + server.address().port);
+    const edit = page.getByRole('button', { name: /^Edit step 1:/ });
+    await activate(edit);
+    await expect(page.getByRole('dialog', { name: 'Edit step 1' })).toBeVisible();
+    await expect(page.locator('#dialog-title')).toBeFocused();
+    await press('Shift+Tab');
+    await expect(button('Save changes')).toBeFocused();
+    await press('Tab');
+    await expect(button('Close')).toBeFocused();
+    await press('Shift+Tab');
+    await expect(button('Save changes')).toBeFocused();
+    await press('Escape');
+    await expect(edit).toBeFocused();
+    await press('Enter');
+    await tabTo(page, page.getByLabel('Target name'));
+    await press('ControlOrMeta+a');
+    await page.keyboard.type('Add driver');
+    await activate(button('Save changes'));
+    await expect(edit).toBeFocused();
+    await expect(page.getByRole('status', { name: 'Plan validation' })).toContainText('ready');
+    await expect(button('Run healthy build')).toBeDisabled();
+    await activate(button('Approve test'));
+    await tabTo(page, page.getByRole('checkbox', { name: /I reviewed/ }));
+    await press('Space');
+    await activate(button('Approve version'));
+    await expect(button('Export test')).toBeFocused();
+    const download = page.waitForEvent('download');
+    await press('Enter');
+    expect((await download).suggestedFilename()).toMatch(/\.spec\.ts$/);
+    await activate(button('Run healthy build'));
+    const results = page.getByRole('status', { name: 'Run results' });
+    await expect(results).toBeFocused();
+    await expect(results).toContainText('Healthy · Passed', { timeout: 28000 });
+    await activate(button('Save to knowledge base'));
+    await activate(button('Save workflow'));
+    await expect(button('Knowledge base')).toBeFocused();
+    const saved = page.getByRole('button', { name: /Approved · Knowledge base v1/ });
+    await activate(saved);
+    await expect(page.getByRole('status', { name: 'Workflow review' })).toContainText('Confidence');
+    await tabTo(page, page.getByRole('dialog').getByRole('link', { name: /Download/ }));
+    await press('Escape');
+    await expect(saved).toBeFocused();
+    await activate(button('Move down step 1'));
+    await expect(button('Move down step 2')).toBeFocused();
+    await expect(button('Export test')).toBeHidden();
+    await activate(button('Delete step 2'));
+    await expect(button('Delete step 2')).toBeFocused();
+  } finally {
+    server.close();
+  }
+});
+
 test('cancel preserves approval and finishing the next recording loads a draft', async ({ page }) => {
   const first = new EventEmitter();
   const firstStarted = Promise.withResolvers();
@@ -555,21 +626,27 @@ test('cancel preserves approval and finishing the next recording loads a draft',
     const review = page.getByRole('region', { name: /Test steps/ });
     const status = review.getByRole('status');
     await expect(status).toHaveText('Not recording');
-    await page.locator('#record').click();
-    await page.locator('#submit').click();
+    await tabTo(page, page.getByRole('button', { name: 'Record actions' }), true);
+    await page.keyboard.press('Enter');
+    await tabTo(page, page.getByRole('button', { name: 'Start recording' }));
+    await page.keyboard.press('Enter');
     await expect(status).toContainText('Recording in progress');
     await expect(status).toBeInViewport();
     await expect(page.locator('#dialog')).toBeHidden();
     await firstStarted.promise;
     await writeFile(firstFile, await readFile('examples/recording.txt'));
     const before = await review.locator('li').allTextContents();
-    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect(page.getByRole('button', { name: 'Cancel recording' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#record')).toBeFocused();
     await expect(status).toHaveText('Not recording');
     await expect(page.locator('#badge')).toHaveText('Approved');
     expect(await review.locator('li').allTextContents()).toEqual(before);
     await expect(page.locator('#dialog')).toBeHidden();
-    await page.locator('#record').click();
-    await page.locator('#submit').click();
+    await tabTo(page, page.getByRole('button', { name: 'Record actions' }), true);
+    await page.keyboard.press('Enter');
+    await tabTo(page, page.getByRole('button', { name: 'Start recording' }));
+    await page.keyboard.press('Enter');
     file = await started.promise;
     await writeFile(file, (await readFile('examples/recording.txt', 'utf8')).replace('http://127.0.0.1:4317', origin));
     child.emit('close', 0);
