@@ -5,7 +5,7 @@ import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
-import { localOrigin, runLocal } from './local-runner.js';
+import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
 import { traceStore } from './traces.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -282,10 +282,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/preview', '/api/approve', '/api/run', '/api/compare',
-        '/api/local-confirm', '/api/local'].includes(path);
+        '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
       const plan = validatePlan(data.plan, { allowRedacted });
       const code = compilePlan(plan, { allowRedacted });
       if (path === '/api/preview') return send({ code });
@@ -298,6 +298,44 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/replay-confirm' || path === '/api/replay') {
+        const { before, id } = data;
+        const demo = plan.url === '/demo';
+        const origin = demo ? base : target;
+        const url = demo ? base + '/demo' : plan.url;
+        if (!origin || data.confirm !== true || data.destination !== url)
+          fail('Confirm the replay destination.', 403);
+        if (!Number.isInteger(before) || before < 1 || before > plan.steps.length ||
+            typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))
+          fail('Choose a step and recording ID.');
+        if (running || recording) fail('Close the current run or recorder first.', 409);
+        const input = checkTarget({ ...plan, url }, origin);
+        if (path === '/api/replay-confirm') {
+          const confirmation = randomUUID();
+          approval.replay = { confirmation, before, id };
+          return send({ confirmation });
+        }
+        const confirmed = approval.replay;
+        if (!confirmed || confirmed.confirmation !== data.confirmation ||
+            confirmed.before !== before || confirmed.id !== id)
+          fail('Confirm this replay again.', 403);
+        delete approval.replay;
+        const controller = new AbortController();
+        recording = { id, controller };
+        running = true;
+        const disconnect = () => controller.abort();
+        res.once('close', disconnect);
+        try {
+          return send(await replayLocal(input, origin, controller.signal, { before, demo }));
+        } catch (error) {
+          if (controller.signal.aborted) return send({ cancelled: true });
+          throw error;
+        } finally {
+          res.off('close', disconnect);
+          recording = undefined;
+          running = false;
+        }
+      }
       if (path === '/api/repair') {
         const repair = repairs.get(data.trace);
         if (repair?.approval !== approval) fail('Choose a missing target from this approved run.', 403);

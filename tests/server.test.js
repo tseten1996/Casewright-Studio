@@ -898,3 +898,27 @@ test('picker uses original text and accessible names for common controls', async
     { by: 'role', role: 'combobox', name: 'City' },
   ]);
 });
+
+test('replay requires the current approval, exact destination and an existing step', async t => {
+  const { get, post, origin } = await workspace(t, 'http://127.0.0.1:3000');
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const input = { plan, token, before: 2, confirm: true, destination: origin + '/demo', id: crypto.randomUUID() };
+  await post('/api/replay', input, 403);
+  const { confirmation } = await post('/api/replay-confirm', input);
+  await post('/api/replay', { ...input, confirmation, before: 3 }, 403);
+  await post('/api/replay', { ...input, confirmation, id: crypto.randomUUID() }, 403);
+  await post('/api/replay', { ...input, token: undefined }, 403);
+  await post('/api/replay', { ...input, plan: { ...plan, title: 'Changed' } }, 403);
+  await post('/api/replay', { ...input, confirm: false }, 403);
+  await post('/api/replay', { ...input, destination: origin }, 403);
+  for (const before of [0, 1.5, '2', 6]) await post('/api/replay', { ...input, before }, 400);
+  for (const url of [origin + '/api/info', 'https://example.test/', 'http://127.0.0.1:3001/']) {
+    const other = { ...plan, url };
+    const approval = await post('/api/approve', { plan: other, reviewed: true });
+    const result = await post('/api/replay', {
+      ...input, token: approval.token, plan: other, destination: url,
+    }, 400);
+    assert.match(result.error, /configured local application/);
+  }
+});

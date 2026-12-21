@@ -1288,3 +1288,26 @@ test('pick a locator without running steps or changing other steps', async ({ pa
   expect(after[1]).toContain('Add driver');
   expect(after.filter((_, i) => i !== 1)).toEqual(before.filter((_, i) => i !== 1));
 });
+
+test('replay confirms the destination and preserves the approved plan on failure', async ({ page, baseURL }) => {
+  await page.goto('/');
+  await expect(page.locator('#replay')).toBeDisabled();
+  await approve(page);
+  const calls = [];
+  await page.route('**/api/replay', route => {
+    calls.push(route.request().postDataJSON());
+    return route.fulfill({ json: { passed: false, message: 'Step 2 failed.' } });
+  });
+  await page.locator('#replay').click();
+  await expect(page.locator('#destination')).toHaveText(baseURL + '/demo');
+  await page.locator('#before').selectOption('3');
+  await page.locator('#submit').click();
+  expect(calls).toHaveLength(0);
+  await page.getByRole('checkbox').check();
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toHaveText('Step 2 failed.');
+  expect(calls).toMatchObject([{ before: 3, destination: baseURL + '/demo', confirm: true }]);
+  await expect(page.locator('#before')).toHaveValue('3');
+  await expect(page.locator('#badge')).toHaveText('Approved');
+  await expect(page.locator('#steps li')).toHaveCount(5);
+});

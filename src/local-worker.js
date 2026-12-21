@@ -33,7 +33,7 @@ async function stop() {
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin, report, captureTrace) {
+async function execute(input, origin, report, captureTrace, replay) {
   let context;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
@@ -49,11 +49,13 @@ async function execute(input, origin, report, captureTrace) {
   });
   try {
     const plan = checkTarget(input, origin);
+    if (replay) plan.steps = plan.steps.slice(0, replay.before - 1);
     // Chromium has no working outbound proxy. Only the handler below fetches HTTP
     // responses, one hop at a time, from the configured numeric loopback origin.
     sink.listen(0, '127.0.0.1');
     await once(sink, 'listening');
     browser = await chromium.launch({
+      headless: !replay,
       executablePath: process.env.CHROMIUM_PATH || undefined,
       args: ['--proxy-server=http://127.0.0.1:' + sink.address().port, '--proxy-bypass-list=<-loopback>',
         '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
@@ -86,7 +88,7 @@ async function execute(input, origin, report, captureTrace) {
     await context.route('**/*', async route => {
       try {
         const url = new URL(route.request().url());
-        if (url.origin !== origin || url.username || url.password || blocked) {
+        if (url.origin !== origin || url.username || url.password || (replay?.demo && url.href !== plan.url) || blocked) {
           blocked = true;
         } else {
           const entry = requestSummary(route.request().method(), url.pathname, step);
@@ -159,7 +161,17 @@ async function execute(input, origin, report, captureTrace) {
       await performStep(page, expect.configure({ timeout: 2000 }), item);
       await endStep();
     }
-    return blocked ? denied() : { passed: true, message: 'All local application steps passed in Chromium.' };
+    if (blocked) return denied();
+    if (replay) {
+      message = 'Could not open the Playwright recorder.';
+      // The pinned Playwright codegen CLI uses this hook. Attach only after
+      // replay so the Inspector records new actions on the existing page.
+      await context._enableRecorder({ language: 'playwright-test', mode: 'recording', handleSIGINT: false });
+      process.send({ recording: true });
+      if (!page.isClosed()) await once(page, 'close');
+      return { passed: true, message: 'Recorder closed.' };
+    }
+    return { passed: true, message: 'All local application steps passed in Chromium.' };
   } catch (error) {
     return blocked ? denied() : { passed: false, failedStep: step, message, cause: failureCause(error) };
   } finally {
@@ -174,7 +186,7 @@ async function execute(input, origin, report, captureTrace) {
 process.on('message', async data => {
   if (data.stop) return stop();
   const report = { requests: [], omitted: 0 };
-  const result = await execute(data.plan, data.origin, report, data.captureTrace);
+  const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay);
   if (process.connected) {
     process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
     process.disconnect();

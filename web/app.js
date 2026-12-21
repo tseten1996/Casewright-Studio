@@ -340,6 +340,8 @@ function sync() {
   $('filename').textContent = fileName(plan().title) + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
   const local = info?.target && (plan().url === info.target || plan().url.startsWith(info.target + '/'));
+  $('replay').hidden = !demo && !local;
+  $('replay').disabled = !approved || busy;
   $('run-local').hidden = !local;
   $('run-local').disabled = !approved || busy;
   $('how').textContent = demo
@@ -722,6 +724,85 @@ function loadRecording(data) {
   load(data, '', data.warnings);
 }
 $('record').onclick = () => recordingDialog(plan().url || '/demo');
+$('replay').onclick = () => replayDialog();
+function replayDialog(before = 1) {
+  const current = plan();
+  const destination = current.url === '/demo' ? location.origin + '/demo' : current.url;
+  dialog('Replay to step',
+    '<label>Stop before<select id="before"></select></label><code id="destination"></code>' +
+    '<p>Earlier steps can change data. Use synthetic data. Copy new actions from Playwright Inspector before closing. Your plan stays unchanged.</p>' +
+    '<label class="inline"><input type="checkbox" required> I authorize replay at this destination.</label>',
+    'Start replay', () => recorderSession(current.url, {
+      plan: current, token, destination, confirm: true, before: Number($('before').value),
+    }));
+  $('destination').textContent = destination;
+  current.steps.forEach((step, i) => {
+    const target = step.locator?.name || step.locator?.role || step.path || '';
+    $('before').add(new Option(`${i + 1}. ${actions[step.action]} ${target}`, i + 1));
+  });
+  $('before').value = before;
+}
+
+async function recorderSession(url, replay) {
+  const id = crypto.randomUUID();
+  const confirmation = replay && await api('/api/replay-confirm', { ...replay, id });
+  const status = $('record-status');
+  $('dialog').close();
+  // Keep the pending import from overwriting edits while the recorder is open.
+  const controls = document.querySelectorAll(
+    'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
+  );
+  controls.forEach((element) => (element.inert = true));
+  status.classList.add('active');
+  status.textContent = replay
+    ? 'Replaying before step ' + replay.before + '. Wait for Inspector to record, then copy your actions before closing.'
+    : 'Recording in progress. Close Playwright to import your draft.';
+  const cancel = document.createElement('button');
+  cancel.className = 'plain small';
+  cancel.textContent = 'Cancel recording';
+  let cancelRequested = false;
+  cancel.onclick = async () => {
+    cancelRequested = true;
+    cancel.disabled = true;
+    cancel.textContent = 'Cancelling…';
+    try {
+      await api('/api/record/cancel', { id });
+    } catch (error) {
+      if (!cancel.isConnected) return;
+      cancel.disabled = false;
+      cancel.textContent = 'Cancel recording';
+      toast(error.message);
+    }
+  };
+  status.append(' ', cancel);
+  cancel.focus();
+  status.scrollIntoView({ block: 'center' });
+  try {
+    const result = replay
+      ? await api('/api/replay', { ...replay, id, ...confirmation })
+      : await api('/api/record', { url, id });
+    if (result.cancelled || cancelRequested) {
+      toast('Recording cancelled. Your plan is unchanged.');
+      return;
+    }
+    if (replay) {
+      if (!result.passed) throw new Error(result.message);
+      toast('Recorder closed. Your plan is unchanged.');
+      return;
+    }
+    loadRecording(result);
+    toast('Recording imported as a draft. Review each step.');
+  } catch (error) {
+    if (replay) replayDialog(replay.before);
+    else recordingDialog(url);
+    throw error;
+  } finally {
+    controls.forEach((element) => (element.inert = false));
+    status.classList.remove('active');
+    status.textContent = 'Not recording';
+  }
+}
+
 function recordingDialog(initialUrl) {
   dialog(
     'Record with Playwright',
@@ -732,52 +813,7 @@ function recordingDialog(initialUrl) {
     'Start recording',
     async () => {
       const url = $('record-url').value.trim();
-      const status = $('record-status');
-      $('dialog').close();
-      // Keep the pending import from overwriting edits while the recorder is open.
-      const controls = document.querySelectorAll(
-        'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
-      );
-      controls.forEach((element) => (element.inert = true));
-      status.classList.add('active');
-      status.textContent = 'Recording in progress. Close Playwright to import your draft.';
-      const id = crypto.randomUUID();
-      const cancel = document.createElement('button');
-      cancel.className = 'plain small';
-      cancel.textContent = 'Cancel recording';
-      let cancelRequested = false;
-      cancel.onclick = async () => {
-        cancelRequested = true;
-        cancel.disabled = true;
-        cancel.textContent = 'Cancelling…';
-        try {
-          await api('/api/record/cancel', { id });
-        } catch (error) {
-          if (!cancel.isConnected) return;
-          cancel.disabled = false;
-          cancel.textContent = 'Cancel recording';
-          toast(error.message);
-        }
-      };
-      status.append(' ', cancel);
-      cancel.focus();
-      status.scrollIntoView({ block: 'center' });
-      try {
-        const result = await api('/api/record', { url, id });
-        if (result.cancelled || cancelRequested) {
-          toast('Recording cancelled. Your plan is unchanged.');
-          return;
-        }
-        loadRecording(result);
-        toast('Recording imported as a draft. Review each step.');
-      } catch (error) {
-        recordingDialog(url);
-        throw error;
-      } finally {
-        controls.forEach((element) => (element.inert = false));
-        status.classList.remove('active');
-        status.textContent = 'Not recording';
-      }
+      await recorderSession(url);
     },
   );
   $('record-url').value = initialUrl;
