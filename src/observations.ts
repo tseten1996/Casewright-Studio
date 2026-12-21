@@ -3,7 +3,7 @@ const blankSubmission = passed + ' The faulty build adds an invalid driver.';
 
 // The demo starts with one empty input. Keep the summary neutral unless the
 // validated steps establish that the blank form was submitted.
-export function comparisonObservation(steps) {
+export function comparisonObservation(steps: import('./runner.js').DemoInput['steps']) {
   let blank = true;
   for (const { action, locator, value } of steps) {
     if (!locator) continue;

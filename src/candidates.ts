@@ -1,7 +1,7 @@
 import { roles, validateLocator } from './plan.js';
 import { sensitive } from './sensitive.js';
 
-export function roleOf(tag, attrs) {
+export function roleOf(tag: string, attrs: Record<string, string>) {
   if (attrs.role) return attrs.role;
   if (tag === 'BUTTON') return 'button';
   if (tag === 'A' && Object.hasOwn(attrs, 'href')) return 'link';
@@ -16,7 +16,9 @@ export function roleOf(tag, attrs) {
 
 // Approximate names from inert trace data. Never evaluate a selector or read
 // form values. Bound expanded references independently of the trace zip size.
-export function locatorCandidates(root, selector = '') {
+type SnapshotNode = string | { tag: string, attributes?: Record<string, string>, children: SnapshotNode[] };
+
+export function locatorCandidates(root: SnapshotNode, selector = '') {
   const preferred = /^internal:role=(\w+)/.exec(selector)?.[1];
   const unique = new Map();
   let budget = 10000;
@@ -33,7 +35,7 @@ export function locatorCandidates(root, selector = '') {
     unique.set(key, unique.has(key) ? null : locator);
   }
 
-  function visit(node, depth) {
+  function visit(node: SnapshotNode, depth: number): string {
     if (--budget < 0 || depth > 64) return '';
     if (typeof node === 'string') return node.slice(0, 513);
     const { tag, attributes: attrs = {}, children } = node;
@@ -51,7 +53,7 @@ export function locatorCandidates(root, selector = '') {
     const role = roleOf(tag, attrs);
     const raw = attrs['aria-label'] || text;
     const name = raw.length <= 512 ? raw.trim().replace(/\s+/g, ' ') : '';
-    if (roles.includes(role) && name) offer({ by: 'role', role, name });
+    if ((roles as readonly string[]).includes(role) && name) offer({ by: 'role', role, name });
     else if (tag === 'LABEL' || attrs['aria-label']) offer({ by: 'label', name });
     else if (name && children.every(child => typeof child === 'string')) offer({ by: 'text', name });
     if (attrs['data-testid']) offer({ by: 'testId', name: attrs['data-testid'] });

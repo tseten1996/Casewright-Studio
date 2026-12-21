@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2024",
-    "lib": ["ES2024", "ESNext.Collection", "DOM", "DOM.Iterable"],
+    "lib": ["ES2024", "ESNext.Collection", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "rootDirs": [".", "desktop"],
     "module": "NodeNext",
     "allowJs": true,

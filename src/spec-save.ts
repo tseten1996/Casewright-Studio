@@ -5,7 +5,16 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileName } from '../web/filename.js';
 
-async function checkedDirectory(folder) {
+type FileSnapshot = { id: string, mode: number, text: string };
+type WriterReview = { result?: FileSnapshot | boolean[], ignore?: FileSnapshot };
+export type Destination = {
+  browsers?: string[],
+  directory: string, setup: Awaited<ReturnType<typeof project.inspect>>, names: string[], paths: string[],
+  dev: string, ino: string, workflow?: Awaited<ReturnType<typeof project.availableWorkflow>>,
+  existing?: FileSnapshot, conflicts?: boolean[], ignore?: { existing?: FileSnapshot, after: string },
+};
+
+async function checkedDirectory(folder: string) {
   if (typeof folder !== 'string' || !folder.isWellFormed() || !isAbsolute(folder) ||
       /[\p{Cc}\p{Cf}]/u.test(folder) || folder.split(/[\\/]/).includes('..'))
     throw new Error('Enter an absolute folder path without .. or control characters.');
@@ -33,19 +42,19 @@ export async function listFolders(folder = homedir()) {
   return { directory, parent: dirname(directory), children };
 }
 
-export async function destination(folder, titles, needsLogin = false) {
+export async function destination(folder: string, titles: string[], needsLogin = false) {
   const { directory, info } = await checkedDirectory(folder);
   const names = titles.map(title => fileName(title) + '.spec.ts');
   if (new Set(names).size !== names.length)
     throw new Error('Selected workflows have the same spec filename. Rename one and approve it again.');
   const setup = await project.inspect(directory);
-  const target = { directory, setup, names, paths: names.map(name => join(directory, 'tests', name)), dev: String(info.dev), ino: String(info.ino) };
+  const target: Destination = { directory, setup, names, paths: names.map(name => join(directory, 'tests', name)), dev: String(info.dev), ino: String(info.ino) };
   if (setup.createProject) target.workflow = await project.availableWorkflow(directory);
   const reviewIgnore = needsLogin && setup.createProject;
   if (setup.testsId || reviewIgnore) {
     const { result, ignore } = await writer(target, { review: true, reviewIgnore });
-    if (names.length === 1) target.existing = result;
-    else target.conflicts = result;
+    if (names.length === 1) target.existing = result as FileSnapshot;
+    else target.conflicts = result as boolean[];
     if (reviewIgnore) {
       const before = ignore?.text ?? '';
       const rule = 'playwright/.auth/';
@@ -63,19 +72,22 @@ export async function destination(folder, titles, needsLogin = false) {
 
 // Node has no openat. Give a short-lived writer its own working directory so
 // replacing an ancestor after the identity check cannot redirect the write.
-export function saveSpec(target, code, baseURL, initGit = false, addWorkflow = false) {
+export function saveSpec(target: Destination, code: string[], baseURL: string, initGit = false, addWorkflow = false) {
   return writer(target, { code, baseURL, initGit, addWorkflow });
 }
 
-function writer(target, action) {
-  return new Promise((resolve, reject) => {
+type WriterAction = { review: true, reviewIgnore: boolean }
+  | { review?: false, code: string[], baseURL: string, initGit: boolean, addWorkflow: boolean };
+
+function writer(target: Destination, action: WriterAction) {
+  return new Promise<WriterReview | undefined>((resolve, reject) => {
     const child = fork(new URL('./spec-writer.cjs', import.meta.url), [], {
       cwd: target.directory, env: {}, execArgv: [],
     });
     const failed = () => reject(new Error('Could not save. Check the folder and its permissions.'));
     child.once('error', failed);
-    let result;
-    child.once('message', message => { result = message; });
+    let result: WriterReview | undefined;
+    child.once('message', (message: WriterReview) => { result = message; });
     child.once('exit', (status) => {
       if (status === 0 && (!action.review || result !== undefined)) resolve(result);
       else if (status === 5)

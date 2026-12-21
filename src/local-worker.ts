@@ -2,14 +2,14 @@ import { compareScreenshot } from './screenshot.js';
 import { launchError } from './browsers.js';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, type Browser, type BrowserContext, type Request } from '@playwright/test';
 import { failureCause } from './failure.js';
 import { AccessibilityFailure, resolveLocator, performStep, requestChecks, requestTimeout } from './plan.js';
-import { checkTarget } from './local-runner.js';
+import { checkTarget, type WorkerInput } from './local-runner.js';
 import { sensitiveSegment } from './sensitive.js';
 
 // Keep only bounded metadata from the untrusted app. Never decode paths for display.
-function requestSummary(method, pathname, step) {
+function requestSummary(method: string, pathname: string, step: number) {
   let path = '[redacted]';
   if (pathname.length <= 512) {
     try {
@@ -28,15 +28,22 @@ function requestSummary(method, pathname, step) {
   };
 }
 
-let browser, stopping = false;
+let browser: Browser, stopping = false;
 async function stop() {
   stopping = true;
   await browser?.close().catch(() => {});
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin, report, captureTrace, replay, viewport, baselines) {
-  let context;
+type Capture = {
+  requests: ReturnType<typeof requestSummary>[], omitted: number, candidate?: string, needsBaseline?: boolean,
+};
+
+async function execute(
+  input: unknown, origin: string, report: Capture, captureTrace: boolean,
+  replay: WorkerInput['replay'], viewport: WorkerInput['viewport'], baselines: WorkerInput['baselines'],
+) {
+  let context: BrowserContext;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
     blocked = true;
@@ -60,7 +67,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     browser = await chromium.launch({
       headless: !replay,
       executablePath: process.env.CHROMIUM_PATH || undefined,
-      args: ['--proxy-server=http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (sink.address()).port, '--proxy-bypass-list=<-loopback>',
+      args: ['--proxy-server=http://127.0.0.1:' + (sink.address() as import('node:net').AddressInfo).port, '--proxy-bypass-list=<-loopback>',
         '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         '--host-resolver-rules=MAP * ~NOTFOUND'],
     });
@@ -71,7 +78,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     // them up front as well as keeping the browser-level network restrictions.
     await context.exposeBinding('__casewrightBlocked', () => { blocked = true; });
     await context.addInitScript(() => {
-      const report = /** @type {Window & {__casewrightBlocked?: () => void}} */ (window).__casewrightBlocked;
+      const report = (window as Window & {__casewrightBlocked?: () => void}).__casewrightBlocked;
       for (const name of ['SharedWorker', 'RTCPeerConnection', 'webkitRTCPeerConnection']) {
         if (!(name in window)) continue;
         Object.defineProperty(window, name, {
@@ -112,18 +119,18 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     });
     if (captureTrace) await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
-    const statuses = new Map();
-    const sent = new Set();
-    function armChecks(start) {
-      const observers = [];
+    const statuses = new Map<number, Promise<number | null>>();
+    const sent = new Set<number>();
+    function armChecks(start: number) {
+      const observers: ((request: Request) => void)[] = [];
       for (const index of requestChecks(plan.steps, start)) {
         const { action, method, path } = plan.steps[index];
-        const matches = request => {
+        const matches = (request: Request) => {
           const url = new URL(request.url());
           return request.method() === method && url.origin === origin && url.pathname === path;
         };
         if (action === 'noRequest') {
-          const observe = request => { if (matches(request)) sent.add(index); };
+          const observe = (request: Request) => { if (matches(request)) sent.add(index); };
           observers.push(observe);
           page.on('request', observe);
           continue;
@@ -178,9 +185,11 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
       message = 'Could not open the Playwright recorder.';
       // The pinned Playwright codegen CLI uses this hook. Attach only after
       // replay so the Inspector records new actions on the existing page.
-      await /** @type {typeof context & {_enableRecorder(options: object): Promise<void>}} */ (context)._enableRecorder({ language: 'playwright-test', mode: 'recording', outputFile: replay.outputFile, handleSIGINT: false });
+      await (context as BrowserContext & { _enableRecorder(options: object): Promise<void> })._enableRecorder({
+        language: 'playwright-test', mode: 'recording', outputFile: replay.outputFile, handleSIGINT: false,
+      });
       process.send({ recording: true });
-      if (!page.isClosed()) await once(/** @type {typeof page & import('node:events').EventEmitter} */ (page), 'close');
+      if (!page.isClosed()) await once((page as typeof page & import('node:events').EventEmitter), 'close');
       return blocked ? denied() : { passed: true, message: 'Recorder closed.' };
     }
     return { passed: true, message: 'All local application steps passed.' };
@@ -208,9 +217,9 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
   }
 }
 
-process.on('message', /** @param {{stop?: boolean, plan?: object, origin?: string, captureTrace?: boolean, replay?: object, viewport?: object, baselines?: object}} data */ async data => {
+process.on('message', async (data: WorkerInput) => {
   if (data.stop) return stop();
-  const report = { requests: [], omitted: 0 };
+  const report: Capture = { requests: [], omitted: 0 };
   const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);
   if (process.connected) {
     // A review PNG can exceed the IPC buffer. Drain the write before closing.

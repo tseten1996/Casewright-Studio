@@ -21,7 +21,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
+import { type Plan, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runDemo } from './runner.js';
 
@@ -34,11 +34,11 @@ const files = new Map([
   ['/sample.json', ['../examples/sample.json', 'application/json']],
   ['/demo', ['demo.html', 'text/html']],
 ]);
-const hash = (plan) => createHash('sha256').update(JSON.stringify(plan)).digest('hex');
-const fail = (message, status = 400) => {
+const hash = (plan: unknown) => createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+const fail = (message: string, status = 400) => {
   throw Object.assign(new Error(message), { status });
 };
-async function readBody(req) {
+async function readBody(req: http.IncomingMessage) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -56,26 +56,47 @@ async function readBody(req) {
   return data;
 }
 
+type SaveReview = {
+  target: Awaited<ReturnType<typeof destination>>, confirmation: string, binding: string,
+  options?: ReturnType<typeof project.projectOptions>, updateIgnore: boolean,
+};
+
+type Approval = {
+  digest: string, missed: boolean, runs: { clean: number, failures: number, expectedFaultyFailures: number },
+  result?: string, confirmation?: string, save?: SaveReview,
+  replay?: { confirmation: string, before: number, id: string },
+  issue?: Awaited<ReturnType<typeof githubHistory>>['issue'],
+  savedWorkflow?: { id: string, version: number }, suggestions?: ReturnType<typeof suggestedChecks>,
+};
+
+type ComparisonRunner = (...args: Parameters<typeof runDemo>) => Promise<{ passed: boolean, stepChanges?: object[] }>;
+
+type WithHistory<T> = Awaited<T> & { history?: Awaited<ReturnType<typeof githubHistory>> };
+type Comparison = WithHistory<ReturnType<typeof compareBuilds>>;
+type DemoResult = WithHistory<ReturnType<typeof runDemo>> & { suggestions?: ReturnType<typeof suggestedChecks> };
+
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
-/** @param {(plan: object, origin: string, signal: AbortSignal, replay: object) => Promise<{passed: boolean, source?: string, message?: string, failedStep?: number}>} [replayRunner] */
-export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir, replayRunner = replayLocal) {
+export function makeServer(
+  projectFile?: string, configuredOrigin?: string, comparisonRunner?: ComparisonRunner,
+  launchRecorder?: Parameters<typeof record>[1], recordingsDir?: string, replayRunner = replayLocal,
+) {
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
-  let projects;
+  let projects: ReturnType<typeof openProjects>;
   // The latest comparison can produce a candidate for each build.
   const pendingBaselines = new Map();
-  const approvals = new Map();
-  const commits = new Map();
-  const savedReviews = new Map();
+  const approvals = new Map<string, Approval>();
+  const commits = new Map<string, Awaited<ReturnType<typeof reviewCommit>>>();
+  const savedReviews = new Map<string, SaveReview>();
   const repairs = new Map();
   let running = false;
-  let active;
+  let active: { controller: AbortController, token: string };
   const selection = picker();
-  let recording;
+  let recording: { controller: AbortController, id: string };
   let planning = false;
-  let proposal;
+  let proposal: Plan;
   function history() {
     projects ??= openProjects(projectFile);
     return projects.history;
@@ -91,11 +112,11 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     return { provider: openAIProvider(agentKey), record: recordProposal };
   }
 
-  function recordProposal(kind, proposal, accepted, draft) {
+  function recordProposal(kind: string, proposal: import('./proposal.js').Proposal | null, accepted: boolean, draft?: object) {
     return history().record(agentProvider, kind, proposal, accepted, draft && hash(draft));
   }
   const server = http.createServer(async (req, res) => {
-    const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+    const address = server.address() as import('node:net').AddressInfo;
     if (!address) return res.end();
     const host = '127.0.0.1:' + address.port;
     const base = 'http://' + host;
@@ -178,7 +199,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       if (path === '/api/picker') return send(await selection.open(data.url, base, target));
       if (path === '/api/picker/finish') return send(await selection.finish(data));
-      async function savePlans(plans, approval) {
+      async function savePlans(plans: Plan[], approval?: Approval) {
         plans.forEach(plan => checkSaveData(plan));
         const codes = plans.map(plan => compilePlan(plan));
         const binding = hash([data.workflows, plans]);
@@ -494,7 +515,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/spec-path' || path === '/api/save-spec')
         return await savePlans([plan], approval);
       // Only this approval can save or update its workflow version.
-      async function lookupHistory(demo) {
+      async function lookupHistory(demo: boolean) {
         const history = await githubHistory(demo);
         if (history.issue) {
           approval.issue = history.issue;
@@ -618,8 +639,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         pendingBaselines.clear();
         if (path === '/api/compare') {
           approval.missed = false;
-          /** @type {Awaited<ReturnType<typeof compareBuilds>> & {history?: Awaited<ReturnType<typeof lookupHistory>>}} */
-          const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
+          const comparison: Comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
             const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
             reviewScreenshot(result, 0, hashes);
             // Only the faulty result needs the comparison outcome to classify it.
@@ -634,8 +654,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           return sendRun({ ...comparison, browser }, viewport);
         }
         const faulty = data.faulty === true;
-        /** @type {Awaited<ReturnType<typeof runDemo>> & {history?: Awaited<ReturnType<typeof lookupHistory>>, suggestions?: ReturnType<typeof suggestedChecks>}} */
-        const result = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
+        const result: DemoResult = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
         if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
         recordRun(result);
         if (!faulty) {
@@ -677,7 +696,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.once('SIGTERM', () => server.close());
   server.on('error', (err) => {
     console.error(
-      /** @type {NodeJS.ErrnoException} */ (err).code === 'EADDRINUSE'
+      (err as NodeJS.ErrnoException).code === 'EADDRINUSE'
         ? 'Port in use. Set PORT to another local port.'
         : 'Could not start the local server.',
     );
@@ -685,10 +704,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   server.listen(port, '127.0.0.1', () => {
     if (process.env.CASEWRIGHT_APP_ORIGIN) {
-      const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
+      const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port);
       console.log(target ? 'Local test application   ' + target :
         'Local app runner disabled. Use http://127.0.0.1:PORT with a separate port from 1024 to 65535.');
     }
-    console.log('Casewright Studio   http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
+    console.log('Casewright Studio   http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port);
   });
 }

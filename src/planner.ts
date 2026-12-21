@@ -37,7 +37,7 @@ export function modelInfo() {
     : { enabled: false, model: '', origin: '' };
 }
 
-function safeStep(raw) {
+function safeStep(raw: unknown) {
   const step = validateStep(raw);
   if (!step.locator) return step;
   const name = step.locator.name;
@@ -48,7 +48,7 @@ function safeStep(raw) {
   return step;
 }
 
-function checkData(data) {
+function checkData(data: unknown) {
   const json = JSON.stringify(data);
   if (
     configuredSecrets().some(key => json.includes(key)) ||
@@ -60,7 +60,10 @@ function checkData(data) {
   }
 }
 
-function prepare(input) {
+type DraftInput = { [key: string]: unknown, title?: unknown, requirement?: unknown, url?: string, steps?: unknown };
+type Prompt = { requirement: string, path: string, steps: ReturnType<typeof safeStep>[], observation?: string };
+
+function prepare(input: DraftInput) {
   const { requirement, url, steps = [] } = input ?? {};
   if (typeof requirement !== 'string' || !requirement.trim() || requirement.length > 4000) {
     throw new Error('Enter a requirement of 1 to 4,000 characters.');
@@ -84,12 +87,12 @@ function prepare(input) {
       'Check the target URL and remove invalid, sensitive or redacted steps before drafting.',
     );
   }
-  const prompt = { requirement: requirement.trim(), path, steps: prefix.map(({ provenance, ...step }) => step) };
+  const prompt: Prompt = { requirement: requirement.trim(), path, steps: prefix.map(({ provenance, ...step }) => step) };
   checkData(prompt);
   return { url, prompt, prefix };
 }
 
-async function readContent(response) {
+async function readContent(response: Response): Promise<string> {
   if (!response.ok || Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
     await response.body?.cancel();
     throw new Error();
@@ -107,7 +110,7 @@ async function readContent(response) {
   return choice.message.content;
 }
 
-function notes(value) {
+function notes(value: unknown) {
   if (
     !Array.isArray(value) ||
     value.length > 8 ||
@@ -124,7 +127,7 @@ function notes(value) {
   return value;
 }
 
-function parseDraft(content, url, prefix, revisionInput) {
+function parseDraft(content: string, url: string, prefix: Prompt['steps'], revisionInput?: DraftInput) {
   const draft = JSON.parse(content);
   if (Object.keys(draft).some((k) => !['title', 'append', 'questions', 'warnings'].includes(k)))
     throw new Error();
@@ -137,7 +140,9 @@ function parseDraft(content, url, prefix, revisionInput) {
   return { plan, questions: notes(draft.questions), warnings: notes(draft.warnings) };
 }
 
-async function requestModel({ endpoint, model, key }, instructions, prompt, onRequest) {
+async function requestModel(
+  { endpoint, model, key }: ReturnType<typeof configuration>, instructions: string, prompt: object, onRequest?: () => void,
+) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   try {
     onRequest?.();
@@ -186,7 +191,7 @@ Return only {"indexes":[0,1]} with unique zero-based indexes in relevance order.
   }
 }
 
-export async function draftPlan(input, revision = false, onRequest) {
+export async function draftPlan(input: DraftInput, revision = false, onRequest?: () => void) {
   const config = configuration();
   if (!config)
     throw new Error('Planner disabled. Configure MODEL_BASE_URL and MODEL_NAME on the server.');

@@ -16,7 +16,7 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     await chmod(folder, 0o700);
   }
 
-  async function save(source) {
+  async function save(source: string) {
     await prepare();
     const name = randomUUID() + '.zip';
     const path = join(folder, name);
@@ -36,7 +36,7 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     return name;
   }
 
-  async function download(name) {
+  async function download(name: string) {
     if (!archive.test(name)) return;
     await prepare();
     const path = join(folder, name);
