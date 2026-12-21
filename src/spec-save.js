@@ -40,6 +40,7 @@ export async function destination(folder, titles) {
     throw new Error('Selected workflows have the same spec filename. Rename one and approve it again.');
   const setup = await project.inspect(directory);
   const target = { directory, setup, names, paths: names.map(name => join(directory, 'tests', name)), dev: String(info.dev), ino: String(info.ino) };
+  if (setup.createProject) target.workflow = await project.availableWorkflow(directory);
   if (setup.testsId) {
     const result = await writer(target, { review: true });
     if (names.length === 1) target.existing = result;
@@ -50,8 +51,8 @@ export async function destination(folder, titles) {
 
 // Node has no openat. Give a short-lived writer its own working directory so
 // replacing an ancestor after the identity check cannot redirect the write.
-export function saveSpec(target, code, baseURL, initGit = false) {
-  return writer(target, { code, baseURL, initGit });
+export function saveSpec(target, code, baseURL, initGit = false, addWorkflow = false) {
+  return writer(target, { code, baseURL, initGit, addWorkflow });
 }
 
 function writer(target, action) {

@@ -1337,6 +1337,16 @@ function saveDialog(workflows, initialFolder = '') {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.workflow) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input id="add-workflow" type="checkbox"> Add a GitHub Actions workflow</label>' +
+          '<code id="workflow-path"></code><pre id="workflow-preview" tabindex="0"></pre>' +
+          '<p>Studio only saves this file. Make sure the app is reachable from GitHub Actions before you push.</p>');
+        $('workflow-path').textContent = pending.workflow.path;
+        $('workflow-preview').textContent = pending.workflow.contents;
+      } else if (pending.createProject) {
+        $('content').insertAdjacentHTML('beforeend', '<p>GitHub Actions workflow unavailable. The path is occupied or inaccessible.</p>');
+      }
       if (pending.canInitGit) {
         $('content').insertAdjacentHTML('beforeend',
           '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
@@ -1350,6 +1360,7 @@ function saveDialog(workflows, initialFolder = '') {
     try {
       const { commit } = await api('/api/save-spec', {
         ...selection(), confirmation: pending.confirmation, confirm: true,
+        addWorkflow: Boolean(pending.workflow && $('add-workflow').checked),
         initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });

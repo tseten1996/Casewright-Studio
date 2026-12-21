@@ -702,12 +702,22 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     }
     await review();
     await expect(page.locator('#content')).toContainText('package.json, playwright.config.ts, tests/');
+    const workflow = page.getByLabel('Add a GitHub Actions workflow');
+    await expect(workflow).not.toBeChecked();
+    await workflow.check();
     const git = page.getByLabel('Initialize a Git repository in this folder');
     await expect(git).not.toBeChecked();
     await git.check();
     await page.locator('#cancel').click();
     expect(await readdir(folder)).toEqual([]);
     await review();
+    await expect(workflow).not.toBeChecked();
+    await workflow.check();
+    const workflowPath = '.github/workflows/playwright.yml';
+    await expect(page.locator('#workflow-path')).toHaveText(workflowPath);
+    const preview = await page.locator('#workflow-preview').textContent();
+    expect(preview).toContain('npx playwright test');
+    expect(await readdir(folder)).toEqual([]);
     await expect(git).not.toBeChecked();
     await git.check();
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
@@ -717,6 +727,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await page.locator('#cancel').click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    expect(await readFile(join(folder, workflowPath), 'utf8')).toBe(preview);
     expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
     expect(await readdir(join(folder, '.git', 'refs', 'heads'))).toEqual([]);
     expect(await readFile(join(folder, '.git', 'config'), 'utf8')).not.toContain('[remote');
@@ -726,6 +737,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     const updated = await download(page, 'Export test');
     await review();
     await expect(git).toHaveCount(0);
+    await expect(workflow).toHaveCount(0);
     await expect(page.locator('#spec-diff')).toContainText(/-.*toHaveCount/);
     expect(await readFile(path, 'utf8')).toBe(exported);
     await page.locator('#cancel').click();

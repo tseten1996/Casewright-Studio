@@ -634,6 +634,38 @@ test('project review preserves manifests and detects existing projects without e
   }
 });
 
+test('workflow creation requires an available reviewed path and explicit confirmation', async t => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const outside = await temporaryFolder(t);
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const review = () => post('/api/spec-path', { plan, token, folder });
+  const save = { plan, token, confirm: true, createProject: true, addWorkflow: true };
+  const { workflow, confirmation } = await review();
+  assert.equal(workflow.path, '.github/workflows/playwright.yml');
+  assert.match(workflow.contents, /npm install.*npx playwright install --with-deps chromium.*npx playwright test/s);
+  await post('/api/save-spec', { ...save, confirmation, confirm: false }, 403);
+  assert.deepEqual(await readdir(folder), []);
+  await mkdir(join(folder, '.github'));
+  const parent = join(folder, '.github', 'workflows');
+  await symlink(outside, parent);
+  await post('/api/save-spec', { ...save, confirmation }, 409);
+  assert.deepEqual(await readdir(outside), []);
+  assert.equal((await review()).workflow, null);
+  unlinkSync(parent);
+  await mkdir(parent);
+  const next = await review();
+  const path = join(folder, workflow.path);
+  writeFileSync(path, 'preserve');
+  await post('/api/save-spec', { ...save, confirmation: next.confirmation }, 409);
+  const occupied = await review();
+  assert.equal(occupied.workflow, null);
+  await post('/api/save-spec', { ...save, confirmation: occupied.confirmation }, 403);
+  await post('/api/save-spec', { ...save, confirmation: occupied.confirmation, addWorkflow: false });
+  assert.equal(await readFile(path, 'utf8'), 'preserve');
+});
+
 test('project creation refuses changes after review and symlinked tests directories', async t => {
   const { get, post } = await workspace(t);
   const folder = await temporaryFolder(t);
