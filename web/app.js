@@ -50,6 +50,7 @@ const actions = {
   selectOption: 'Select option',
   request: 'Request status',
   accessibility: 'Accessibility scan',
+  screenshot: 'Compare screenshot',
   url: 'Page URL path equals',
   noRequest: 'Request not sent',
   visible: 'Is visible',
@@ -66,8 +67,9 @@ const actions = {
 };
 const requestActions = ['request', 'noRequest'];
 const valueChecks = ['text', 'value', 'count', 'notText', 'notValue', 'notCount'];
-const checks = [...requestActions, 'accessibility', 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
-const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
+const scopedChecks = ['accessibility', 'screenshot'];
+const checks = [...requestActions, ...scopedChecks, 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
+const needsValue = ['screenshot', 'setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
 let info,
   sample,
   steps = [],
@@ -395,15 +397,18 @@ function sync() {
   $('replay').hidden = !demo && !local;
   $('replay').disabled = !approved || busy;
   $('run-local').hidden = !local;
-  $('run-local').disabled = !approved || busy;
-  $('how').textContent = demo
+  const exportOnly = steps.some(step => step.action === 'screenshot');
+  $('run-local').disabled = !approved || busy || exportOnly;
+  $('how').textContent = exportOnly
+    ? 'Review and export this test. Run screenshot comparisons in your Playwright project with local baselines.'
+    : demo
     ? approved
       ? 'Run both builds. The example should pass on healthy and fail on faulty.'
       : 'Approve the test to run it against both versions of the sample form.'
     : local
       ? 'Local app · ' + info.target + ' · Review and approve before running. Redirects and other origins are blocked.'
       : 'For your own app, export the approved test or restart Studio with CASEWRIGHT_APP_ORIGIN set to your local test server (http://127.0.0.1:PORT).';
-  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
+  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy || exportOnly;
 }
 function issueLabel(issue) {
   return issue
@@ -546,7 +551,7 @@ function renderSteps() {
         const { action, locator, value, provenance } = step;
         const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = action === 'accessibility' && !locator ? 'Whole page' : action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
+        const target = scopedChecks.includes(action) && !locator ? 'Whole page' : action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
           : [locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
@@ -713,7 +718,7 @@ function editStep(index) {
       '</select></label>' +
       '<label><span id="path-label">Request path</span><input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
       '<label>Expected status<input id="expected-status" type="number" min="100" max="599" required></label>' +
-      '<label>Scan scope<select id="scan-scope">' +
+      '<label>Scope<select id="scan-scope">' +
       options({ page: 'Whole page', locator: 'One element and its contents' }, old?.locator ? 'locator' : 'page') +
       '</select></label>' +
       '<button type="button" id="pick">Pick element</button>' +
@@ -729,7 +734,7 @@ function editStep(index) {
       '</select></label>' +
       '<label>Container text includes<textarea id="container-text" rows="2" maxlength="512" autocomplete="off" required></textarea></label>' +
       '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
-      '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
+      '<label id="valueBox"><span id="value-label">Value</span><input id="value" maxlength="512" autocomplete="off"></label>' +
       '<label id="parameter-box">Parameter name<input id="parameter" maxlength="64" placeholder="Optional · leave blank for a fixed value" autocomplete="off"></label>' +
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
@@ -741,12 +746,12 @@ function editStep(index) {
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
-      const step = action === 'accessibility' && $('scan-scope').value === 'page' ? { action }
+      const step = scopedChecks.includes(action) && $('scan-scope').value === 'page' ? { action }
         : action === 'url' ? { action, path: $('request-path').value } : requestActions.includes(action)
         ? { action, method: $('request-method').value, path: $('request-path').value }
         : { action, locator };
       if (action === 'request') step.status = Number($('expected-status').value);
-      if (old?.provenance && action !== 'accessibility' && !requestActions.includes(action)) step.provenance = old.provenance;
+      if (old?.provenance && !scopedChecks.includes(action) && !requestActions.includes(action)) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
       if (!$('parameter').disabled && $('parameter').value.trim()) step.parameter = $('parameter').value.trim();
       const data = await api('/api/step', { step });
@@ -772,7 +777,12 @@ function editStep(index) {
     const pagePath = action === 'url';
     $('parameter-box').hidden = $('parameter').disabled = !['fill', 'selectOption', ...valueChecks].includes(action);
     $('path-label').textContent = pagePath ? 'Expected page path' : 'Request path';
-    const scan = action === 'accessibility';
+    const scan = scopedChecks.includes(action);
+    const screenshot = action === 'screenshot';
+    $('value-label').textContent = screenshot ? 'Snapshot name' : 'Value';
+    $('value').placeholder = screenshot ? 'checkout.png' : '';
+    $('value').required = screenshot;
+    const screenshotHint = 'Use a synthetic .png name with letters, digits, hyphens or underscores. Run comparisons in the exported Playwright project.';
     $('scan-scope').parentElement.hidden = !scan;
     const hideLocator = request || pagePath || (scan && $('scan-scope').value === 'page');
     $('pick').hidden = hideLocator;
@@ -782,12 +792,13 @@ function editStep(index) {
       $(id).disabled = hidden;
       $(id).parentElement.hidden = hidden;
     }
-    for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position', 'value']) {
+    for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position']) {
       $(id).disabled = hideLocator;
       $(id).parentElement.hidden = hideLocator;
     }
+    $('value').disabled = $('valueBox').hidden = !needsValue.includes(action);
     if (scan && hideLocator) {
-      $('hint').textContent = 'Expect no automatically detected axe violations on the page.';
+      $('hint').textContent = screenshot ? screenshotHint : 'Expect no automatically detected axe violations on the page.';
       return;
     }
     if (pagePath) {
@@ -802,8 +813,8 @@ function editStep(index) {
     $('roleBox').hidden = !role;
     $('loc').required = !role;
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
-    $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
+      screenshot ? screenshotHint :
       scan ? 'Choose one element. Expect no axe violations in its subtree.' :
       action === 'setInputFiles'
         ? 'Upload 1 to 80 synthetic text files, or enter 0 to clear the selection.'
@@ -1213,7 +1224,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const { plan, expectedOutcome, spec, runs } = entry;
 
       const describe = ({ action, locator, value, method, path, status }) =>
-        action === 'accessibility' && !locator ? actions.accessibility + ' · Whole page' :
+        scopedChecks.includes(action) && !locator ? [actions[action], 'Whole page', value].filter(Boolean).join(' · ') :
         action === 'url' ? actions.url + ' ' + path :
         requestActions.includes(action) ? requestLabel({ method, path, status }) :
         [actions[action], locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator), JSON.stringify(value)]

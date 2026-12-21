@@ -1014,3 +1014,15 @@ test('only valid, non-sensitive proposals can occupy the single in-memory slot',
   assert.deepEqual(await post(take, {}), { plan });
   assert.deepEqual(await post(take, {}), {});
 });
+
+test('screenshot exports require approval and Studio never creates a temporary baseline', async t => {
+  const { post } = await workspace(t);
+  const plan = { title: 'Drivers', url: '/demo', steps: [{ action: 'screenshot', value: 'drivers.png' }] };
+  await post('/api/run', { plan }, 403);
+  const { code, token } = await post('/api/approve', { plan, reviewed: true });
+  assert.ok(code.includes('expect(page).toHaveScreenshot("drivers.png")'));
+  const { error } = await post('/api/run', { plan, token }, 400);
+  assert.match(error, /exported Playwright project/);
+  plan.steps[0].value = 'other.png';
+  await post('/api/run', { plan, token }, 403);
+});

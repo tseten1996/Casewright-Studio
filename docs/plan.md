@@ -33,11 +33,11 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `title` | Nonblank string, at most 160 characters. Validation trims surrounding whitespace. |
 | `url` | The built-in `/demo` or an absolute HTTP or HTTPS URL. Credentials, queries and fragments are rejected. |
 | `steps` | Array of 1–80 steps. End with an assertion, including when checking a page immediately after navigation. |
-| `steps[].action` | One operation from the table below, a [page URL check](#page-url-check) or a [request check](#request-checks). |
+| `steps[].action` | One operation from the table below, a [screenshot comparison](#screenshot-comparisons), an [accessibility scan](#accessibility-scans), a [page URL check](#page-url-check) or a [request check](#request-checks). |
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
 | `steps[].method`, `steps[].path` | Request checks require both. Page URL checks require only `path`. |
 | `steps[].status` | Required for `request` only. |
-| `steps[].locator` | One supported locator except for page URL and request checks. Optional for accessibility scans. |
+| `steps[].locator` | One supported locator except for page URL and request checks. Optional for accessibility scans and screenshot comparisons. |
 | `steps[].locator.container` | Optional. Choose **Inside** in the editor and enter nonblank text, for example `{"role":"listitem","hasText":"Pear"}`. Playwright searches descendants of matching containers. Text matching uses a case-insensitive substring, including child text. Choose text that identifies the intended row. |
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match after any container filter. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
@@ -121,6 +121,24 @@ Choose a unique target for single-element operations. The compiler cannot determ
 From [src/plan.js](../src/plan.js), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
 
 The application controls approval independently. The demo runner supplies Playwright's `baseURL` for `/demo`. The [local app runner](runner.md#local-application-runs) accepts absolute URLs on one configured loopback origin. Other destinations are for export. Validate the destination and test data before running an exported spec in an authorized test environment. Plan validation checks syntax and supported operations. It cannot verify the business requirement, prevent every sensitive input, or prove that the page has reached its final state.
+
+## Screenshot comparisons
+
+Choose **Compare screenshot** and enter a unique **Snapshot name**. **Whole page** uses the page's current viewport. For **One element and its contents**, choose a locator that resolves to one element.
+
+```json
+{"action":"screenshot","value":"checkout.png"}
+```
+
+```json
+{"action":"screenshot","value":"summary_1.png","locator":{"by":"testId","name":"summary"}}
+```
+
+The plan stores only the filename in `value`. Start with an ASCII letter or digit, use only ASCII letters, digits, hyphens and underscores in the stem, and end with `.png`. The limit is 100 characters including the extension. Paths and reserved device names are rejected.
+
+Review and approve the plan, then export it. Studio's temporary runs have no saved baselines. Run the exported `toHaveScreenshot()` assertions in your local Playwright project. On the first run, review any missing-baseline failure and inspect the generated PNG before rerunning. Screenshots vary by operating system and browser. Use the same environment, fonts and viewport for repeat comparisons.
+
+Use synthetic data only. Keep baselines and failure images local. Ignore `*-snapshots/` and `test-results/` in the receiving project and never commit screenshots.
 
 ## Accessibility scans
 

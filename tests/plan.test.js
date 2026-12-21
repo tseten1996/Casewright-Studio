@@ -286,3 +286,16 @@ test('export resolves each row independently with quoted strings and numeric cou
   assert.equal(source.includes(message.value), false);
   assert.equal(compilePlan({ ...plan, steps, rows }, { originalValues: true }), compilePlan({ ...plan, steps }));
 });
+
+test('screenshot comparisons export a PNG name for a page or supported locator', () => {
+  const page = { action: 'screenshot', value: 'Checkout_1-page.png' };
+  const element = { ...page, value: 'alert.png', locator: { ...alert, position: 1 } };
+  const code = compilePlan({ ...plan, steps: [page, element] });
+  assert.ok(code.includes('await expect(page).toHaveScreenshot("Checkout_1-page.png");'));
+  assert.ok(code.includes('await expect(page.getByRole("alert").nth(1)).toHaveScreenshot("alert.png");'));
+  for (const value of ['', undefined, 3, '../x.png', 'a/b.png', 'a\\b.png', 'a.png\n', 'a.jpg', 'x y.png',
+    'NUL.png', 'x'.repeat(97) + '.png', 'data:image/png;base64,AAAA', 'ghp_example.png'])
+    assert.throws(() => validateStep({ ...page, value }, { allowRedacted: true }));
+  for (const extra of [{ locator: null }, { locator: { by: 'css', name: '*' } }, { image: 'AAAA' }, { parameter: 'file' }])
+    assert.throws(() => validateStep({ ...page, ...extra }));
+});
