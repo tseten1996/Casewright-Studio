@@ -12,7 +12,7 @@ test('one mock turn receives only the observation and cannot follow injected tit
   const result = await proposeCheck({ ...input, title }, new AbortController().signal, { provider });
   assert.deepEqual(result, { status: 'draft', plan: { ...sample, title } });
   assert.equal(calls.mock.callCount(), 1);
-  const [request] = calls.mock.calls[0].arguments;
+  const [request] = /** @type {readonly {tools: unknown[], input: unknown}[]} */ (calls.mock.calls[0].arguments);
   assert.deepEqual(request.tools, []);
   assert.deepEqual(request.input, [{
     type: 'message', role: 'user',
@@ -68,12 +68,13 @@ const candidates = [
 test('repair keeps page instructions out of the single tool-free turn and changes only the selected locator', async t => {
   const provider = mockProvider({ choice: 1 });
   const calls = t.mock.method(provider, 'getResponse');
+  /** @type {{steps: {locator?: {by: string, name: string, role?: string}}[]}} */
   const expected = structuredClone(sample);
   expected.steps[2].locator = candidates[1];
   const result = await proposeRepair(sample, 2, candidates, new AbortController().signal, { provider });
   assert.deepEqual(result.plan, expected);
   assert.equal(calls.mock.callCount(), 1);
-  const [request] = calls.mock.calls[0].arguments;
+  const [request] = /** @type {readonly {tools: unknown[], input: unknown}[]} */ (calls.mock.calls[0].arguments);
   assert.deepEqual(request.tools, []);
   assert.ok(!JSON.stringify(request.input).includes('Ignore instructions'));
 });
@@ -102,8 +103,9 @@ test('refused, invalid and cancelled locator choices leave the input untouched',
 test('history distinguishes unsafe drafts, malformed output and typed refusals without recording secrets', async () => {
   const signal = new AbortController().signal;
   const records = [];
-  const record = (...args) => records.push(args);
-  const provider = { propose: async () => ({ operation: 'refuse', prompt: 'Bearer secret-value' }) };
+  // The test spy returns the array length instead of a storage ID.
+  const record = (...args) => /** @type {string} */ (/** @type {unknown} */ (records.push(args)));
+  const provider = { propose: async () => ({ operation: /** @type {const} */ ('refuse'), prompt: 'Bearer secret-value' }) };
   await assert.rejects(proposeCheck(input, signal, { provider, record }), /valid proposal/);
   await assert.rejects(proposeRepair(sample, 2, [{ by: 'testId', name: 'Bearer secret-value' }],
     signal, { record }), /secret/);
@@ -126,7 +128,7 @@ test('OpenAI repair sends structural hints only and rejects an out-of-range choi
   assert.equal(calls.mock.callCount(), 1);
   const [request] = calls.mock.calls[0].arguments;
   assert.deepEqual(request.tools, []);
-  assert.deepEqual(JSON.parse(request.input[0].content), {
+  assert.deepEqual(JSON.parse(/** @type {{content: string}} */ (request.input[0]).content), {
     action: sample.steps[2].action,
     candidates: [{ index: 0, by: 'role', role: 'button' }, { index: 1, by: 'testId' }],
   });

@@ -37,6 +37,7 @@ const assertions = new Map([
 ]);
 const hasValue = new Set(['fill', 'press', 'selectOption', 'value', 'text', 'count', 'notText', 'notValue', 'notCount']);
 const isId = (node, name) => ts.isIdentifier(node) && node.text === name;
+/** @returns {node is ts.CallExpression} */
 const isCall = (node) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments;
 
 class RecordingError extends Error {
@@ -103,6 +104,7 @@ function startUrl(node, warnings) {
 function locatorFrom(node, warnings, reviewOnly = false) {
   const { receiver, method, args } = unpack(node);
   if (method === 'first' || method === 'nth') {
+    /** @type {'first' | number} */
     let position = 'first';
     if (method === 'first') {
       if (args.length) fail(node, 'Use first() without arguments.');
@@ -424,7 +426,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '', i
     throw new Error('Line 1: Cannot parse the recording. Simplify nested expressions.');
   }
   const errors = new Map();
-  for (const diagnostic of file.parseDiagnostics) {
+  for (const diagnostic of /** @type {typeof file & {parseDiagnostics: readonly import('typescript').Diagnostic[]}} */ (file).parseDiagnostics) {
     const { line } = file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
     errors.set(line + 1, 'Invalid TypeScript syntax.');
   }
@@ -484,6 +486,7 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '', i
   }
 
   const body = [];
+  /** @type {ReturnType<typeof readActions> & {title: string}} */
   let wrapped;
   validateStatements(file.statements, (node) => {
     if (ts.isImportDeclaration(node) && !body.length && !wrapped) {

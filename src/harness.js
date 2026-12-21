@@ -5,6 +5,7 @@ import { runDemo } from './runner.js';
 import { comparisonObservation } from './observations.js';
 
 // No provider access here. A failed baseline cannot establish regression coverage.
+/** @param {(plan: object, base: string, faulty: boolean) => Promise<{passed: boolean, stepChanges?: object[]}>} [run] */
 export async function compareBuilds(plan, base, run = runDemo) {
   const healthy = await run(plan, base, false);
   const faulty = await run(plan, base, true);

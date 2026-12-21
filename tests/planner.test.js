@@ -174,7 +174,7 @@ test('rejects oversized, truncated, unavailable or malformed provider responses 
     reply = fn;
     await assert.rejects(
       draftPlan(input),
-      (err) => err.message.includes('complete response') && !err.message.includes('private error'),
+      /** @param {Error} err */ (err) => err.message.includes('complete response') && !err.message.includes('private error'),
     );
   }
   const timer = t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort());

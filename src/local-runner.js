@@ -71,6 +71,12 @@ export async function replayLocal(input, origin, signal, replay) {
   return { passed, message, failedStep, source };
 }
 
+/**
+ * @param {object} plan
+ * @param {string} origin
+ * @param {AbortSignal} signal
+ * @param {{timeout?: number, traces?: {save(path: string): Promise<unknown>}, viewport?: object, replay?: {before: number, demo: boolean, outputFile?: string}, skipTrace?: string, baselines?: object}} options
+ */
 async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewport, replay, skipTrace, baselines = {} }) {
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
@@ -103,7 +109,7 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
         : 'Local application run timed out before the first step.'), timeout);
       signal.addEventListener('abort', cancel, { once: true });
       child.on('error', () => stop('Could not start the local worker.'));
-      child.on('message', data => {
+      child.on('message', /** @param {{recording?: boolean, step?: number}} data */ data => {
         if (replay && data.recording) clearTimeout(limit);
         else if (Number.isInteger(data.step)) step = data.step;
         else result = data;

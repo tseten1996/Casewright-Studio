@@ -79,12 +79,12 @@ test('rejects corrupt stored plans and refuses future schemas without overwritin
 
 test('a server restart preserves the project but drops approval and raw run data', async t => {
   const { makeServer } = await import('../src/server.js');
-  const { once } = await import('node:events');
+  const { once } = /** @type {{once?: typeof import('node:events').once}} */ (await import('node:events'));
   const file = database(t);
   async function start() {
     const server = makeServer(file).listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const origin = 'http://127.0.0.1:' + server.address().port;
+    const origin = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
     return {
       close: () => new Promise(resolve => server.close(resolve)),
       async post(path, body, status = 200) {

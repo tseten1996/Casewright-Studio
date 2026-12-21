@@ -67,7 +67,7 @@ test('review a failed screenshot and explicitly confirm replacement', async ({ p
   await expect(report.getByRole('img', { name: 'New image for build.png' })).toBeVisible();
   const diff = report.getByRole('img', { name: 'Difference' });
   await expect(diff).toBeVisible();
-  expect(await diff.evaluate(canvas => {
+  expect(await diff.evaluate(/** @param {HTMLCanvasElement} canvas */ canvas => {
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
     return pixels.some((value, i) => i % 4 === 1 && value === 0);
   })).toBe(true);

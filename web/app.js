@@ -1,6 +1,62 @@
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
+// Controls in index.html and the dialog templates below.
+/** @overload
+ * @param {'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
+ *   | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'example'
+ *   | 'export' | 'good' | 'guide' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
+ *   | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
+ *   | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'} id
+ * @returns {HTMLElementTagNameMap['button']}
+ */
+/** @overload
+ * @param {'add-workflow' | 'expected-status' | 'file' | 'folder' | 'init-git' | 'loc' | 'login-state'
+ *   | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
+ *   | 'row-name' | 'target' | 'update-ignore' | 'value'} id
+ * @returns {HTMLElementTagNameMap['input']}
+ */
+/** @overload
+ * @param {'container-text' | 'goal' | 'source' | 'workflow-summary'} id
+ * @returns {HTMLElementTagNameMap['textarea']}
+ */
+/** @overload
+ * @param {'visit'} id
+ * @returns {HTMLElementTagNameMap['a']}
+ */
+/** @overload
+ * @param {'action' | 'before' | 'by' | 'container-role' | 'request-method' | 'role' | 'run-browser'
+ *   | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'} id
+ * @returns {HTMLElementTagNameMap['select']}
+ */
+/** @overload
+ * @param {'form' | 'request-form'} id
+ * @returns {HTMLElementTagNameMap['form']}
+ */
+/** @overload
+ * @param {'saved-requests'} id
+ * @returns {HTMLElementTagNameMap['details']}
+ */
+/** @overload
+ * @param {'picker-template'} id
+ * @returns {HTMLElementTagNameMap['template']}
+ */
+/** @overload
+ * @param {'dialog' | 'element-picker'} id
+ * @returns {HTMLElementTagNameMap['dialog']}
+ */
+/** @overload
+ * @param {'picker-page'} id
+ * @returns {HTMLElementTagNameMap['canvas']}
+ */
+/** @overload
+ * @param {'project-browsers'} id
+ * @returns {HTMLElementTagNameMap['fieldset']}
+ */
+/** @overload
+ * @param {string} id
+ * @returns {HTMLElement}
+ */
 const $ = (id) => document.getElementById(id);
 const icons = {
   book: 'M12 6c-3-2-6-2-10-1v14q5-2 10 0 5-2 10 0V5q-6-2-10 1v13',
@@ -30,7 +86,7 @@ function icon(name) {
 }
 document
   .querySelectorAll('[data-icon]')
-  .forEach((e) => e.insertAdjacentHTML('afterbegin', icon(e.dataset.icon)));
+  .forEach((e) => e.insertAdjacentHTML('afterbegin', icon(/** @type {HTMLElement} */ (e).dataset.icon)));
 const escapeHTML = (s) =>
   String(s).replace(
     /[&<>"']/g,
@@ -104,6 +160,7 @@ async function api(route, data) {
   );
   const body = await response.json();
   if (!response.ok) {
+    /** @type {Error & {revisionConsumed?: boolean}} */
     const error = new Error(body.error || 'The server could not complete the request.');
     error.revisionConsumed = body.revisionConsumed === true;
     throw error;
@@ -443,6 +500,7 @@ function confidenceLabel({ clean = 0, failures = 0, expectedFaultyFailures = 0 }
     : 'Confidence: Not enough history';
 }
 
+/** @param {{history?: {issue?: object}, issue?: {repo: string, number: number}, runs?: object}} [details] */
 function showDetails({ history, issue = history?.issue, runs } = {}) {
   const container = $('workflow-issue');
 
@@ -476,7 +534,7 @@ function addedDraft(id, step) {
 
 $('agent-history').onclick = async () => {
   dialog('Agent history', '<p>Loading local proposals…</p>');
-  const list = $('content').firstChild;
+  const list = /** @type {HTMLElement} */ ($('content').firstChild);
   try {
     await decisions;
     const { records } = await api('/api/agent-history', {});
@@ -596,7 +654,7 @@ function editRow(index) {
       '<textarea id="cell-' + i + '" rows="2" maxlength="512" autocomplete="off"></textarea></label>').join(''),
     old ? 'Save row' : 'Add row',
     async () => {
-      const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, $('cell-' + i).value]));
+      const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, /** @type {HTMLInputElement} */ ($('cell-' + i)).value]));
       const candidate = rows.slice();
       candidate[index] = { name: $('row-name').value, values };
       const validated = await api('/api/rows', { parameters: columns, rows: candidate });
@@ -608,13 +666,13 @@ function editRow(index) {
     });
   $('row-name').value = old?.name ?? '';
   columns.forEach(({ parameter, value }, i) => {
-    $('cell-' + i).value = old ? old.values[parameter] : value;
+    /** @type {HTMLInputElement} */ ($('cell-' + i)).value = old ? old.values[parameter] : value;
   });
 }
 
 $('add-row').onclick = () => editRow(rows.length);
 $('data-rows').onclick = event => {
-  const button = event.target.closest('button');
+  const button = /** @type {HTMLElement} */ (event.target).closest('button');
   if (!button) return;
   if (button.hasAttribute('data-row')) return editRow(Number(button.dataset.row));
   rememberEdit();
@@ -650,7 +708,7 @@ function restore(from, to) {
 
 $('undo').onclick = () => restore(undoStack, redoStack);
 $('redo').onclick = () => restore(redoStack, undoStack);
-document.addEventListener('keydown', event => {
+document.addEventListener('keydown', /** @param {KeyboardEvent & {target: HTMLElement}} event */ event => {
   if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
   if (event.target.closest('input, textarea, select') || event.target.isContentEditable ||
       document.querySelector('dialog[open]') || $('undo').closest('[inert]')) return;
@@ -689,7 +747,7 @@ function duplicateStep(index) {
 
 function renderSteps() {
   renderRows();
-  $('total').textContent = steps.length;
+  /** @type {{textContent: string | number}} */ ($('total')).textContent = steps.length;
   $('steps').innerHTML =
     steps
       .map((step, i) => {
@@ -814,7 +872,7 @@ function positionLabel({ position }) {
 async function pickElement(apply) {
   // A rapid reopen can overlap the previous picker's exit and reuse its IDs.
   document.querySelector('#element-picker:not([open])')?.remove();
-  const preview = $('picker-template').content.firstElementChild.cloneNode(true);
+  const preview = /** @type {HTMLDialogElement} */ ($('picker-template').content.firstElementChild.cloneNode(true));
   document.body.append(preview);
   const status = $('picker-status');
   const canvas = $('picker-page');
@@ -951,11 +1009,11 @@ function editStep(index) {
     for (const id of ['request-method', 'request-path', 'expected-status']) {
       const hidden = id === 'request-path' ? !request && !pagePath :
         !request || (id === 'expected-status' && action === 'noRequest');
-      $(id).disabled = hidden;
+      /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id)).disabled = hidden;
       $(id).parentElement.hidden = hidden;
     }
     for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position']) {
-      $(id).disabled = hideLocator;
+      /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id)).disabled = hideLocator;
       $(id).parentElement.hidden = hideLocator;
     }
     $('value').disabled = $('valueBox').hidden = !needsValue.includes(action);
@@ -999,7 +1057,7 @@ function editStep(index) {
 }
 $('add').onclick = () => editStep(steps.length);
 $('steps').onclick = (e) => {
-  const b = e.target.closest('button');
+  const b = /** @type {HTMLElement} */ (e.target).closest('button');
   if (!b) return;
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
@@ -1023,7 +1081,7 @@ $('steps').onclick = (e) => {
   }
   renderSteps();
   const row = $('steps').children[Math.min(pos, steps.length - 1)];
-  (row?.querySelector('[data-' + cmd + ']:enabled') || row?.querySelector('[data-edit]') || $('add')).focus();
+  /** @type {HTMLElement} */ (row?.querySelector('[data-' + cmd + ']:enabled') || row?.querySelector('[data-edit]') || $('add')).focus();
   toast(message);
 };
 
@@ -1086,13 +1144,15 @@ function replayDialog(before = 1) {
       plan: current, token, destination, confirm: true, before: Number($('before').value),
     }));
   $('destination').textContent = destination;
+  /** @typedef {new (text: string, value: string | number) => HTMLOptionElement} NumericOption */
   current.steps.forEach((step, i) => {
     const target = step.locator
       ? [step.locator.name || step.locator.role, containerLabel(step.locator)].filter(Boolean).join(' · ')
       : step.path || '';
-    $('before').add(new Option(`${i + 1}. ${actions[step.action]} ${target}`, i + 1));
+    // The DOM converts numeric option values to strings.
+    $('before').add(new (/** @type {NumericOption} */ (Option))(`${i + 1}. ${actions[step.action]} ${target}`, i + 1));
   });
-  $('before').value = before;
+  /** @type {{value: string | number}} */ ($('before')).value = before;
 }
 
 async function recorderSession(url, replay) {
@@ -1102,6 +1162,7 @@ async function recorderSession(url, replay) {
   const opener = $(replay ? 'replay' : 'record');
   $('dialog').close();
   // Keep the pending import from overwriting edits while the recorder is open.
+  /** @type {NodeListOf<HTMLElement>} */
   const controls = document.querySelectorAll(
     'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
   );
@@ -1426,9 +1487,9 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     history.replaceChildren();
     for (const row of versions.filter(row => row.id === list.value))
       history.add(new Option('v' + row.version + ' · ' + row.title, row.version));
-    history.onchange();
+    /** @type {() => void} */ (history.onchange)();
   };
-  list.onchange();
+  /** @type {() => void} */ (list.onchange)();
 }
 
 const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails });
@@ -1444,7 +1505,7 @@ async function refreshWorkflows() {
     const opener = list.contains(returnFocus);
     list.replaceChildren(content);
     function replacement(button) {
-      return [...list.children].find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
+      return /** @type {HTMLElement[]} */ ([...list.children]).find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
     }
     if (opener) returnFocus = replacement(returnFocus);
     if (focused) replacement(active).focus();
@@ -1568,7 +1629,7 @@ $('save-suite').onclick = async () => {
         escapeHTML(title) + ' · ' + (source === 'project' ? 'Project' : 'Knowledge base') +
         ' v' + version + ' · ' + escapeHTML(id.slice(0, 6)) + '</label>').join(''),
     'Choose folder', () => {
-      const selected = Array.from($('content').querySelectorAll('input:checked'), input => choices[input.value]);
+      const selected = Array.from($('content').querySelectorAll('input:checked'), input => choices[/** @type {HTMLInputElement} */ (input).value]);
       if (!selected.length) throw new Error('Select at least one workflow.');
       saveDialog(selected);
       return false;
@@ -1595,7 +1656,7 @@ function saveDialog(workflows, initialFolder = '') {
             ? '<label class="inline"><input type="radio" required name="conflict" value="' + i + '">Existing file<span class="sr-only"> ' + escapeHTML(path) + '</span></label>'
             : '') + '<code>' + escapeHTML(path) + '</code>').join(''),
         'Review update', () => {
-          saveDialog([workflows[$('content').querySelector('input:checked').value]], folder);
+          saveDialog([workflows[/** @type {HTMLInputElement} */ ($('content').querySelector('input:checked')).value]], folder);
           return false;
         });
         return false;
@@ -1638,7 +1699,7 @@ function saveDialog(workflows, initialFolder = '') {
           '<code>playwright.config.ts</code><pre id="config-preview" tabindex="0"></pre>');
         $('config-preview').textContent = pending.options[0].config;
         $('project-browsers').onchange = () => {
-          const browsers = [...$('project-browsers').querySelectorAll(':checked')].map(input => input.value);
+          const browsers = [...$('project-browsers').querySelectorAll(':checked')].map(input => /** @type {HTMLInputElement} */ (input).value);
           const selected = pending.options.find(option => option.browsers.join() === browsers.join());
           pending.browsers = selected.browsers;
           $('config-preview').textContent = selected.config;

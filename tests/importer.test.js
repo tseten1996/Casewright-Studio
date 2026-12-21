@@ -99,7 +99,7 @@ test('rejects credentialed, unsupported and malformed URLs without exposing them
   ]) {
     assert.throws(
       () => parseRecording(`await page.goto('${url}');`),
-      (error) => /^Line 1:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
+      /** @param {Error} error */ (error) => /^Line 1:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
     );
   }
 });
@@ -132,7 +132,7 @@ test('rejects rather than skips unsupported statements at their source line', ()
   ]) {
     assert.throws(
       () => parseRecording(`${click}\n${statement}`),
-      (error) => /^Line 2:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
+      /** @param {Error} error */ (error) => /^Line 2:/.test(error.message) && !error.message.includes('NOT_PUBLIC'),
       statement,
     );
   }
@@ -365,7 +365,7 @@ test('replay accepts an empty Inspector test and rejects omitted or sensitive li
     "await page.getByLabel('Password').fill('private');",
     "await page.getByText('private@example.org').click();",
   ].join('\n');
-  assert.throws(() => parseRecording(source, options), error => {
+  assert.throws(() => parseRecording(source, options), /** @param {Error} error */ error => {
     assert.deepEqual(error.message.match(/Line \d+/g), ['Line 1', 'Line 3', 'Line 4', 'Line 5']);
     assert.doesNotMatch(error.message, /private/);
     return true;

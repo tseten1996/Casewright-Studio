@@ -17,7 +17,7 @@ test('MCP proposals are untrusted drafts and respect unsaved edits', async ({ pa
     await expect(page.locator('#badge')).toHaveText('Approved');
     const invalid = await propose({ steps: plan.steps.slice(0, 1) });
     expect(invalid.isError).toBe(true);
-    expect(invalid.content[0].text).toContain('assertion');
+    expect(/** @type {{text: string}} */ (invalid.content[0]).text).toContain('assertion');
     const secret = await propose({ title: 'token=abc' });
     expect(secret.isError).toBe(true);
     expect(JSON.stringify(secret)).not.toContain('token=abc');

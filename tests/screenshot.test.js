@@ -18,7 +18,7 @@ test('changed rows continue past the review limit and pause only for a missing b
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
-  const url = 'http://127.0.0.1:' + app.address().port;
+  const url = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (app.address()).port;
   const rows = Array.from({ length: 7 }, (_, i) => ({ name: 'Row ' + i, values: { City: 'City ' + i } }));
   const plan = { title: 'Cities', url, rows, steps: [
     { action: 'fill', locator: { by: 'label', name: 'City' }, value: '', parameter: 'City' },

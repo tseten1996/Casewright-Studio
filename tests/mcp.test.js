@@ -31,7 +31,7 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
   });
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: ['src/mcp.js'],
-    env: { PORT: String(studio.address().port), CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
+    env: { PORT: String(/** @type {import('node:net').AddressInfo} */ (studio.address()).port), CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
   }));
   const { tools, nextCursor } = await client.listTools();
   assert.equal(nextCursor, undefined, 'The safety test must cover every page of tools');
