@@ -650,6 +650,33 @@ document.addEventListener('keydown', event => {
   $(event.shiftKey || key === 'y' ? 'redo' : 'undo').click();
 });
 
+const maxSteps = 80;
+
+function copyName(base, names, limit, extension = '') {
+  const taken = new Set(names.map(name => name.toLowerCase()));
+  for (let n = 2; ; n++) {
+    const suffix = '-' + n + extension;
+    const name = base.slice(0, limit - suffix.length) + suffix;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+}
+
+function duplicateStep(index) {
+  const copy = structuredClone(steps[index]);
+  if (copy.parameter) {
+    const source = copy.parameter;
+    copy.parameter = copyName(source, parameters().map(step => step.parameter), 64);
+    rows = rows.map(({ name, values }) => ({
+      name, values: { ...values, [copy.parameter]: values[source] },
+    }));
+  }
+  if (copy.action === 'screenshot') {
+    const names = steps.filter(step => step.action === 'screenshot').map(step => step.value);
+    copy.value = copyName(copy.value.slice(0, -4), names, 100, '.png');
+  }
+  steps.splice(index + 1, 0, copy);
+}
+
 function renderSteps() {
   renderRows();
   $('total').textContent = steps.length;
@@ -682,11 +709,11 @@ function renderSteps() {
           ) + '</small>' : '') +
           '</button>' +
           '<div class="controls">' +
-          ['up', 'down', 'trash']
+          ['up', 'down', 'copy', 'trash']
             .map(
               (key, j) =>
                 '<button type="button" class="plain" aria-label="' +
-                ['Move up', 'Move down', 'Delete'][j] +
+                ['Move up', 'Move down', 'Duplicate', 'Delete'][j] +
                 ' step ' +
                 (i + 1) +
                 '" data-' +
@@ -694,7 +721,8 @@ function renderSteps() {
                 '="' +
                 i +
                 '" ' +
-                ((j === 0 && i === 0) || (j === 1 && i === steps.length - 1) ? 'disabled' : '') +
+                ((key === 'up' && i === 0) || (key === 'down' && i === steps.length - 1) ||
+                  (key === 'copy' && steps.length >= maxSteps) ? 'disabled' : '') +
                 '>' +
                 icon(key) +
                 '</button>',
@@ -704,7 +732,7 @@ function renderSteps() {
         );
       })
       .join('') || '<li><p>Record a workflow, add a step or draft from a requirement.</p></li>';
-  $('add').disabled = steps.length >= 80;
+  $('add').disabled = steps.length >= maxSteps;
   changed();
 }
 function load(data, requirement = '', notes = [], keepProject = false) {
@@ -955,19 +983,27 @@ $('steps').onclick = (e) => {
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
+  if (cmd === 'copy' && steps.length >= maxSteps) return;
   rememberEdit();
   let pos = i;
-  if (cmd === 'trash') {
+  let message;
+  if (cmd === 'copy') {
+    duplicateStep(i);
+    pos = i + 1;
+    message = 'Duplicated step ' + (i + 1) + ' as step ' + (pos + 1);
+  } else if (cmd === 'trash') {
+    message = 'Deleted step ' + (i + 1);
     if (steps[i].parameter) rows = updateColumns(steps[i]).rows;
     steps.splice(i, 1);
   } else {
     pos = cmd === 'up' ? i - 1 : i + 1;
+    message = 'Moved step ' + (i + 1) + ' to ' + (pos + 1);
     [steps[i], steps[pos]] = [steps[pos], steps[i]];
   }
   renderSteps();
   const row = $('steps').children[Math.min(pos, steps.length - 1)];
   (row?.querySelector('[data-' + cmd + ']:enabled') || row?.querySelector('[data-edit]') || $('add')).focus();
-  toast(cmd === 'trash' ? 'Deleted step ' + (i + 1) : 'Moved step ' + (i + 1) + ' to ' + (pos + 1));
+  toast(message);
 };
 
 $('open').onclick = () => {
@@ -1825,7 +1861,7 @@ function offerChecks(suggestions) {
         const inputs = $('content').querySelectorAll('input');
         const selected = suggestions.filter((_, i) => inputs[i].checked);
         if (!selected.length) throw new Error('Choose at least one check.');
-        if (steps.length + selected.length > 80) throw new Error('A plan can have at most 80 steps.');
+        if (steps.length + selected.length > maxSteps) throw new Error('A plan can have at most 80 steps.');
         rememberEdit();
         // Insert backwards so each position still refers to the approved version.
         for (const { afterStep, assertion } of selected.sort((a, b) => a.afterStep - b.afterStep).reverse())

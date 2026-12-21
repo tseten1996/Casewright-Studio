@@ -1831,3 +1831,49 @@ test('project creation requires review of an existing .gitignore edit', async ({
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('duplicating a recorded step preserves its source and requires fresh approval', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recording.txt');
+  await page.locator('#submit').click();
+  const steps = page.locator('#steps .desc');
+  await expect(steps).toHaveCount(2);
+  const [first, last] = await steps.allTextContents();
+  await approve(page);
+  await page.getByRole('button', { name: 'Duplicate step 1' }).click();
+  await expect(steps).toHaveText([first, first, last]);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await expect(page.locator('#good')).toBeDisabled();
+  await page.locator('#undo').click();
+  await expect(steps).toHaveText([first, last]);
+  await page.locator('#redo').click();
+  await approve(page);
+});
+
+test('duplicate keeps distinct column and snapshot names and stops at 80 steps', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  const city = { action: 'text', locator: { by: 'testId', name: 'city' }, value: 'Paris', parameter: 'City' };
+  const plan = {
+    title: 'Cities', url: '/demo',
+    steps: [city, ...Array(76).fill({ action: 'url', path: '/demo' }), { action: 'screenshot', value: 'city.png' }],
+    rows: [{ name: 'Example', values: { City: 'Rome' } }],
+  };
+  await page.locator('#source').fill(JSON.stringify(plan));
+  await page.locator('#submit').click();
+  const duplicate = page.getByRole('button', { name: /^Duplicate step / });
+  await duplicate.first().click();
+  await page.locator('#undo').click();
+  await expect(page.locator('#steps li')).toHaveCount(78);
+  await duplicate.first().click();
+  await duplicate.last().click();
+  await expect(duplicate).toHaveCount(80);
+  await expect(page.locator('#steps [data-copy]:enabled')).toHaveCount(0);
+  await expect(page.locator('#add')).toBeDisabled();
+  const saved = JSON.parse(await download(page, 'Save plan')).plan;
+  expect(saved.steps[1]).toEqual({ ...city, parameter: 'City-2' });
+  expect(saved.rows[0].values).toEqual({ City: 'Rome', 'City-2': 'Rome' });
+  expect(saved.steps.at(-1)).toEqual({ action: 'screenshot', value: 'city-2.png' });
+});
