@@ -75,6 +75,14 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   let recording;
   let planning = false;
   let proposal;
+  function history() {
+    projects ??= openProjects(projectFile);
+    return projects.history;
+  }
+  // Both Studio entry points use the host-selected mock provider.
+  function recordProposal(kind, proposal, accepted, draft) {
+    return history().record('mock', kind, proposal, accepted, draft && hash(draft));
+  }
   const server = http.createServer(async (req, res) => {
     const address = server.address();
     if (!address) return res.end();
@@ -138,6 +146,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/agent-history') return send({ records: history().list() });
+      if (path === '/api/agent-history/delete' || path === '/api/agent-history/decision') {
+        if (typeof data.id !== 'string') fail('Choose a proposal.');
+        if (path.endsWith('/delete')) history().delete(data.id);
+        else history().decide(data.id, data.decision);
+        return send({ ok: true });
+      }
       if (path === '/api/proposals') {
         if (Object.keys(data).length !== 1) fail('Send only a plan.');
         const plan = knowledgePlan(data.plan);
@@ -343,6 +358,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
+        if (typeof data.recordId === 'string') history().approve(data.recordId, hash(plan));
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
         approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } });
         return send({ token, code });
@@ -451,7 +467,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
           const { proposeRepair } = await import('./agent.js');
-          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal));
+          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, { record: recordProposal }));
         } finally {
           res.off('close', cancel);
         }
@@ -568,7 +584,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             res.once('close', cancel);
             try {
               const { proposeCheck } = await import('./agent.js');
-              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision }));
+              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision, record: recordProposal }));
             } finally {
               res.off('close', cancel);
             }

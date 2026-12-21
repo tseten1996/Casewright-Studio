@@ -763,13 +763,26 @@ test('mock agent needs a consented missed comparison and cannot authorize its dr
   await post('/api/compare', body);
   await post('/api/agent', { ...body, consent: false }, 403);
   const draft = await post('/api/agent', body);
-  assert.deepEqual(draft, { status: 'draft', plan: sample });
+  const id = draft.recordId;
+  assert.deepEqual(draft, { status: 'draft', plan: sample, recordId: id });
+  const records = async () => (await post('/api/agent-history', {})).records;
+  const [record] = await records();
+  assert.ok(Date.parse(record.created));
+  assert.deepEqual(await records(), [{ id, created: record.created, provider: 'mock', kind: 'check',
+    proposal: { operation: 'appendEmptyDriverCheck' }, accepted: true, decision: 'pending' }]);
+  await post('/api/agent-history/decision', { id, decision: 'approved' }, 400);
+  await post('/api/agent-history/decision', { id, decision: 'added' });
+  await post('/api/approve', { plan, reviewed: true, recordId: id });
+  assert.equal((await records())[0].decision, 'added');
   await post('/api/agent', body, 403);
   for (const path of ['/api/run', '/api/compare', '/api/save-spec']) {
     await post(path, { plan: draft.plan }, 403);
     await post(path, { plan: draft.plan, token }, 403);
   }
-  const approved = await post('/api/approve', { plan: draft.plan, reviewed: true });
+  const approved = await post('/api/approve', { plan: draft.plan, reviewed: true, recordId: id });
+  assert.equal((await records())[0].decision, 'approved');
+  await post('/api/agent-history/delete', { id });
+  assert.deepEqual(await records(), []);
   await post('/api/compare', { plan: draft.plan, token: approved.token });
 });
 

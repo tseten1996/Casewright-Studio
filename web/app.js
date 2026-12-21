@@ -449,7 +449,60 @@ function showDetails({ history, issue = history?.issue, runs } = {}) {
   $('workflow-confidence').textContent = confidenceLabel(runs);
 }
 
+let draftRecord;
+let decisions = Promise.resolve();
+
+function decide(id, decision) {
+  decisions = decisions.then(() => api('/api/agent-history/decision', { id, decision }))
+    .catch(error => toast(error.message));
+}
+
+function addedDraft(id, step) {
+  draftRecord = { id, step };
+  decide(id, 'added');
+}
+
+$('agent-history').onclick = async () => {
+  dialog('Agent history', '<p>Loading local proposals…</p>');
+  const list = $('content').firstChild;
+  try {
+    await decisions;
+    const { records } = await api('/api/agent-history', {});
+    if (!list.isConnected) return;
+    list.textContent = 'No local proposals.';
+    list.hidden = records.length > 0;
+    for (const record of records) {
+      const item = document.createElement('section');
+      const summary = document.createElement('p');
+      summary.textContent = [new Date(record.created).toLocaleString(), record.provider, record.kind,
+        record.accepted ? 'Accepted' : 'Rejected', record.decision ?? 'No draft'].join(' · ');
+      const proposal = document.createElement('pre');
+      proposal.textContent = record.proposal ? JSON.stringify(record.proposal) : 'Invalid reply omitted';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Delete record';
+      remove.onclick = async () => {
+        try {
+          await api('/api/agent-history/delete', { id: record.id });
+          item.remove();
+          if (list.isConnected) list.hidden = Boolean(list.nextElementSibling);
+        } catch (error) {
+          toast(error.message);
+        }
+      };
+      item.append(summary, proposal, remove);
+      $('content').append(item);
+    }
+  } catch (error) {
+    list.textContent = error.message;
+  }
+};
+
 function changed() {
+  if (draftRecord && !steps.includes(draftRecord.step)) {
+    decide(draftRecord.id, 'discarded');
+    draftRecord = undefined;
+  }
   showDetails();
   const current = ++version;
   library.changed();
@@ -1560,7 +1613,9 @@ $('approve').onclick = () =>
       '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
     'Approve version',
     async () => {
-      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked });
+      await decisions;
+      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecord?.id });
+      draftRecord = undefined;
       returnFocus = $('export');
       token = data.token;
       code = data.code;
@@ -1640,18 +1695,25 @@ async function showSnapshots(result, trace, label, run) {
           request.disabled = true;
           try {
             const draft = await api('/api/repair', { plan: plan(), token, trace: run.trace });
-            if (!request.isConnected || token !== approved || busy || $('dialog').open) return;
+            if (!request.isConnected || token !== approved || busy || $('dialog').open)
+              return decide(draft.recordId, 'discarded');
             if (draft.status === 'refused') return toast('The agent declined to suggest a locator.');
             const locator = candidates[draft.index];
             if (!locator || draft.stepIndex !== run.failedStep - 1 ||
                 JSON.stringify(locator) !== JSON.stringify(draft.plan.steps[draft.stepIndex].locator))
               throw new Error('The proposed locator does not match the listed candidate.');
+            let added = false;
+            $('dialog').addEventListener('close', () => {
+              if (!added) decide(draft.recordId, 'discarded');
+            }, { once: true });
             dialog('Replace the locator for step ' + run.failedStep + '?',
               '<p>Review the proposed change. Loading this draft resets approval.</p><pre></pre>',
               'Load repair as draft', () => {
                 if (token !== approved || busy) throw new Error('Review the run again.');
                 steps[draft.stepIndex] = { ...steps[draft.stepIndex], locator };
                 renderSteps();
+                added = true;
+                addedDraft(draft.recordId, steps[draft.stepIndex]);
               });
             $('content').querySelector('pre').textContent =
               'From ' + JSON.stringify(steps[draft.stepIndex].locator) +
@@ -1795,11 +1857,12 @@ function showComparison(result, data) {
           if (error.revisionConsumed) finishRevision();
           throw error;
         }
-        if (version !== current) return;
+        if (version !== current) return decide(draft.recordId, 'discarded');
         finishRevision();
         if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
         steps = draft.plan.steps;
         renderSteps();
+        addedDraft(draft.recordId, steps.at(-1));
         toast('Review the new driver count assertion before approving.');
       },
     )).id = 'mock-agent';

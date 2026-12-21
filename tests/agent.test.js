@@ -98,3 +98,19 @@ test('refused, invalid and cancelled locator choices leave the input untouched',
   await assert.rejects(run(provider), { name: 'AbortError' });
   assert.deepEqual(sample, original);
 });
+
+test('history distinguishes unsafe drafts, malformed output and typed refusals without recording secrets', async () => {
+  const signal = new AbortController().signal;
+  const records = [];
+  const record = (...args) => records.push(args);
+  const provider = { propose: async () => ({ operation: 'refuse', prompt: 'Bearer secret-value' }) };
+  await assert.rejects(proposeCheck(input, signal, { provider, record }), /valid proposal/);
+  await assert.rejects(proposeRepair(sample, 2, [{ by: 'testId', name: 'Bearer secret-value' }],
+    signal, { record }), /secret/);
+  await proposeCheck(input, signal, { provider: mockProvider({ operation: 'refuse' }), record });
+  assert.deepEqual(records, [
+    ['check', null, false],
+    ['repair', { choice: 0 }, false],
+    ['check', { operation: 'refuse' }, true, undefined],
+  ]);
+});

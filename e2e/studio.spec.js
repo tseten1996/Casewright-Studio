@@ -1247,6 +1247,12 @@ test('mock agent revision clears approval until a person reviews the new draft',
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
   await approve(page);
+  await page.locator('#agent-history').click();
+  await expect(page.locator('#content')).toContainText('Accepted · approved');
+  await expect(page.locator('#content')).toContainText('appendEmptyDriverCheck');
+  await page.getByRole('button', { name: 'Delete record' }).click();
+  await expect(page.locator('#content')).toHaveText('No local proposals.');
+  await page.locator('#submit').click();
   expect(await download(page, 'Export test')).toContain('toHaveCount(0)');
 });
 

@@ -187,6 +187,10 @@ export function openProjects(file = defaultFile) {
     db.exec(`CREATE TABLE IF NOT EXISTS requests (
       id INTEGER PRIMARY KEY, received TEXT NOT NULL, body TEXT NOT NULL
     ) STRICT`);
+    db.exec(`CREATE TABLE IF NOT EXISTS agent_history (
+      id TEXT PRIMARY KEY, created TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL,
+      proposal TEXT NOT NULL, accepted INTEGER NOT NULL, digest TEXT, decision TEXT
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS knowledge (
       id TEXT, version INTEGER, title TEXT NOT NULL, content TEXT NOT NULL,
       PRIMARY KEY (id, version)
@@ -195,6 +199,43 @@ export function openProjects(file = defaultFile) {
     db.close();
     throw error;
   }
+
+  const history = {
+    record(provider, kind, proposal, accepted, digest) {
+      const id = randomUUID();
+      const content = JSON.stringify(proposal);
+      checkSecret('Provider', provider);
+      if (proposal !== null) {
+        for (const value of Object.values(proposal)) {
+          if (typeof value === 'string') checkSecret('Proposal', value);
+        }
+      }
+      checkSecret('Proposal', content);
+      db.prepare(`INSERT INTO agent_history
+        (id, created, provider, kind, proposal, accepted, digest, decision)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, new Date().toISOString(), provider, kind,
+          content, Number(accepted), digest ?? null, digest ? 'pending' : null);
+      return id;
+    },
+    list() {
+      return db.prepare(`SELECT id, created, provider, kind, proposal, accepted, decision
+        FROM agent_history ORDER BY rowid DESC`).all().map(row => ({
+        ...row, accepted: Boolean(row.accepted), proposal: JSON.parse(row.proposal),
+      }));
+    },
+    decide(id, decision) {
+      if (decision !== 'added' && decision !== 'discarded') fail('Invalid review decision.');
+      db.prepare(`UPDATE agent_history SET decision = ? WHERE id = ? AND
+        (decision = 'pending' OR (decision = 'added' AND ? = 'discarded'))`).run(decision, id, decision);
+    },
+    approve(id, digest) {
+      db.prepare(`UPDATE agent_history SET decision = 'approved'
+        WHERE id = ? AND digest = ? AND decision = 'added'`).run(id, digest);
+    },
+    delete(id) {
+      db.prepare('DELETE FROM agent_history WHERE id = ?').run(id);
+    },
+  };
 
   function deleteAllBaselines() {
     db.exec('DELETE FROM baselines');
@@ -479,5 +520,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }
