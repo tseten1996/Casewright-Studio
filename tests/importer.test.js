@@ -441,3 +441,20 @@ test('row exports report the unsupported suite line even for a single row', () =
     assert.throws(() => parseRecording(source), /^Error: Line 3: Unsupported test\.describe suite/);
   }
 });
+
+test('accessibility scans validate scope, compile once per step and report unsupported import lines', () => {
+  const scan = { action: 'accessibility' };
+  const locator = { by: 'role', role: 'dialog', name: 'Review "order"', position: 0 };
+  const plan = { title: 'Review', url: '/demo', steps: [scan, { ...scan, locator }] };
+  const code = compilePlan(plan);
+  assert.equal(code.match(/import AxeBuilder from '@axe-core\/playwright'/g).length, 1);
+  assert.equal(code.match(/\.violations\).toEqual\(\[\]\)/g).length, 2);
+  assert.ok(code.includes('page.getByRole("dialog", { name: "Review \\"order\\"", exact: true }).nth(0)'));
+  assert.ok(code.includes(".include('[' + marker + ']')"));
+  assert.throws(() => parseRecording(code), /Line 1: Accessibility scans.*\nLine 6: .*\nLine 7:/);
+  for (const extra of [{ value: 'ignore' }, { locator: null }, { locator: { by: 'css', name: '*' } },
+    { locator: { by: 'text', name: 'token=abc123' } }, { exclude: '*' }]) {
+    assert.throws(() => validateStep({ ...scan, ...extra }));
+  }
+  assert.doesNotMatch(compilePlan({ ...plan, steps: [{ action: 'visible', locator }] }), /AxeBuilder/);
+});

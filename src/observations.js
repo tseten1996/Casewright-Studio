@@ -6,7 +6,7 @@ const blankSubmission = passed + ' The faulty build adds an invalid driver.';
 export function comparisonObservation(steps) {
   let blank = true;
   for (const { action, locator, value } of steps) {
-    if (action === 'url' || action === 'request' || action === 'noRequest') continue;
+    if (!locator) continue;
     if (action === 'fill') blank = !value.trim();
     const submit = (locator.by === 'role' && locator.role === 'button' &&
       (!locator.name || locator.name === 'Add driver')) ||

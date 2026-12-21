@@ -37,7 +37,7 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `steps[].provenance` | Optional recording metadata. Studio preserves the original session, environment, operation and target when editing a recorded step. See [recording details](recording.md#recording-details). |
 | `steps[].method`, `steps[].path` | Request checks require both. Page URL checks require only `path`. |
 | `steps[].status` | Required for `request` only. |
-| `steps[].locator` | One supported locator except for page URL and request checks. |
+| `steps[].locator` | One supported locator except for page URL and request checks. Optional for accessibility scans. |
 | `steps[].locator.container` | Optional. Choose **Inside** in the editor and enter nonblank text, for example `{"role":"listitem","hasText":"Pear"}`. Playwright searches descendants of matching containers. Text matching uses a case-insensitive substring, including child text. Choose text that identifies the intended row. |
 | `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match after any container filter. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
@@ -64,6 +64,7 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `notText` | Nonblank text to exclude | `not.toHaveText(value)` |
 | `notValue` | Form control value to exclude, possibly empty | `not.toHaveValue(value)` |
 | `notCount` | Count to exclude, same format as `count` | `not.toHaveCount(number)` |
+| `accessibility` | Omit | Axe scan with zero violations |
 | `unchecked` | Omit | `not.toBeChecked()` |
 | `empty` | Omit | `toBeEmpty()` |
 | `checked` | Omit | `toBeChecked()` |
@@ -120,3 +121,19 @@ Choose a unique target for single-element operations. The compiler cannot determ
 From [src/plan.js](../src/plan.js), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
 
 The application controls approval independently. The demo runner supplies Playwright's `baseURL` for `/demo`. The [local app runner](runner.md#local-application-runs) accepts absolute URLs on one configured loopback origin. Other destinations are for export. Validate the destination and test data before running an exported spec in an authorized test environment. Plan validation checks syntax and supported operations. It cannot verify the business requirement, prevent every sensitive input, or prove that the page has reached its final state.
+
+## Accessibility scans
+
+Choose **Accessibility scan** after the page reaches the state you want to review. Use **Whole page** or select **One element and its contents** and enter a supported locator.
+
+```json
+{"action":"accessibility"}
+```
+
+```json
+{"action":"accessibility","locator":{"by":"role","role":"dialog","name":"Checkout"}}
+```
+
+A scoped scan requires a single match. The test temporarily marks that element with a random data attribute for axe and removes it after scanning. The assertion fails if axe reports any violations. Passing automated checks still leaves accessibility questions for manual review.
+
+Install `@axe-core/playwright` in the receiving Playwright project with `npm install --save-dev @axe-core/playwright`. The recording importer reports unsupported axe statements by line number. Add the scan manually after importing the other steps.

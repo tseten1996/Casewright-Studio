@@ -20,6 +20,7 @@
     "package:linux": "node desktop/package-linux.js"
   },
   "dependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@modelcontextprotocol/server": "2.6.0",
     "@openai/agents-core": "^0.24.0",
     "@playwright/test": "1.62.1",

@@ -49,6 +49,7 @@ const actions = {
   uncheck: 'Uncheck',
   selectOption: 'Select option',
   request: 'Request status',
+  accessibility: 'Accessibility scan',
   url: 'Page URL path equals',
   noRequest: 'Request not sent',
   visible: 'Is visible',
@@ -65,7 +66,7 @@ const actions = {
 };
 const requestActions = ['request', 'noRequest'];
 const valueChecks = ['text', 'value', 'count', 'notText', 'notValue', 'notCount'];
-const checks = [...requestActions, 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
+const checks = [...requestActions, 'accessibility', 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
 const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
 let info,
   sample,
@@ -545,7 +546,7 @@ function renderSteps() {
         const { action, locator, value, provenance } = step;
         const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
-        const target = action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
+        const target = action === 'accessibility' && !locator ? 'Whole page' : action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
           : [locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
@@ -712,6 +713,9 @@ function editStep(index) {
       '</select></label>' +
       '<label><span id="path-label">Request path</span><input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
       '<label>Expected status<input id="expected-status" type="number" min="100" max="599" required></label>' +
+      '<label>Scan scope<select id="scan-scope">' +
+      options({ page: 'Whole page', locator: 'One element and its contents' }, old?.locator ? 'locator' : 'page') +
+      '</select></label>' +
       '<button type="button" id="pick">Pick element</button>' +
       '<label>Find by<select id="by">' +
       options(names, loc.by) +
@@ -737,11 +741,12 @@ function editStep(index) {
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
-      const step = action === 'url' ? { action, path: $('request-path').value } : requestActions.includes(action)
+      const step = action === 'accessibility' && $('scan-scope').value === 'page' ? { action }
+        : action === 'url' ? { action, path: $('request-path').value } : requestActions.includes(action)
         ? { action, method: $('request-method').value, path: $('request-path').value }
         : { action, locator };
       if (action === 'request') step.status = Number($('expected-status').value);
-      if (old?.provenance && !requestActions.includes(action)) step.provenance = old.provenance;
+      if (old?.provenance && action !== 'accessibility' && !requestActions.includes(action)) step.provenance = old.provenance;
       if (needsValue.includes(step.action)) step.value = $('value').value;
       if (!$('parameter').disabled && $('parameter').value.trim()) step.parameter = $('parameter').value.trim();
       const data = await api('/api/step', { step });
@@ -767,7 +772,10 @@ function editStep(index) {
     const pagePath = action === 'url';
     $('parameter-box').hidden = $('parameter').disabled = !['fill', 'selectOption', ...valueChecks].includes(action);
     $('path-label').textContent = pagePath ? 'Expected page path' : 'Request path';
-    $('pick').hidden = request || pagePath;
+    const scan = action === 'accessibility';
+    $('scan-scope').parentElement.hidden = !scan;
+    const hideLocator = request || pagePath || (scan && $('scan-scope').value === 'page');
+    $('pick').hidden = hideLocator;
     for (const id of ['request-method', 'request-path', 'expected-status']) {
       const hidden = id === 'request-path' ? !request && !pagePath :
         !request || (id === 'expected-status' && action === 'noRequest');
@@ -775,8 +783,12 @@ function editStep(index) {
       $(id).parentElement.hidden = hidden;
     }
     for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position', 'value']) {
-      $(id).disabled = request || pagePath;
-      $(id).parentElement.hidden = request || pagePath;
+      $(id).disabled = hideLocator;
+      $(id).parentElement.hidden = hideLocator;
+    }
+    if (scan && hideLocator) {
+      $('hint').textContent = 'Expect no automatically detected axe violations on the page.';
+      return;
     }
     if (pagePath) {
       $('hint').textContent = 'Enter a path such as /orders. Omit secrets, queries and fragments.';
@@ -792,6 +804,7 @@ function editStep(index) {
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
     $('valueBox').hidden = !needsValue.includes(action);
     $('hint').textContent =
+      scan ? 'Choose one element. Expect no axe violations in its subtree.' :
       action === 'setInputFiles'
         ? 'Upload 1 to 80 synthetic text files, or enter 0 to clear the selection.'
         : action === 'press'
@@ -808,7 +821,7 @@ function editStep(index) {
     $('position').value = $('container-role').value = $('container-text').value = '';
     update();
   });
-  $('action').onchange = $('by').onchange = $('container-role').onchange = update;
+  $('scan-scope').onchange = $('action').onchange = $('by').onchange = $('container-role').onchange = update;
   update();
 }
 $('add').onclick = () => editStep(steps.length);
@@ -1200,6 +1213,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const { plan, expectedOutcome, spec, runs } = entry;
 
       const describe = ({ action, locator, value, method, path, status }) =>
+        action === 'accessibility' && !locator ? actions.accessibility + ' · Whole page' :
         action === 'url' ? actions.url + ' ' + path :
         requestActions.includes(action) ? requestLabel({ method, path, status }) :
         [actions[action], locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator), JSON.stringify(value)]
