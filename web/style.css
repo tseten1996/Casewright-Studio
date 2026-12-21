@@ -54,8 +54,26 @@ a:hover {
   margin: auto;
   padding: 0 36px;
 }
+/* Fade the shared header and heading texture to mist before the first card. */
+body::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 154px;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(transparent 88px, var(--mist)),
+    linear-gradient(90deg, var(--paper), transparent 38% 62%, var(--paper)),
+    radial-gradient(
+      ellipse 50% 170px at 55% 0,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent
+    ),
+    radial-gradient(var(--line) 0.8px, transparent 1px) 0 0 / 16px 16px,
+    var(--paper);
+}
 header {
-  background: white;
   border-bottom: 1px solid var(--line);
 }
 .row,
