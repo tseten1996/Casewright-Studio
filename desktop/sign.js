@@ -15,9 +15,17 @@ export function takeSigningConfig(env) {
   return { identity, profile };
 }
 
+export const signingTools = Object.freeze({
+  codesign: '/usr/bin/codesign',
+  ditto: '/usr/bin/ditto',
+  file: '/usr/bin/file',
+  spctl: '/usr/sbin/spctl',
+  xcrun: '/usr/bin/xcrun',
+});
+
 // Child errors and tool output can contain the command line or Keychain details.
 function run(tool, args) {
-  const result = spawnSync('/usr/bin/' + tool, args, { encoding: 'utf8' });
+  const result = spawnSync(signingTools[tool], args, { encoding: 'utf8' });
   if (result.status !== 0) {
     throw new Error('Release step failed: ' + (tool === 'xcrun' ? args[0] : tool));
   }
@@ -26,7 +34,7 @@ function run(tool, args) {
 
 export function signAndNotarize(app, { identity, profile }, execute = run) {
   function sign(path) {
-    const jit = /\/(node|chrome-headless-shell|[^/]+Helper \(Renderer\)\.app)$/.test(path);
+    const jit = /\/(node|chrome-headless-shell|[^/]+Helper \((?:GPU|Renderer)\)\.app)$/.test(path);
     execute('codesign', ['--force', '--timestamp', '--options', 'runtime', '--sign', identity,
       ...(jit ? ['--entitlements', 'desktop/jit.plist'] : []), path]);
   }

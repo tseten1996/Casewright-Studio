@@ -40,7 +40,7 @@ xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"
 ```
 
-All three commands should succeed and Gatekeeper should report acceptance.
+All three commands should succeed and Gatekeeper should report acceptance. During the launch check below, confirm that the workspace and recorder render correctly and that Console shows no Chromium GPU or Renderer helper crashes.
 
 ### Check the packaged launch
 

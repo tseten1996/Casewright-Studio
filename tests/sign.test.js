@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { signAndNotarize, takeSigningConfig } from '../desktop/sign.js';
+import { signAndNotarize, signingTools, takeSigningConfig } from '../desktop/sign.js';
 
 const config = { identity: 'test identity', profile: 'test profile' };
+
+test('release tools are executable on macOS', { skip: process.platform !== 'darwin' }, () => {
+  for (const path of Object.values(signingTools)) accessSync(path, constants.X_OK);
+});
 
 test('only an absent signing configuration selects an unsigned build', () => {
   assert.equal(takeSigningConfig({}), null);
@@ -20,7 +24,7 @@ test('only an absent signing configuration selects an unsigned build', () => {
 test('signs inside out and only staples accepted submissions', t => {
   const app = mkdtempSync(join(tmpdir(), 'studio-test-'));
   t.after(() => rmSync(app, { recursive: true, force: true }));
-  const helper = join(app, 'Contents/Resources/Helper.app');
+  const helper = join(app, 'Contents/Resources/Chromium Helper (GPU).app');
   mkdirSync(helper, { recursive: true });
   const library = join(helper, 'lib.dylib');
   writeFileSync(library, '');
@@ -31,6 +35,7 @@ test('signs inside out and only staples accepted submissions', t => {
     if (tool === 'file') return 'Mach-O library';
     if (tool === 'codesign' && args.includes('--sign')) {
       assert.ok(args.includes(config.identity) && args.includes('--timestamp') && args.includes('runtime'));
+      assert.equal(args.includes('--entitlements'), args.at(-1) === helper);
       calls.push(args.at(-1));
       return;
     }
