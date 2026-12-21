@@ -8,6 +8,7 @@ export function roleOf(tag, attrs) {
   if (/^H[1-6]$/.test(tag)) return 'heading';
   if (tag === 'TEXTAREA') return 'textbox';
   if (tag === 'INPUT') {
+    if (['submit', 'button', 'reset'].includes(attrs.type)) return 'button';
     if (['radio', 'checkbox'].includes(attrs.type)) return attrs.type;
     if (!attrs.type || attrs.type === 'text') return 'textbox';
   }

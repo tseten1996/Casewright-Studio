@@ -6,7 +6,7 @@ import { checkSecret } from './projects.js';
 import { sensitive } from './sensitive.js';
 
 async function pick(page, point) {
-  // Inspect the hit target without dispatching any events or reading form values.
+  // Inspect the hit target without dispatching any events or reading editable values.
   const element = await page.evaluateHandle(({ x, y }) => {
     const hit = document.elementFromPoint(x, y);
     return hit?.closest('button,a[href],label,[role="button"]')?.control ||
@@ -16,18 +16,39 @@ async function pick(page, point) {
     if (!el || el.isContentEditable || el.matches('input[type=password],html,body')) return null;
     const attr = key => el.getAttribute(key)?.slice(0, 513);
     const clean = text => text?.trim().replace(/\s+/g, ' ').slice(0, 513);
-    const label = clean(attr('aria-label') || el.labels?.[0]?.innerText ||
-      attr('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.innerText).join(' '));
-    const text = el.matches('input,textarea,select') ? '' : clean(el.innerText);
-    const attrs = { role: attr('role'), type: attr('type') };
+    // innerText applies CSS text-transform. Playwright uses the original case.
+    // Skip editable content and option text when collecting a wrapping label.
+    function originalText(root) {
+      if (!root) return '';
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+          if (node.matches('script,style,input,textarea,select,[hidden],[aria-hidden="true"]') ||
+              node.isContentEditable || getComputedStyle(node).display === 'none')
+            return NodeFilter.FILTER_REJECT;
+          return node.matches('img,br') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        },
+      });
+      let result = '';
+      for (let node; result.length <= 512 && (node = walker.nextNode());)
+        result += node.nodeType === Node.TEXT_NODE ? node.data : (node.alt || ' ');
+      return clean(result);
+    }
+    const label = clean(attr('aria-label') || originalText(el.labels?.[0]) ||
+      attr('aria-labelledby')?.split(/\s+/).map(id => originalText(document.getElementById(id))).join(' '));
+    const text = el.matches('input,textarea,select') ? '' : originalText(el);
+    const caption = el.matches('input[type=submit],input[type=button],input[type=reset]')
+      ? attr('value') : attr('placeholder');
+    const attrs = { role: attr('role'), type: attr('type')?.toLowerCase() };
+    if (el.matches('select') && !attrs.role && !el.multiple && el.size <= 1) attrs.role = 'combobox';
     if (el.hasAttribute('href')) attrs.href = '';
-    return { tag: el.tagName, attrs, label, text, testId: attr('data-testid') };
+    return { tag: el.tagName, attrs, label, text, caption, testId: attr('data-testid') };
   });
   if (!info) return null;
-  const { tag, attrs, label, text, testId } = info;
+  const { tag, attrs, label, text, caption, testId } = info;
   const role = roleOf(tag, attrs);
   const candidates = [
-    { by: 'role', role, name: label || text },
+    { by: 'role', role, name: label || text || caption },
     { by: 'label', name: label },
     { by: 'testId', name: testId },
     { by: 'text', name: text },

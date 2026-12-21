@@ -865,3 +865,36 @@ test('picker verifies local labels, excludes secrets and blocks redirects', asyn
   assert.deepEqual(await pick(68), { by: 'role', role: 'textbox', name: 'City' });
   assert.equal(await pick(108), null);
 });
+
+test('picker uses original text and accessible names for common controls', async t => {
+  const app = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<style>
+      body { margin: 0; text-transform: uppercase }
+      button, input, select { display: block; height: 40px; width: 200px; text-transform: inherit }
+    </style>
+    <button>Save <span hidden>unused</span>item</button>
+    <input type="submit" value="Send form">
+    <input placeholder="Search here" value="private">
+    <button><img alt="Close"></button>
+    <label style="position:absolute;left:250px" for="city">City</label>
+    <select id="city"><option>London</option></select>
+    <input><select></select>`);
+  }).listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const url = 'http://127.0.0.1:' + app.address().port;
+  const { post } = await workspace(t, url);
+  const results = [];
+  for (const y of [20, 60, 100, 140, 180]) {
+    const { id } = await post('/api/picker', { url });
+    results.push((await post('/api/picker/finish', { id, x: 100, y })).locator);
+  }
+  assert.deepEqual(results, [
+    { by: 'role', role: 'button', name: 'Save item' },
+    { by: 'role', role: 'button', name: 'Send form' },
+    { by: 'role', role: 'textbox', name: 'Search here' },
+    { by: 'role', role: 'button', name: 'Close' },
+    { by: 'role', role: 'combobox', name: 'City' },
+  ]);
+});
