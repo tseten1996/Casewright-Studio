@@ -221,7 +221,14 @@ test('compare, repair missed coverage offline, review again and detect the regre
   expect(await disabled.json()).toMatchObject({
     error: expect.stringMatching(/^Planner disabled/), revisionConsumed: false,
   });
-  await page.getByText('Review missing check').click();
+  await page.getByRole('button', { name: 'Review missing check', exact: true }).click();
+  const count = page.getByLabel('After step 1 · List item count equals “0”');
+  await expect(count).not.toBeChecked();
+  await page.locator('#cancel').click();
+  await expect(compare).toBeEnabled();
+  await expect(page.locator('#preview')).not.toContainText('toHaveCount');
+  await page.getByRole('button', { name: 'Review missing check', exact: true }).click();
+  await count.check();
   await page.getByText('Add to draft', { exact: true }).click();
   await expect(report).toBeEmpty();
   await expect(compare).toBeDisabled();
@@ -1147,4 +1154,31 @@ test('demo observations mask sensitive fields and messages and ignore hidden con
   expect(first.listCounts).toEqual([{ name: '', count: 1 }]);
   expect(second.changes).toMatchObject([{ kind: 'field', before: '[REDACTED]' }]);
   expect(JSON.stringify(info)).not.toMatch(/private-value|user@example|Hidden warning/);
+});
+
+test('healthy run offers multiple checks and adds only the selected one as a draft', async ({ page }) => {
+  await page.goto('/');
+  for (const step of [5, 3])
+    await page.getByRole('button', { name: 'Delete step ' + step }).click();
+  await page.locator('[data-edit="1"]').click();
+  await page.locator('#action').selectOption('noRequest');
+  await page.locator('#request-method').selectOption('POST');
+  await page.locator('#request-path').fill('/demo');
+  await page.locator('#submit').click();
+  await approve(page);
+  await page.locator('#good').click();
+  await page.getByRole('button', { name: 'Review missing checks' }).click();
+  await expect(page.locator('#content input:checked')).toHaveCount(0);
+  await expect(page.getByLabel(/List item count/)).toBeVisible();
+  await page.getByLabel(/After step 2 · Alert text equals/).check();
+  await page.getByText('Add to draft', { exact: true }).click();
+  await expect(page.locator('#steps li')).toHaveCount(4);
+  await expect(page.locator('#steps li').nth(1)).toContainText('POST /demo · not sent');
+  await expect(page.locator('#steps li').nth(2)).toContainText('Enter a license number');
+  await expect(page.locator('#preview')).toContainText(/page.on\('request'.*?\.click\(\).*?page.off\('request'/s);
+  await expect(page.locator('#preview')).toContainText('toHaveText');
+  await expect(page.locator('#preview')).not.toContainText('toHaveCount');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await expect(page.locator('#export')).toBeHidden();
 });

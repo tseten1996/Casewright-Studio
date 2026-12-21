@@ -1,7 +1,7 @@
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
-import { compareBuilds } from './harness.js';
+import { compareBuilds, suggestedChecks } from './harness.js';
 import { destination, listFolders, saveSpec } from './spec-save.js';
 import { openProjects, checkSaveData, checkSecret } from './projects.js';
 import { localOrigin, runLocal } from './local-runner.js';
@@ -418,6 +418,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
         const faulty = data.faulty === true;
         const result = recordRun(await runDemo(plan, base, faulty, traces));
+        if (!faulty) result.suggestions = suggestedChecks(plan, result);
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await lookupHistory(true);

@@ -1321,6 +1321,37 @@ function runMessage(run) {
   return run.passed ? run.message : run.message + ' · Cause: ' + (run.cause || 'unknown');
 }
 
+function offerChecks(suggestions) {
+  $('review-checks')?.remove();
+  if (!suggestions?.length) return;
+  const current = version;
+  const button = document.createElement('button');
+  button.id = 'review-checks';
+  button.textContent = suggestions.length === 1 ? 'Review missing check' : 'Review missing checks';
+  button.onclick = () => {
+    if (busy) return toast('Finish the current action first.');
+    const choices = suggestions.map(({ afterStep, assertion }) => {
+      const label = assertion.action === 'count' ? 'List item count' : 'Alert text';
+      return '<label class="inline"><input type="checkbox"> After step ' + afterStep +
+        ' · ' + label + ' equals “' + escapeHTML(assertion.value) + '”</label>';
+    });
+    dialog('Review missing checks',
+      '<p>Choose checks from the healthy run. Adding them resets approval.</p>' + choices.join(''),
+      'Add to draft', () => {
+        if (busy || version !== current || !token) throw new Error('Review the run again.');
+        const inputs = $('content').querySelectorAll('input');
+        const selected = suggestions.filter((_, i) => inputs[i].checked);
+        if (!selected.length) throw new Error('Choose at least one check.');
+        if (steps.length + selected.length > 80) throw new Error('A plan can have at most 80 steps.');
+        // Insert backwards so each position still refers to the approved version.
+        for (const { afterStep, assertion } of selected.reverse())
+          steps.splice(afterStep, 0, assertion);
+        renderSteps();
+      });
+  };
+  $('comparison-actions').append(button);
+}
+
 function showComparison(result, data) {
   result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
   const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
@@ -1340,7 +1371,8 @@ function showComparison(result, data) {
     $('comparison-actions').append(button);
     return button;
   }
-  if (data.suggestion) {
+  offerChecks(data.suggestions);
+  if (data.mockAvailable) {
     const current = version;
     offer('Try mock agent', () => dialog(
       'Request a draft from the mock agent?',
@@ -1364,15 +1396,6 @@ function showComparison(result, data) {
         toast('Review the new driver count assertion before approving.');
       },
     )).id = 'mock-agent';
-    offer('Review missing check', () => dialog(
-      'Check the driver list',
-      '<p>Append an assertion that the page has zero list items after the blank submission. This resets approval.</p>',
-      'Add to draft',
-      () => {
-        steps.push(data.suggestion);
-        renderSteps();
-      },
-    ));
   }
   if (data.outcome === 'missed' && info.provider.enabled)
     offer('Suggest assertions with AI', () => model(data.advice)).id = 'suggest-assertions';
@@ -1472,6 +1495,7 @@ async function run(faulty, compare = false) {
       (data.durationMs / 1000).toFixed(1) +
       's\n' +
       runMessage(data);
+    if (!faulty) offerChecks(data.suggestions);
     showTrace(result, data);
     showHistory(result, data.history);
   } catch (e) {

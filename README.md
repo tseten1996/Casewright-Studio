@@ -51,7 +51,7 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 
 You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
 
-Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check** and **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. This shortcut recognizes the example’s first four steps only.
+Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check**, select the list item count and choose **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. After a passing healthy demo run or comparison, Studio offers missing checks for the observed driver count and blank-license alert. Selected checks follow the observed step and any request checks attached to it. A check before an action does not verify its outcome.
 
 With a [configured model](docs/model.md), when both builds pass you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one request to the model. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
 
