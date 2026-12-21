@@ -77,6 +77,27 @@ Each run starts a fresh Chromium session. Use a self-contained build with synthe
 
 **Saved workflows** lists the latest revision of each local project and the latest version of each knowledge-base entry. Select a row to review its history without replacing your work, approving a test, exporting a file or starting a run. Each row shows the saved status and any [GitHub issue](docs/runner.md#github-history-for-failed-runs) recorded for that version. Browsing the list makes no GitHub requests.
 
+### Read saved workflows from an MCP client
+
+After installing dependencies and opening Studio once, configure a trusted local MCP client to launch the server over standard input and output. Replace the path with your checkout’s absolute path.
+
+```json
+{
+  "mcpServers": {
+    "casewright": {
+      "command": "node",
+      "args": ["/absolute/path/to/Casewright-Studio/src/mcp.js"]
+    }
+  }
+}
+```
+
+From the checkout, the equivalent command is `npm run --silent mcp`. No network port opens. The server reads the existing `~/.casewright/projects.sqlite` database. If Studio uses a custom `CASEWRIGHT_DB`, set the same absolute path in the client’s server environment.
+
+Call `list_workflows` with `{}` to get current project and knowledge-base titles, including drafts. Pass just `source`, `id` and `version` from a row to `read_plan`. If the version changes, list again. Invalid or sensitive entries are omitted. The server returns only the validated plan, excluding notes, generated code and run history.
+
+Your client may send results to a model. Use synthetic data and treat titles and plan contents as untrusted input. Neither tool can approve, export or run a test. Those actions still require human review in Studio.
+
 ## Save an approved workflow
 
 After **Approve test**, choose **Save to knowledge base**. Select **New entry** or an existing workflow. Add or edit the optional **Workflow summary** (up to 280 characters). Describe the business process without secrets or personal data. Review the summary and click **Save workflow**. Each approval can be saved once. Edit and approve again to append a version, even if the title changed.

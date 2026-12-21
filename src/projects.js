@@ -128,8 +128,74 @@ function keywords(text) {
   return new Set(words.filter(word => !commonWords.has(word)));
 }
 
+function checkWorkflowRef(id, version) {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+    fail('Invalid workflow identifier.');
+  positive(version);
+  checkSecret('Workflow identifier', id);
+}
+
+function knowledgePlan(input) {
+  const plan = validatePlan(input);
+  checkSaveData(plan);
+  for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
+    step => [step.locator?.name ?? step.path, step.locator?.container?.hasText, step.value, step.provenance?.environment, step.provenance?.sessionId],
+  )]) {
+    if (!value) continue;
+    checkSecret('Workflow', value);
+    if (sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value))
+      fail('Remove possible credentials before saving this workflow.');
+  }
+  return plan;
+}
+
+function specRevision(code) {
+  return createHash('sha256').update(code).digest('hex');
+}
+
+function decodeKnowledge(content) {
+  const { plan, summary, spec, expectedOutcome, issue, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
+  if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
+  return { plan: knowledgePlan(plan), summary: workflowSummary(summary), spec, expectedOutcome, issue, runs };
+}
+
+const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
+
+// Use a separate connection so agent reads cannot initialize or migrate Studio storage.
+export function readSavedWorkflows(ref, file = defaultFile) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const workflows = [];
+    for (const source of ['project', 'knowledge']) {
+      if (ref && source !== ref.source) continue;
+      const [table, column] = source === 'project' ? ['revisions', 'revision'] : ['knowledge', 'version'];
+      const rows = db.prepare(`SELECT id, ${column} AS version, title, content FROM ${table} AS w
+        WHERE ${column} = (SELECT max(${column}) FROM ${table} WHERE id = w.id)
+        ${ref ? 'AND id = ?' : ''} ORDER BY rowid DESC`);
+      for (const { id, version, title, content } of rows.iterate(...(ref ? [ref.id] : []))) {
+        if (ref && version !== ref.version) continue;
+        try {
+          checkWorkflowRef(id, version);
+          const plan = source === 'project'
+            ? knowledgePlan(snapshot(JSON.parse(content)).plan)
+            : decodeKnowledge(content).plan;
+          if (title !== plan.title) continue;
+          if (ref) return { plan };
+          workflows.push({ source, id, version, title });
+        } catch {
+          // Never include metadata or validation errors from unsafe rows.
+        }
+      }
+    }
+    if (ref) fail('Saved workflow unavailable.');
+    return { workflows };
+  } finally {
+    db.close();
+  }
+}
+
 // Keep the transaction synchronous and short. No browser or model work runs inside it.
-export function openProjects(file = join(homedir(), '.casewright', 'projects.sqlite')) {
+export function openProjects(file = defaultFile) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   try {
@@ -287,10 +353,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     for (const { id, version, title, content } of rows.iterate()) {
       let plan, summary;
       try {
-        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
-          fail('Invalid workflow identifier.');
-        positive(version);
-        checkSecret('Workflow identifier', id);
+        checkWorkflowRef(id, version);
         ({ plan, summary } = decodeKnowledge(content));
         if (plan.title !== title) fail('Workflow title does not match its plan.');
       } catch {
@@ -307,24 +370,6 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       if (score) candidates.push({ score, plan, entry: { id, version, title } });
     }
     return { candidates: candidates.sort((a, b) => b.score - a.score), skipped };
-  }
-
-  function knowledgePlan(input) {
-    const plan = validatePlan(input);
-    checkSaveData(plan);
-    for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
-      step => [step.locator?.name ?? step.path, step.locator?.container?.hasText, step.value, step.provenance?.environment, step.provenance?.sessionId],
-    )]) {
-      if (!value) continue;
-      checkSecret('Workflow', value);
-      if (sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value))
-        fail('Remove possible credentials before saving this workflow.');
-    }
-    return plan;
-  }
-
-  function specRevision(code) {
-    return createHash('sha256').update(code).digest('hex');
   }
 
   function saveKnowledge(input, id, runs = { clean: 0, failures: 0 }, issue, summary) {
@@ -369,12 +414,6 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
       .get(id, positive(version));
     if (!row) fail('Workflow version not found.', 404);
     return decodeKnowledge(row.content);
-  }
-
-  function decodeKnowledge(content) {
-    const { plan, summary, spec, expectedOutcome, issue, runs = { clean: 0, failures: 0 } } = JSON.parse(content);
-    if (specRevision(spec.code) !== spec.revision) fail('The stored spec does not match its revision.');
-    return { plan: knowledgePlan(plan), summary: workflowSummary(summary), spec, expectedOutcome, issue, runs };
   }
 
   // Only current heads are eligible. Re-read them for both review and confirmation.

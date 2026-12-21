@@ -14,14 +14,19 @@
     "test:e2e": "playwright test",
     "check": "npm test && npm run test:e2e",
     "record": "node src/record.js",
-    "package:mac": "node desktop/package.js"
+    "package:mac": "node desktop/package.js",
+    "mcp": "node src/mcp.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
     "@openai/agents-core": "^0.24.0",
     "@playwright/test": "1.62.1",
     "diff": "^9.0.0",
     "typescript": "5.9.3",
     "yauzl": "^3.4.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
   }
 }
