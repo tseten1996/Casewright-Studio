@@ -339,3 +339,20 @@ test('review notes cannot hide custom expressions or unbound popup references', 
     "const p = page.waitForEvent('popup'); const page1 = await p; await page1.close(getSecret());",
   ]) assert.throws(() => parseRecording(statement), /Line 1/);
 });
+
+test('replay accepts an empty Inspector test and rejects omitted or sensitive lines together', () => {
+  const options = { insertion: true, start: '/demo' };
+  assert.deepEqual(parseRecording("test('test', async ({ page }) => {});", options).steps, []);
+  const source = [
+    "await page.goto('/demo');",
+    click,
+    "await page.frameLocator('iframe').getByText('Apply').click();",
+    "await page.getByLabel('Password').fill('private');",
+    "await page.getByText('private@example.org').click();",
+  ].join('\n');
+  assert.throws(() => parseRecording(source, options), error => {
+    assert.deepEqual(error.message.match(/Line \d+/g), ['Line 1', 'Line 3', 'Line 4', 'Line 5']);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+});

@@ -166,10 +166,10 @@ async function execute(input, origin, report, captureTrace, replay) {
       message = 'Could not open the Playwright recorder.';
       // The pinned Playwright codegen CLI uses this hook. Attach only after
       // replay so the Inspector records new actions on the existing page.
-      await context._enableRecorder({ language: 'playwright-test', mode: 'recording', handleSIGINT: false });
+      await context._enableRecorder({ language: 'playwright-test', mode: 'recording', outputFile: replay.outputFile, handleSIGINT: false });
       process.send({ recording: true });
       if (!page.isClosed()) await once(page, 'close');
-      return { passed: true, message: 'Recorder closed.' };
+      return blocked ? denied() : { passed: true, message: 'Recorder closed.' };
     }
     return { passed: true, message: 'All local application steps passed in Chromium.' };
   } catch (error) {

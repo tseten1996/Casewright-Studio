@@ -730,7 +730,7 @@ function replayDialog(before = 1) {
   const destination = current.url === '/demo' ? location.origin + '/demo' : current.url;
   dialog('Replay to step',
     '<label>Stop before<select id="before"></select></label><code id="destination"></code>' +
-    '<p>Earlier steps can change data. Use synthetic data. Copy new actions from Playwright Inspector before closing. Your plan stays unchanged.</p>' +
+    '<p>Earlier steps can change data. Use synthetic data. Close the browser to insert new actions before the selected step. Review and approve the updated draft.</p>' +
     '<label class="inline"><input type="checkbox" required> I authorize replay at this destination.</label>',
     'Start replay', () => recorderSession(current.url, {
       plan: current, token, destination, confirm: true, before: Number($('before').value),
@@ -755,7 +755,7 @@ async function recorderSession(url, replay) {
   controls.forEach((element) => (element.inert = true));
   status.classList.add('active');
   status.textContent = replay
-    ? 'Replaying before step ' + replay.before + '. Wait for Inspector to record, then copy your actions before closing.'
+    ? 'Replaying before step ' + replay.before + '. Wait for Inspector to record, then close the browser to insert your actions.'
     : 'Recording in progress. Close Playwright to import your draft.';
   const cancel = document.createElement('button');
   cancel.className = 'plain small';
@@ -787,7 +787,17 @@ async function recorderSession(url, replay) {
     }
     if (replay) {
       if (!result.passed) throw new Error(result.message);
-      toast('Recorder closed. Your plan is unchanged.');
+      if (!result.steps.length) {
+        toast('No actions recorded. Your plan is unchanged.');
+        return;
+      }
+      steps.splice(replay.before - 1, 0, ...result.steps);
+      if (result.warnings.length) {
+        $('notes').textContent = [$('notes').textContent, ...result.warnings].filter(Boolean).join('\n');
+        $('notes').hidden = false;
+      }
+      renderSteps();
+      toast('Recorded steps inserted. Review and approve the draft.');
       return;
     }
     loadRecording(result);
@@ -809,7 +819,8 @@ function recordingDialog(initialUrl) {
     '<label>Recording URL<input id="record-url" required /></label>' +
       '<p>Use synthetic data. The raw file stays in recordings/ until you delete it.</p>' +
       '<button type="button" id="manage-recordings">Manage raw recordings</button>' +
-      '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>',
+      '<p>Close Playwright to replace this scenario with a draft. Save any changes first.</p>' +
+      (library.dirty() ? '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>' : ''),
     'Start recording',
     async () => {
       const url = $('record-url').value.trim();
