@@ -1,3 +1,4 @@
+import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds } from './harness.js';
@@ -59,6 +60,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const traces = traceStore(temporary);
   let projects;
   const approvals = new Map();
+  const commits = new Map();
   const savedReviews = new Map();
   const repairs = new Map();
   let running = false;
@@ -165,7 +167,22 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (approval) delete approval.save;
         else savedReviews.delete(data.confirmation);
         await saveSpec(pending.target, codes, base, data.initGit === true);
-        return send({ path: pending.target.paths[0] });
+        const offer = await reviewCommit(pending.target, codes, base);
+        if (offer) {
+          if (commits.size >= 16) commits.delete(commits.keys().next().value);
+          commits.set(offer.review.confirmation, offer);
+        }
+        return send({ path: pending.target.paths[0], commit: offer?.review });
+      }
+      if (path === '/api/commit-specs') {
+        const offer = commits.get(data.confirmation);
+        if (!offer || data.confirm !== true) fail('Review and confirm the local commit first.', 403);
+        commits.delete(data.confirmation);
+        try {
+          return send({ sha: await commitSaved(offer) });
+        } catch {
+          fail('Files were saved. Check the repository status, saved files and Git identity before committing manually.', 409);
+        }
       }
       if (path === '/api/save-choices') {
         projects ??= openProjects(projectFile);

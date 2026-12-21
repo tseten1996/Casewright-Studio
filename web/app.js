@@ -1108,18 +1108,35 @@ function saveDialog(workflows, initialFolder = '') {
       if (pending.canInitGit) {
         $('content').insertAdjacentHTML('beforeend',
           '<label class="inline"><input id="init-git" type="checkbox"> Initialize a Git repository in this folder</label>' +
-          '<p>Studio will not commit, push or configure a remote.</p>');
+          '<p>You can review a local commit separately after saving.</p>');
       }
       $('submit').textContent = pending.createProject ? 'Create project and save' : pending.paths.length > 1 ? 'Save specs' : 'Save spec';
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
     }
     try {
-      await api('/api/save-spec', {
+      const { commit } = await api('/api/save-spec', {
         ...selection(), confirmation: pending.confirmation, confirm: true,
         initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, replace: Boolean(pending.diff),
       });
+      if (commit) {
+        dialog('Files saved. Commit locally?',
+          '<p>Only these files in ' + escapeHTML(folder) + ' will be committed. Cancel to leave them saved without committing.</p>' +
+          commit.files.map(file => '<div><code>' + escapeHTML(file) + '</code></div>').join('') +
+          '<p>Commit message</p><code>' + escapeHTML(commit.message) + '</code>',
+        'Commit locally', async () => {
+          try {
+            const { sha } = await api('/api/commit-specs', { confirmation: commit.confirmation, confirm: true });
+            toast('Committed locally as ' + sha.slice(0, 8));
+          } catch (error) {
+            dialog('Files saved', '<p>' + escapeHTML(error.message) + '</p>');
+            return false;
+          }
+        });
+        $('cancel').focus();
+        return false;
+      }
       toast(pending.paths.length > 1 ? 'Saved ' + pending.paths.length + ' specs.' : 'Saved ' + pending.path);
     } catch (error) {
       pending = undefined;

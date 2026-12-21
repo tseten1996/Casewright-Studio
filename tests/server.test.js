@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
@@ -476,7 +477,8 @@ test('declining Git leaves no repository and subsequent spec saves cannot initia
   const folder = await temporaryFolder(t);
   const request = { plan, token, folder };
   const { confirmation } = await post('/api/spec-path', request);
-  await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true, initGit: false });
+  const saved = await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true, initGit: false });
+  assert.equal(saved.commit, undefined);
   const next = await post('/api/spec-path', request);
   assert.equal(next.canInitGit, false);
   await post('/api/save-spec', { plan, token, confirmation: next.confirmation, confirm: true, replace: true, initGit: true }, 403);
@@ -733,9 +735,72 @@ test('batch saves bind current approved heads and preflight every path before se
   await symlink(folder, review.paths[1]);
   await post('/api/spec-path', request, 400);
   unlinkSync(review.paths[1]);
+  const repo = await temporaryFolder(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trimEnd();
+  git('init', '-q', '--template=');
+  git('config', 'user.name', 'Reviewer');
+  git('config', 'user.email', 'reviewer@example.test');
+  writeFileSync(join(repo, 'playwright.config.ts'), '// existing');
+  git('add', 'playwright.config.ts');
+  git('commit', '-qm', 'Initial');
+  writeFileSync(join(repo, 'playwright.config.ts'), '// unrelated edit');
+  const batch = await post('/api/spec-path', { workflows, folder: repo });
+  const { commit } = await post('/api/save-spec', { ...save, confirmation: batch.confirmation });
+  assert.deepEqual(commit.files, ['tests/first.spec.ts', 'tests/second.spec.ts']);
+  await post('/api/commit-specs', { confirmation: commit.confirmation, confirm: true });
+  assert.deepEqual(git('diff', '--name-only', 'HEAD^', 'HEAD').split('\n'), commit.files);
+  assert.equal(git('status', '--porcelain'), ' M playwright.config.ts');
+
   const next = await post('/api/spec-path', request);
   await post('/api/projects/save', { ...project, id, base: 1, plan: second, token });
   await post('/api/save-spec', { ...save, confirmation: next.confirmation }, 409);
   assert.deepEqual(await readdir(join(folder, 'tests')), []);
   assert.deepEqual(await post('/api/save-choices', {}), workflows.slice(1));
+});
+
+test('a separate one-use confirmation commits only saved bytes and preserves the index', async t => {
+  const { get, post } = await workspace(t);
+  const folder = await temporaryFolder(t);
+  const git = (...args) => execFileSync('git', args, { cwd: folder, encoding: 'utf8' }).trimEnd();
+  const plan = await get('/sample.json');
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  async function save() {
+    const review = await post('/api/spec-path', { plan, token, folder });
+    return post('/api/save-spec', { plan, token, confirm: true, confirmation: review.confirmation,
+      createProject: review.createProject, initGit: review.canInitGit, replace: Boolean(review.diff) });
+  }
+  const { path, commit } = await save();
+  const spec = 'tests/' + basename(path);
+  assert.deepEqual(commit.files, ['package.json', 'playwright.config.ts', spec]);
+  git('config', 'user.name', 'Reviewer');
+  git('config', 'user.email', 'reviewer@example.test');
+  git('remote', 'add', 'origin', 'https://example.invalid/test');
+  const config = await readFile(join(folder, '.git/config'), 'utf8');
+  writeFileSync(join(folder, 'other'), 'staged');
+  git('add', 'other');
+  writeFileSync(join(folder, 'other'), 'unstaged');
+  writeFileSync(join(folder, 'extra'), 'untracked');
+  const endpoint = '/api/commit-specs';
+  await post(endpoint, { confirmation: commit.confirmation }, 403);
+  assert.equal(git('branch'), '');
+  const confirm = { confirmation: commit.confirmation, confirm: true, files: ['extra'], message: 'forged' };
+  const { sha } = await post(endpoint, confirm);
+  assert.equal(git('rev-parse', 'HEAD'), sha);
+  assert.equal(git('log', '-1', '--format=%s'), commit.message);
+  assert.deepEqual(git('ls-tree', '-r', '--name-only', 'HEAD').split('\n'), commit.files);
+  assert.equal(git('show', ':other'), 'staged');
+  assert.equal(git('status', '--porcelain'), 'AM other\n?? extra');
+  assert.equal(await readFile(join(folder, '.git/config'), 'utf8'), config);
+  await post(endpoint, confirm, 403);
+
+  assert.equal((await save()).commit, undefined);
+  writeFileSync(path, 'different baseline');
+  git('commit', '--only', '-qm', 'Change baseline', '--', spec);
+  const baseline = git('rev-parse', 'HEAD');
+  const next = await save();
+  assert.deepEqual(next.commit.files, [spec]);
+  writeFileSync(path, 'changed after review');
+  await post(endpoint, { confirmation: next.commit.confirmation, confirm: true }, 409);
+  assert.equal(git('rev-parse', 'HEAD'), baseline);
+  assert.equal(git('show', ':other'), 'staged');
 });

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -594,6 +595,10 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await expect(git).not.toBeChecked();
     await git.check();
     await page.getByRole('button', { name: 'Create project and save', exact: true }).click();
+    await expect(page.locator('#content')).toContainText('Save approved Playwright spec');
+    for (const file of ['package.json', 'playwright.config.ts', 'tests/reject-a-blank-license-number.spec.ts'])
+      await expect(page.locator('#content')).toContainText(file);
+    await page.locator('#cancel').click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
     expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
@@ -611,7 +616,14 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     expect(await readFile(path, 'utf8')).toBe(exported);
     await review();
     await page.getByRole('button', { name: 'Replace spec', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Commit locally' })).toBeVisible();
+    await expect(page.locator('#content')).not.toContainText('package.json');
+    const localGit = (...args) => execFileSync('git', args, { cwd: folder, encoding: 'utf8' }).trim();
+    localGit('config', 'user.name', 'Reviewer');
+    localGit('config', 'user.email', 'reviewer@example.test');
+    await page.getByRole('button', { name: 'Commit locally' }).click();
     await expect(page.locator('#dialog')).toBeHidden();
+    expect(localGit('ls-tree', '-r', '--name-only', 'HEAD')).toBe('tests/reject-a-blank-license-number.spec.ts');
     expect(await readFile(path, 'utf8')).toBe(updated);
   } finally {
     await rm(root, { recursive: true, force: true });
