@@ -718,9 +718,18 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await review();
     await expect(workflow).not.toBeChecked();
     await workflow.check();
+    const config = page.locator('#config-preview');
+    await expect(config).not.toContainText('projects:');
+    await page.locator('#project-browsers').getByLabel('WebKit').check();
+    await page.locator('#project-browsers').getByLabel('Firefox').check();
+    const configText = await config.textContent();
+    expect(configText).toContain("name: 'firefox', use: { browserName: 'firefox' }");
+    expect(configText).toContain("name: 'webkit', use: { browserName: 'webkit' }");
+    expect(configText).not.toContain('chromium');
     const workflowPath = '.github/workflows/playwright.yml';
     await expect(page.locator('#workflow-path')).toHaveText(workflowPath);
     const preview = await page.locator('#workflow-preview').textContent();
+    expect(preview).toContain('install --with-deps firefox webkit');
     expect(preview).toContain('npx playwright test');
     expect(await readdir(folder)).toEqual([]);
     await expect(git).not.toBeChecked();
@@ -732,6 +741,7 @@ test('save to folder shows the exact path and waits for confirmation', async ({ 
     await page.locator('#cancel').click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe(exported);
+    expect(await readFile(join(folder, 'playwright.config.ts'), 'utf8')).toBe(configText);
     expect(await readFile(join(folder, workflowPath), 'utf8')).toBe(preview);
     expect(await readFile(join(folder, '.git', 'HEAD'), 'utf8')).toMatch(/^ref: refs\/heads\//);
     expect(await readdir(join(folder, '.git', 'refs', 'heads'))).toEqual([]);

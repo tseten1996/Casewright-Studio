@@ -1343,6 +1343,23 @@ function saveDialog(workflows, initialFolder = '') {
           details.textContent += ' Your package.json will stay unchanged. Add @playwright/test separately.';
         $('content').prepend(details);
       }
+      if (pending.createProject) {
+        $('content').insertAdjacentHTML('beforeend',
+          '<fieldset id="project-browsers"><legend>Browsers for this project</legend>' +
+          '<label class="inline"><input type="checkbox" value="chromium"> Chromium</label>' +
+          '<label class="inline"><input type="checkbox" value="firefox"> Firefox</label>' +
+          '<label class="inline"><input type="checkbox" value="webkit"> WebKit</label>' +
+          '<p>Leave all unchecked to use Playwright’s default (Chromium).</p></fieldset>' +
+          '<code>playwright.config.ts</code><pre id="config-preview" tabindex="0"></pre>');
+        $('config-preview').textContent = pending.options[0].config;
+        $('project-browsers').onchange = () => {
+          const browsers = [...$('project-browsers').querySelectorAll(':checked')].map(input => input.value);
+          const selected = pending.options.find(option => option.browsers.join() === browsers.join());
+          pending.browsers = selected.browsers;
+          $('config-preview').textContent = selected.config;
+          if (selected.workflow) $('workflow-preview').textContent = selected.workflow.contents;
+        };
+      }
       if (pending.workflow) {
         $('content').insertAdjacentHTML('beforeend',
           '<label class="inline"><input id="add-workflow" type="checkbox"> Add a GitHub Actions workflow</label>' +
@@ -1368,7 +1385,7 @@ function saveDialog(workflows, initialFolder = '') {
         ...selection(), confirmation: pending.confirmation, confirm: true,
         addWorkflow: Boolean(pending.workflow && $('add-workflow').checked),
         initGit: pending.canInitGit && $('init-git').checked,
-        createProject: pending.createProject, replace: Boolean(pending.diff),
+        createProject: pending.createProject, browsers: pending.browsers, replace: Boolean(pending.diff),
       });
       if (commit) {
         dialog('Files saved. Commit locally?',

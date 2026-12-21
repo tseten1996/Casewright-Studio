@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { browserLabel, runViewport } from './browsers.js';
 import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
+import project from './playwright-project.cjs';
 import { destination, listFolders, saveSpec } from './spec-save.js';
 import { knowledgePlan, openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
@@ -166,14 +168,15 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             if (!diff) fail('Too many changes to review safely. Choose another destination.');
           }
           const confirmation = randomUUID();
-          const review = { target, confirmation, binding };
+          const options = target.setup.createProject ? project.projectOptions(base, target.workflow) : undefined;
+          const review = { target, confirmation, binding, options };
           if (approval) approval.save = review;
           else {
             if (savedReviews.size >= 16) savedReviews.delete(savedReviews.keys().next().value);
             savedReviews.set(confirmation, review);
           }
           const { createProject, canInitGit, files, testsId } = target.setup;
-          return send({ path: paths[0], paths, confirmation, diff, createProject, canInitGit, workflow: target.workflow, files, createTests: !testsId });
+          return send({ path: paths[0], paths, confirmation, diff, options, createProject, canInitGit, workflow: target.workflow, files, createTests: !testsId });
         }
         const pending = approval ? approval.save : savedReviews.get(data.confirmation);
         if (!pending || pending.binding !== binding || data.confirm !== true || data.confirmation !== pending.confirmation ||
@@ -181,6 +184,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             (data.addWorkflow === true && !pending.target.workflow) ||
             (data.initGit === true && !pending.target.setup.canInitGit))
           fail('Review and confirm the destination again.', 403);
+        if (pending.options) {
+          const browsers = data.browsers === undefined ? [] : data.browsers;
+          const selected = pending.options.find(option => isDeepStrictEqual(option.browsers, browsers));
+          if (!selected) fail('Choose a reviewed browser combination.');
+          pending.target.browsers = selected.browsers;
+          pending.target.workflow = selected.workflow;
+        } else if (data.browsers !== undefined) fail('Browser choices require a new project.');
         if (Boolean(pending.target.existing) !== (data.replace === true))
           fail('Review and confirm replacement of the existing spec.', 409);
         if (approval) delete approval.save;

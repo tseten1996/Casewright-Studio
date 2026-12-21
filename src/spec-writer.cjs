@@ -89,7 +89,7 @@ function writeWorkflow(directory, root, workflow) {
   if (current.dev !== root.dev || current.ino !== root.ino) refuse(3);
 }
 
-process.once('message', async ({ directory, dev, ino, setup, names, code, baseURL, review, existing, initGit, workflow, addWorkflow }) => {
+process.once('message', async ({ directory, dev, ino, setup, browsers, names, code, baseURL, review, existing, initGit, workflow, addWorkflow }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
@@ -102,7 +102,7 @@ process.once('message', async ({ directory, dev, ino, setup, names, code, baseUR
     const tests = lstatSync('tests', { bigint: true });
     if (!tests.isDirectory()) refuse(3);
     if (!review) {
-      for (const file of setup.files) writeFileSync(file, template[file](baseURL), exclusive);
+      for (const file of setup.files) writeFileSync(file, template[file](baseURL, browsers), exclusive);
     }
 
     // Pin the child directory too, so a swapped tests symlink cannot redirect the spec.
