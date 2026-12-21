@@ -42,12 +42,25 @@ spctl --assess --type execute --verbose=4 "$app"
 
 All three commands should succeed and Gatekeeper should report acceptance. During the launch check below, confirm that the workspace and recorder render correctly and that Console shows no Chromium GPU or Renderer helper crashes.
 
-### Check the packaged launch
+## Open as a Windows app
 
-1. Quit any running copy. Open the app from Finder and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
+Build on x64 Windows 11 with x64 Node.js 22.15 or later and npm. The build uses the Windows tar utility and the .NET Framework 4.x C# compiler included with Windows. In PowerShell at the project root, run
+
+```powershell
+npm ci
+npm run package:win
+```
+
+The build downloads and verifies the pinned Node.js archive and installs Playwright’s Chromium, headless shell and recorder dependencies into the package. It replaces the **dist\Casewright Studio** folder. Keep the entire folder together when moving or zipping it. Extract it before launching.
+
+Double-click **Casewright Studio.exe** in that folder. This unsigned local build needs no terminal, system Node.js or separate browser at launch. Projects and raw recordings live under `%USERPROFILE%\.casewright` by default. Use synthetic data and delete unneeded recordings, including partial captures.
+
+## Check the packaged launch
+
+1. Quit any running copy. Open the app from Finder or File Explorer and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
 2. Choose **Record actions**, start at `/demo`, click **Add driver** and close the recorder. Confirm the recording opens as a draft and still requires approval.
 3. Load the example again, review it and approve the version. Check that **Healthy build** passes and **Export test** saves a spec in Downloads. Edit a step and confirm that running and exporting require fresh approval.
-4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` before and after launch. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
+4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` on macOS or `Get-NetTCPConnection -State Listen -OwningProcess (Get-Process node).Id` in PowerShell while Studio is open. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
 
 ## Start locally from a terminal
 

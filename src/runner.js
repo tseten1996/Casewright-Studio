@@ -58,6 +58,7 @@ function execute(cwd) {
     const child = spawn(process.execPath, [cli, 'test', '--config', 'playwright.config.cjs'], {
       cwd,
       env,
+      windowsHide: true,
       shell: false,
       stdio: 'ignore',
       timeout: 25_000,

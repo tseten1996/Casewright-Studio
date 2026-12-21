@@ -15,7 +15,8 @@
     "check": "npm test && npm run test:e2e",
     "record": "node src/record.js",
     "package:mac": "node desktop/package.js",
-    "mcp": "node src/mcp.js"
+    "mcp": "node src/mcp.js",
+    "package:win": "node desktop/package-win.js"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
