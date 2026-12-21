@@ -162,6 +162,9 @@ test('comparison and revision require the exact approved demo and real compariso
   for (const path of ['/api/run', '/api/compare'])
     for (const browser of ['constructor', ['chromium'], null])
       await post(path, { plan, token, browser }, 400);
+  for (const path of ['/api/run', '/api/compare'])
+    for (const screenSize of ['constructor', ['mobile'], null, { width: 390 }])
+      await post(path, { plan, token, screenSize }, 400);
   await post('/api/compare', { plan }, 403);
   await post('/api/compare', { plan: { ...plan, title: 'Edit' }, token }, 403);
   await post('/api/revise', { plan, token, consent: true, missed: true }, 403);

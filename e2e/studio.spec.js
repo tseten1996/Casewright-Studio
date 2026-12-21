@@ -43,9 +43,12 @@ test('the exported spec matches the preview and catches the faulty build', async
   expect(stepChanges.slice(1).every(item => !item.changes.length)).toBe(true);
   await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
   await expect(page.locator('.snapshots')).toHaveCount(0);
+  await expect(page.locator('#report')).toContainText('Desktop (1280 × 720)');
+  await page.getByLabel('Screen size').selectOption('mobile');
   const faulty = page.waitForResponse('**/api/run');
   await page.locator('#bad').click();
   const failed = await (await faulty).json();
+  await expect(page.locator('#report')).toContainText('Mobile (390 × 844)');
   expect(failed.stepChanges.at(-1)).toMatchObject({ step: 5, changes: [] });
   expect(failed.stepChanges[0].changes).toContainEqual(
     expect.objectContaining({ kind: 'listCount', name: 'Drivers', before: 0, after: 1 }),

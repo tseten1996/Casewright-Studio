@@ -98,7 +98,7 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 2. Review the steps and Playwright preview. Click **Approve test**.
 3. Run **Healthy build**, then **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
 
-Under **Test runs**, choose **Run browser** to switch from Chromium (the default) to Firefox or WebKit. For a source checkout, install the optional browsers with `npx playwright install firefox webkit`. Each report names the browser used.
+Under **Test runs**, choose **Run browser** to switch from Chromium (the default) to Firefox or WebKit. For a source checkout, install the optional browsers with `npx playwright install firefox webkit`. Choose **Screen size** for desktop (1280 × 720, the default) or mobile (390 × 844). This changes the viewport only, without emulating touch or a mobile user agent. Each report names the browser and screen size used.
 
 You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
 

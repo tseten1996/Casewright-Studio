@@ -46,6 +46,7 @@ async function fixture(fn) {
           <li>Pear <button onclick="this.textContent='Saved'">Save</button></li>
         </ul>`);
       const extras = {
+        '/mobile': '<script>if (innerWidth !== 390 || innerHeight !== 844) button.remove()</script>',
         '/renamed': '<script>button.textContent = "Store <img src=x onerror=alert(1)>"</script>',
         '/duplicate': '<button>Save</button>',
         '/disabled': '<script>button.disabled = true</script>',
@@ -129,15 +130,16 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     });
     expect(replay.status()).toBe(403);
     await checkSavedRuns('Confidence: Not enough history');
-    await page.locator('#target').fill(target + '/form');
+    await page.locator('#target').fill(target + '/mobile');
     await expect(page.locator('#run-local')).toBeDisabled();
     await approve();
+    await page.getByLabel('Screen size').selectOption('mobile');
     for (let i = 1; i <= 2; i++) {
       const response = page.waitForResponse('**/api/local');
       await run();
       const result = await (await response).json();
       expect(result.requests).toEqual([
-        { method: 'GET', path: '/form', step: null, status: 200 },
+        { method: 'GET', path: '/mobile', step: null, status: 200 },
         { method: 'POST', path: '/save', step: 2, status: 201 },
         // This follow-up waits for /save and can start during the next step.
         { method: 'GET', path: '[redacted]', step: expect.any(Number), status: 404 },
@@ -150,7 +152,8 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       expect((await trace.body()).includes(Buffer.from('trace.trace'))).toBe(true);
     }
     const requests = page.locator('#report .ok').last();
-    await expect(requests).toContainText('Navigation · GET /form · 200');
+    await expect(requests).toContainText('Mobile (390 × 844)');
+    await expect(requests).toContainText('Navigation · GET /mobile · 200');
     await expect(requests).toContainText('Step 2 · POST /save · 201');
     expect(visits.filter(url => url === '/save?key=query-private')).toHaveLength(2);
     await checkSavedRuns('Confidence: 100% · 2 clean runs · 0 failures');

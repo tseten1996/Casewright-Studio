@@ -7,6 +7,14 @@ export function browserLabel(browser = 'chromium') {
   }
 }
 
+export function runViewport(size = 'desktop') {
+  switch (size) {
+    case 'desktop': return { width: 1280, height: 720 };
+    case 'mobile': return { width: 390, height: 844 };
+    default: throw new Error('Choose a desktop or mobile screen size.');
+  }
+}
+
 export function launchError(browser, message) {
   const label = browserLabel(browser);
   const reason = /executable doesn't exist/i.test(message)

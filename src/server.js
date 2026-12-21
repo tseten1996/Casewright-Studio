@@ -1,4 +1,4 @@
-import { browserLabel } from './browsers.js';
+import { browserLabel, runViewport } from './browsers.js';
 import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
@@ -393,8 +393,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
         return history;
       }
-      function sendRun(result) {
-        return send({ ...result, runs: approval.runs, issue: approval.issue });
+      function sendRun(result, viewport) {
+        return send({ ...result, viewport, screenSize: data.screenSize ?? 'desktop', runs: approval.runs, issue: approval.issue });
       }
       function recordRun(result, expectedFaultyFailure = false) {
         if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
@@ -414,6 +414,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (running) fail('A test is already running.', 409);
         if (browserLabel(data.browser) !== 'Chromium')
           fail('Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.');
+        const viewport = runViewport(data.screenSize);
         if (path === '/api/local-confirm') {
           approval.confirmation = randomUUID();
           return send({ confirmation: approval.confirmation });
@@ -428,10 +429,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
-          const result = recordRun(await runLocal(plan, target, controller.signal, undefined, traces));
+          const result = recordRun(await runLocal(plan, target, controller.signal, undefined, traces, viewport));
           approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
           if (!result.passed) result.history = await lookupHistory(false);
-          return sendRun(result);
+          return sendRun(result, viewport);
         } finally {
           res.off('close', cancel);
           active = undefined;
@@ -484,6 +485,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       if (running) fail('A test is already running.', 409);
       const browser = browserLabel(data.browser);
+      const viewport = runViewport(data.screenSize);
       running = true;
       try {
         // A faulty-only run leaves the last healthy observations available for review.
@@ -491,7 +493,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
-            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser);
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport);
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -501,10 +503,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           if (!comparison.healthy.passed || !comparison.faulty.passed)
             comparison.history = await lookupHistory(true);
           approval.suggestions = comparison.suggestions;
-          return sendRun({ ...comparison, browser });
+          return sendRun({ ...comparison, browser }, viewport);
         }
         const faulty = data.faulty === true;
-        const result = recordRun(await runDemo(plan, base, faulty, traces, data.browser));
+        const result = recordRun(await runDemo(plan, base, faulty, traces, data.browser, viewport));
         if (!faulty) {
           result.suggestions = suggestedChecks(plan, result);
           approval.suggestions = result.suggestions;
@@ -512,7 +514,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         approval.result = 'Approved · ' + (faulty ? 'Faulty' : 'Healthy') +
           (result.passed ? ' passed' : ' failed');
         if (!result.passed) result.history = await lookupHistory(true);
-        return sendRun(result);
+        return sendRun(result, viewport);
       } finally {
         running = false;
       }
