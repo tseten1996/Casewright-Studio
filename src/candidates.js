@@ -1,7 +1,7 @@
 import { roles, validateLocator } from './plan.js';
 import { sensitive } from './sensitive.js';
 
-function roleOf(tag, attrs) {
+export function roleOf(tag, attrs) {
   if (attrs.role) return attrs.role;
   if (tag === 'BUTTON') return 'button';
   if (tag === 'A' && Object.hasOwn(attrs, 'href')) return 'link';

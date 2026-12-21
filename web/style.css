@@ -852,3 +852,12 @@ dialog {
   color: #132c37;
   border-radius: 6px;
 }
+
+#element-picker {
+  width: min(1010px, 94vw);
+}
+#picker-page {
+  width: 100%;
+  cursor: crosshair;
+  outline: 1px solid var(--line);
+}

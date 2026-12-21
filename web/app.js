@@ -520,6 +520,56 @@ function positionLabel({ position }) {
   return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
 }
 
+async function pickElement(apply) {
+  const preview = $('picker-template').content.firstElementChild.cloneNode(true);
+  document.body.append(preview);
+  const status = $('picker-status');
+  const canvas = $('picker-page');
+  let id;
+  preview.showModal();
+  canvas.hidden = true;
+  status.textContent = 'Opening page…';
+  const cancel = () => api('/api/picker/finish', { id, cancel: true }).catch(() => {});
+  preview.onclose = () => {
+    if (id) void cancel();
+    preview.remove();
+  };
+  try {
+    const result = await api('/api/picker', { url: plan().url });
+    id = result.id;
+    if (!preview.open) return void cancel();
+    const bytes = Uint8Array.from(atob(result.image), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    if (!preview.open) return bitmap.close();
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    bitmap.close();
+    canvas.hidden = false;
+    status.textContent = 'Click an element in the preview to use its locator.';
+    canvas.onclick = async event => {
+      if (!id) return;
+      const rect = canvas.getBoundingClientRect();
+      const request = api('/api/picker/finish', {
+        id, x: Math.floor(event.offsetX * canvas.width / rect.width),
+        y: Math.floor(event.offsetY * canvas.height / rect.height),
+      });
+      id = undefined;
+      try {
+        const { locator } = await request;
+        if (!preview.open) return;
+        if (locator) apply(locator);
+        else $('error').textContent = 'No supported locator found for that element. Try another element.';
+      } catch (error) {
+        if (preview.open) $('error').textContent = error.message;
+      }
+      preview.close();
+    };
+  } catch (error) {
+    if (preview.open) status.textContent = error.message;
+  }
+}
+
 function editStep(index) {
   const old = steps[index],
     loc = old?.locator || { by: 'role', role: 'button', name: '' };
@@ -534,6 +584,7 @@ function editStep(index) {
       '</select></label>' +
       '<label>Request path<input id="request-path" maxlength="512" autocomplete="off" placeholder="/api/items"></label>' +
       '<label>Expected status<input id="expected-status" type="number" min="100" max="599" required></label>' +
+      '<button type="button" id="pick">Pick element</button>' +
       '<label>Find by<select id="by">' +
       options(names, loc.by) +
       '</select></label>' +
@@ -571,6 +622,7 @@ function editStep(index) {
     const action = $('action').value,
       role = $('by').value === 'role';
     const request = requestActions.includes(action);
+    $('pick').hidden = request;
     for (const id of ['request-method', 'request-path', 'expected-status']) {
       const hidden = !request || (id === 'expected-status' && action === 'noRequest');
       $(id).disabled = hidden;
@@ -597,6 +649,14 @@ function editStep(index) {
             ? 'Enter the expected number of matches.'
             : 'Use synthetic values. Do not enter passwords or personal information.';
   }
+  $('pick').onclick = () => pickElement(locator => {
+    $('error').textContent = '';
+    $('by').value = locator.by;
+    if (locator.role) $('role').value = locator.role;
+    $('loc').value = locator.name;
+    $('position').value = '';
+    update();
+  });
   $('action').onchange = $('by').onchange = update;
   update();
 }

@@ -1,3 +1,4 @@
+import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
@@ -65,6 +66,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const repairs = new Map();
   let running = false;
   let active;
+  const selection = picker();
   let recording;
   let planning = false;
   const server = http.createServer(async (req, res) => {
@@ -129,6 +131,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path === '/api/picker') return send(await selection.open(data.url, base, target));
+      if (path === '/api/picker/finish') return send(await selection.finish(data));
       async function savePlans(plans, approval) {
         plans.forEach(plan => checkSaveData(plan));
         const codes = plans.map(plan => compilePlan(plan));
@@ -464,6 +468,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     }
   });
   server.once('close', () => {
+    selection.close();
     projects?.close();
     if (temporary) rmSync(temporary, { recursive: true, force: true });
   });

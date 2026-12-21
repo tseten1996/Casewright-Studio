@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:f
 import assert from 'node:assert/strict';
 import { renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import test from 'node:test';
 import { makeServer } from '../src/server.js';
 
@@ -833,4 +833,35 @@ test('ranking sends only consented checks from the approved comparison and the r
   assert.deepEqual(JSON.parse(messages[1].content), { requirement, suggestions });
   plan.steps.push(suggestions[1].assertion);
   await post('/api/run', { plan, token }, 403);
+});
+
+test('picker rejects destinations outside the configured app and the exact demo', async t => {
+  const target = 'http://127.0.0.1:5123';
+  const { post, origin } = await workspace(t, target);
+  for (const url of ['/demo/other', origin, 'https://example.com', target + '4/', target + '/?key=abc',
+    target + '/token/value', 'http://user@127.0.0.1:5123/'])
+    await post('/api/picker', { url }, 400);
+});
+
+test('picker verifies local labels, excludes secrets and blocks redirects', async t => {
+  const visited = [];
+  const app = createServer((req, res) => {
+    visited.push(req.url);
+    if (req.url === '/redirect') return res.writeHead(302, { Location: '/blocked' }).end();
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<label>City<input style="position:absolute;top:60px;left:0" value="private"></label>
+      <span style="position:absolute;top:100px;left:0">ghp_privateCredential</span>`);
+  }).listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const origin = 'http://127.0.0.1:' + app.address().port;
+  const { post } = await workspace(t, origin);
+  await post('/api/picker', { url: origin + '/redirect' }, 400);
+  assert.ok(!visited.includes('/blocked'));
+  async function pick(y) {
+    const { id } = await post('/api/picker', { url: origin + '/form' });
+    return (await post('/api/picker/finish', { id, x: 10, y })).locator;
+  }
+  assert.deepEqual(await pick(68), { by: 'role', role: 'textbox', name: 'City' });
+  assert.equal(await pick(108), null);
 });
