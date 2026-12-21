@@ -133,8 +133,10 @@ async function refreshRequests() {
       remove.type = 'button';
       remove.className = 'soft';
       remove.textContent = 'Delete request';
+      remove.setAttribute('aria-label', 'Delete request ' + request.id + ': ' + request.body);
       remove.onclick = async () => {
         if (!confirm('Delete this saved request? This cannot be undone.')) return;
+        savedRequests.querySelector('summary').focus();
         remove.disabled = true;
         try {
           await api('/api/requests/delete', request);
@@ -158,9 +160,9 @@ $('request-form').onsubmit = async (event) => {
   if ($('send-request').disabled) return;
   clearRequestResult();
   const text = requestInput.value.trim();
+  requestInput.focus();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
-    requestInput.focus();
     return;
   }
   $('send-request').disabled = true;
@@ -242,6 +244,11 @@ function showMatches(text, matches) {
 }
 
 function toast(text) {
+  // The page's live region is inert until the modal closes.
+  if ($('dialog').open) {
+    $('dialog').addEventListener('close', () => toast(text), { once: true });
+    return;
+  }
   $('toast').textContent = text;
   $('toast').hidden = false;
   clearTimeout(toastTimer);
@@ -249,6 +256,23 @@ function toast(text) {
     $('toast').hidden = true;
   }, 4300);
 }
+// Native modality keeps the background inert. Wrap Tab at the edges so
+// browser chrome doesn't interrupt keyboard navigation, including in the picker.
+function showModal(panel) {
+  panel.onkeydown = (event) => {
+    if (event.key !== 'Tab') return;
+    const stops = [...panel.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    const first = stops[0], last = stops.at(-1);
+    if (event.shiftKey ? event.target === first || !stops.includes(event.target) : event.target === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+  panel.showModal();
+}
+
+let returnFocus;
 function dialog(title, content, submitText, fn) {
   $('dialog-title').textContent = title;
   $('content').innerHTML = content;
@@ -257,13 +281,19 @@ function dialog(title, content, submitText, fn) {
   $('submit').textContent = submitText || 'Done';
   $('cancel').hidden = !fn;
   applyDialog = fn;
-  $('dialog').showModal();
+  if (!$('dialog').open) {
+    returnFocus = document.activeElement;
+    showModal($('dialog'));
+  } else {
+    $('dialog-title').focus();
+  }
 }
 $('form').onsubmit = async (e) => {
   e.preventDefault();
   if (submitting) return;
   try {
     submitting = true;
+    if (document.activeElement === $('submit')) $('dialog-title').focus();
     $('submit').disabled = true;
     $('error').textContent = '';
     if (applyDialog && (await applyDialog()) === false) return;
@@ -283,7 +313,13 @@ $('dialog').oncancel = (e) => {
 };
 $('dialog').onclose = () => {
   // A queued close event can arrive after the next editor opens.
-  if (!$('dialog').open) $('content').replaceChildren();
+  if ($('dialog').open) return;
+  $('content').replaceChildren();
+  // Native focus restoration cannot reach a replaced or hidden opener.
+  if (document.activeElement === document.body || $('dialog').contains(document.activeElement)) {
+    returnFocus?.focus();
+    if (document.activeElement === document.body) $('projects').focus();
+  }
 };
 function download(source, ext) {
   const a = document.createElement('a');
@@ -341,7 +377,8 @@ function sync() {
   $('record').disabled = $('projects').disabled = $('knowledge').disabled = busy;
   $('workflow-list').inert = busy;
   $('copy').disabled = !approved;
-  $('badge').textContent = approved ? 'Approved' : 'Draft';
+  const state = approved ? 'Approved' : 'Draft';
+  if ($('badge').textContent !== state) $('badge').textContent = state;
   $('badge').classList.toggle('ok', approved);
   $('filename').textContent = fileName(plan().title) + '.spec.ts';
   $('cases').hidden = $('visit').hidden = !demo;
@@ -401,10 +438,11 @@ function changed() {
   $('comparison-actions').replaceChildren();
   sync();
   clearTimeout(timer);
+  $('validation').textContent = '';
   $('preview').textContent = 'Checking plan…';
   timer = setTimeout(async () => {
     if (!steps.length) {
-      $('preview').textContent =
+      $('validation').textContent = $('preview').textContent =
         'Add or import steps and finish with an assertion to see the Playwright test.';
       return;
     }
@@ -413,9 +451,10 @@ function changed() {
       if (current !== version) return;
       code = data.code;
       showCode();
+      $('validation').textContent = 'Preview ready for review.';
       sync();
     } catch (e) {
-      if (current === version) $('preview').textContent = e.message;
+      if (current === version) $('validation').textContent = $('preview').textContent = e.message;
     }
   }, 140);
 }
@@ -440,9 +479,9 @@ function renderSteps() {
           '">' +
           icon(isCheck ? 'check' : 'cursor') +
           '</span>' +
-          '<button class="desc plain" title="Edit step" data-edit="' +
-          i +
-          '">' +
+          '<span hidden id="edit-label-' + i + '">Edit step ' + (i + 1) + ':</span>' +
+          '<button class="desc plain" title="Edit step" data-edit="' + i +
+          '" id="edit-' + i + '" aria-labelledby="edit-label-' + i + ' edit-' + i + '">' +
           escapeHTML(desc) +
           '<small>' +
           escapeHTML(target) +
@@ -537,7 +576,7 @@ async function pickElement(apply) {
   const status = $('picker-status');
   const canvas = $('picker-page');
   let id;
-  preview.showModal();
+  showModal(preview);
   canvas.hidden = true;
   status.textContent = 'Opening page…';
   const cancel = () => api('/api/picker/finish', { id, cancel: true }).catch(() => {});
@@ -557,7 +596,7 @@ async function pickElement(apply) {
     canvas.getContext('2d').drawImage(bitmap, 0, 0);
     bitmap.close();
     canvas.hidden = false;
-    status.textContent = 'Click an element in the preview to use its locator.';
+    status.textContent = 'Click an element in the preview to use its locator. For keyboard entry, cancel and enter the locator in the step editor.';
     canvas.onclick = async event => {
       if (!id) return;
       const rect = canvas.getBoundingClientRect();
@@ -628,6 +667,7 @@ function editStep(index) {
       const data = await api('/api/step', { step });
       steps.splice(index, old ? 1 : 0, data.step);
       renderSteps();
+      if (old || $('add').disabled) returnFocus = $('steps').querySelector('[data-edit="' + index + '"]');
     },
   );
   $('request-path').value = old?.path ?? '';
@@ -693,12 +733,16 @@ $('steps').onclick = (e) => {
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
+  let pos = i;
   if (cmd === 'trash') steps.splice(i, 1);
   else {
-    const pos = cmd === 'up' ? i - 1 : i + 1;
+    pos = cmd === 'up' ? i - 1 : i + 1;
     [steps[i], steps[pos]] = [steps[pos], steps[i]];
   }
   renderSteps();
+  const row = $('steps').children[Math.min(pos, steps.length - 1)];
+  (row?.querySelector('[data-' + cmd + ']:enabled') || row?.querySelector('[data-edit]') || $('add')).focus();
+  toast(cmd === 'trash' ? 'Deleted step ' + (i + 1) : 'Moved step ' + (i + 1) + ' to ' + (pos + 1));
 };
 
 $('open').onclick = () => {
@@ -773,6 +817,7 @@ async function recorderSession(url, replay) {
   const id = crypto.randomUUID();
   const confirmation = replay && await api('/api/replay-confirm', { ...replay, id });
   const status = $('record-status');
+  const opener = $(replay ? 'replay' : 'record');
   $('dialog').close();
   // Keep the pending import from overwriting edits while the recorder is open.
   const controls = document.querySelectorAll(
@@ -836,6 +881,8 @@ async function recorderSession(url, replay) {
     controls.forEach((element) => (element.inert = false));
     status.classList.remove('active');
     status.textContent = 'Not recording';
+    if ($('dialog').open) returnFocus = opener;
+    else opener.focus();
   }
 }
 
@@ -872,6 +919,7 @@ async function manageRecordings() {
       remove.setAttribute('aria-label', 'Delete ' + name);
       remove.onclick = async () => {
         if (!window.confirm('Permanently delete ' + name + '? This cannot be undone.')) return;
+        $('submit').focus();
         remove.disabled = true;
         try {
           await api('/api/recordings/delete', { name, confirm: true });
@@ -922,7 +970,7 @@ function model(observation) {
       '</strong> using ' +
       escapeHTML(provider.model) +
       '? Review the data below. Your provider may log or charge for this request.</p>' +
-      '<code id="payload"></code><p>' +
+      '<code id="payload" tabindex="0" role="region" aria-label="Model request"></code><p>' +
       (observation
         ? 'The model can only append assertions. Each comparison allows one request to the model, even if the provider fails.'
         : 'The model can add steps.') +
@@ -987,7 +1035,7 @@ $('save-knowledge').onclick = () => knowledgeDialog(true);
 
 async function knowledgeDialog(saving, selectedId = workflowId) {
   const title = saving ? 'Save to knowledge base' : 'Knowledge base';
-  dialog(title, '<p>Loading workflows…</p>');
+  dialog(title, '<p role="status" aria-label="Workflow list">Loading workflows…</p>');
   const marker = $('content').firstChild;
   let versions;
   try {
@@ -1014,13 +1062,14 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
         workflowSummary = summary;
         workflowId = saved.id;
         refreshWorkflows();
+        returnFocus = $('knowledge');
         savedToken = token;
         sync();
         toast('Saved workflow v' + saved.version + ' locally.');
       });
   } else {
     dialog(title, chooser + '<label>Version<select id="workflow-version"></select></label>' +
-      '<div id="workflow-detail"></div>' +
+      '<div id="workflow-detail"><p id="workflow-status" role="status" aria-label="Workflow review"></p><div id="workflow-preview"></div></div>' +
       '<p>Opening replaces the current plan and resets approval. Save unsaved changes first.</p>' +
       (library.dirty() ? '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>' : ''),
       'Open as draft', () => {
@@ -1046,7 +1095,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   }
 
   const history = $('workflow-version');
-  const detail = $('workflow-detail');
+  const detail = $('workflow-preview');
   let ticket = 0;
   let url;
   const release = () => URL.revokeObjectURL(url);
@@ -1056,13 +1105,13 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     release();
     selected = undefined;
     $('submit').disabled = true;
-    detail.textContent = 'Loading…';
+    detail.replaceChildren();
+    $('workflow-status').textContent = 'Loading…';
     try {
       const entry = await api('/api/knowledge/read', { id: list.value, version: Number(history.value) });
       if (current !== ticket || !detail.isConnected || !$('dialog').open) return;
       const { plan, expectedOutcome, spec, runs } = entry;
-      const confidence = document.createElement('p');
-      confidence.textContent = confidenceLabel(runs);
+
       const describe = ({ action, locator, value, method, path, status }) =>
         action === 'url' ? actions.url + ' ' + path :
         requestActions.includes(action) ? requestLabel({ method, path, status }) :
@@ -1080,11 +1129,12 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       link.href = url;
       link.download = spec.file;
       link.textContent = 'Download ' + spec.file;
-      detail.replaceChildren(confidence, preview, link);
+      detail.replaceChildren(preview, link);
+      $('workflow-status').textContent = 'Version ' + history.value + ' loaded. ' + confidenceLabel(runs);
       selected = entry;
       $('submit').disabled = false;
     } catch (error) {
-      if (current === ticket) detail.textContent = error.message;
+      if (current === ticket && detail.isConnected) $('workflow-status').textContent = error.message;
     }
   };
   list.onchange = () => {
@@ -1102,15 +1152,28 @@ let listRequest = 0;
 async function refreshWorkflows() {
   const current = ++listRequest;
   const list = $('workflow-list');
+  function replaceList(content) {
+    // Check focus at render time so a delayed response cannot pull the user back.
+    const active = document.activeElement;
+    const focused = list.contains(active);
+    const opener = list.contains(returnFocus);
+    list.replaceChildren(content);
+    function replacement(button) {
+      return [...list.children].find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
+    }
+    if (opener) returnFocus = replacement(returnFocus);
+    if (focused) replacement(active).focus();
+  }
   try {
     const [{ projects }, versions] = await Promise.all([
       api('/api/projects/list', {}), api('/api/knowledge/list', {}),
     ]);
     if (current !== listRequest) return;
     const rows = document.createDocumentFragment();
-    function add({ title, issue }, status, review) {
+    function add(source, { id, title, issue }, status, review) {
       const button = document.createElement('button');
       button.type = 'button';
+      button.dataset.workflow = source + ':' + id;
       button.onclick = review;
       const name = document.createElement('strong');
       name.textContent = title;
@@ -1122,17 +1185,17 @@ async function refreshWorkflows() {
       rows.append(button);
     }
     for (const project of projects)
-      add(project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
+      add('project', project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
     // The knowledge list is newest first, including older versions for the dialog.
     const seen = new Set();
     for (const entry of versions) {
       if (seen.has(entry.id)) continue;
       seen.add(entry.id);
-      add(entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
+      add('knowledge', entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
     }
-    list.replaceChildren(rows.childElementCount ? rows : 'No saved workflows yet.');
+    replaceList(rows.childElementCount ? rows : 'No saved workflows yet.');
   } catch {
-    if (current === listRequest) list.textContent = 'Could not load saved workflows.';
+    if (current === listRequest) replaceList('Could not load saved workflows.');
   }
 }
 $('save').onclick = () => {
@@ -1163,6 +1226,7 @@ function setupFolderPicker(selection) {
 
   async function openFolder(folder) {
     $('submit').disabled = true;
+    input.focus();
     browse.disabled = true;
     browse.textContent = 'Close picker';
     input.readOnly = true;
@@ -1190,6 +1254,7 @@ function setupFolderPicker(selection) {
         input.focus();
       });
       picker.replaceChildren(current, list, choose);
+      if (document.activeElement === input) choose.focus();
     } catch (error) {
       if (!picker.isConnected) return;
       closePicker();
@@ -1203,7 +1268,7 @@ function setupFolderPicker(selection) {
 
 $('save-spec').onclick = () => saveDialog();
 $('save-suite').onclick = async () => {
-  dialog('Save approved specs', '<p>Loading approved workflows…</p>');
+  dialog('Save approved specs', '<p role="status" aria-label="Approved workflow list">Loading approved workflows…</p>');
   const marker = $('content').firstChild;
   try {
     const choices = await api('/api/save-choices', {});
@@ -1242,7 +1307,7 @@ function saveDialog(workflows, initialFolder = '') {
       if (review.conflicts) {
         dialog('Files already exist', '<p>Nothing was written. Select one existing file to review an update separately.</p>' +
           review.paths.map((path, i) => (review.conflicts[i]
-            ? '<label class="inline"><input type="radio" required name="conflict" value="' + i + '">Existing file</label>'
+            ? '<label class="inline"><input type="radio" required name="conflict" value="' + i + '">Existing file<span class="sr-only"> ' + escapeHTML(path) + '</span></label>'
             : '') + '<code>' + escapeHTML(path) + '</code>').join(''),
         'Review update', () => {
           saveDialog([workflows[$('content').querySelector('input:checked').value]], folder);
@@ -1258,6 +1323,7 @@ function saveDialog(workflows, initialFolder = '') {
         $('dialog-title').textContent = 'Replace the saved spec?';
         const changes = document.createElement('pre');
         changes.id = 'spec-diff';
+        changes.tabIndex = 0;
         changes.textContent = pending.diff;
         $('content').append(changes);
       }
@@ -1277,6 +1343,7 @@ function saveDialog(workflows, initialFolder = '') {
           '<p>You can review a local commit separately after saving.</p>');
       }
       $('submit').textContent = pending.createProject ? 'Create project and save' : pending.paths.length > 1 ? 'Save specs' : 'Save spec';
+      $('dialog-title').focus();
       if (pending.diff) $('submit').textContent = pending.createProject ? 'Create project and replace spec' : 'Replace spec';
       return false;
     }
@@ -1336,6 +1403,7 @@ $('approve').onclick = () =>
     'Approve version',
     async () => {
       const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked });
+      returnFocus = $('export');
       token = data.token;
       code = data.code;
       sync();
@@ -1581,6 +1649,7 @@ $('run-local').onclick = () => {
     'Start run',
     async () => {
       const { confirmation } = await api('/api/local-confirm', input);
+      returnFocus = $('cancel-local');
       void runApplication({ ...input, confirmation });
     },
   );
@@ -1627,6 +1696,7 @@ async function runApplication(input) {
     result.className = 'result fail';
     result.textContent = error.message;
   } finally {
+    if (document.activeElement === cancel || document.activeElement === document.body) $('report').focus();
     cancel.hidden = true;
     busy = false;
     sync();
@@ -1651,6 +1721,7 @@ async function run(faulty, compare = false) {
   }
   if (!compare && !faulty) offerChecks([]);
   $('report').append(result);
+  $('report').focus();
   try {
     const data = compare
       ? await api('/api/compare', { plan: plan(), token })

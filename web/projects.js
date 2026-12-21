@@ -74,7 +74,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
 
   $('projects').onclick = () => reviewProject();
   async function reviewProject(id) {
-    dialog('Local projects', '<p>Loading projects…</p>');
+    dialog('Local projects', '<p role="status" aria-label="Project list">Loading projects…</p>');
     const container = $('content');
     const marker = container.firstChild;
     let projects;
@@ -95,7 +95,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       'Local projects',
       '<label>Project<select id="project-list"></select></label>' +
       '<label>Revision<select id="revision-list"></select></label>' +
-      '<p id="project-info"></p><code id="project-preview"></code>' +
+      '<p id="project-info" role="status" aria-label="Project revision"></p><code id="project-preview" tabindex="0" role="region" aria-label="Project preview"></code>' +
       '<p>Opening or restoring replaces this tab’s work and resets approval. Save unsaved changes first.</p>' +
       (dirty() ? '<label class="inline"><input type="checkbox" id="discard-edits" required> Discard my unsaved changes</label>' : '') +
       '<button type="button" class="link small" id="project-delete">Delete project…</button>',

@@ -4,7 +4,7 @@
 2. **[Local projects](projects.md).** Save explicit snapshots of one scenario per project, including requirements, notes, review status and the latest sanitized outcome. Preview changes and restore without rewriting history. Test restart, stale writers and schema compatibility. Add a migration test for each future schema change.
 3. **Project runner.** The [local worker](runner.md#local-application-runs) accepts a single configured loopback app with explicit confirmation, network restrictions, cancellation and a deadline. Test it against disposable fixtures. Require OS-level isolation and independent network policy before considering remote execution.
 4. **Agent adapter.** Give a planner only typed proposal and sanitized result operations. The host owns validation, review, exact-version execution and export. Pause for each model request and each revised plan. Test refusal, prompt injection, cancellation, cost limits and trace privacy against mock providers before enabling an SDK.
-5. **Release readiness.** Expand recorder fixtures, test supported OS and Node combinations, audit keyboard and screen-reader flows, document upgrades and threat boundaries, and publish reproducible release instructions with contributor and security triage procedures.
+5. **Release readiness.** Expand recorder fixtures, test supported OS and Node combinations, review the [keyboard and screen-reader audit](accessibility.md), document upgrades and threat boundaries, and publish reproducible release instructions with contributor and security triage procedures.
 
 ## SDK decision
 

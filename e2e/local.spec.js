@@ -94,6 +94,8 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await page.locator('#submit').click();
     await expect(page.locator('#run-local')).toBeDisabled();
     async function approve() {
+      await expect(page.locator('#dialog')).toBeHidden();
+      await expect(page.locator('#validation')).toHaveText('Preview ready for review.');
       await page.locator('#approve').click();
       await page.locator('#reviewed').check();
       await page.locator('#submit').click();
