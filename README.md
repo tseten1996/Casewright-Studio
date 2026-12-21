@@ -18,9 +18,29 @@ npx playwright install chromium
 npm run package:mac
 ```
 
-Double-click **Casewright Studio.app** in **dist**. You can move the whole app to Applications. This local build is unsigned and specific to the build architecture. It includes Node, Chromium and the Playwright recorder. Launching it needs no terminal, separate browser or npm installation.
+Double-click **Casewright Studio.app** in **dist**. You can move the whole app to Applications. The default local build is unsigned and specific to the build architecture. It includes Node, Chromium and the Playwright recorder. Launching it needs no terminal, separate browser or npm installation.
 
 Studio chooses a free port on `127.0.0.1` and opens a dedicated Chromium window. Closing the workspace stops its server and discards its temporary browser profile. Saved projects share the command-line version’s database. Raw recordings, including partial captures, stay in `~/.casewright/recordings/`. Delete them when finished. Finder launches use the default settings unless you configure the app environment separately.
+
+### Sign and notarize a release
+
+Leave both variables below unset for an unsigned local build. For distribution, install the Xcode command line tools and configure the build Mac’s unlocked Keychain. Supply these two references through the build environment only.
+
+- `CASEWRIGHT_SIGN_IDENTITY` selects a **Developer ID Application** certificate with its private key. Use the certificate fingerprint from `security find-identity -v -p codesigning`.
+- `CASEWRIGHT_NOTARY_PROFILE` names a saved `notarytool` Keychain profile. Create one interactively with `xcrun notarytool store-credentials casewright-release` using the Apple ID, team ID and app-specific password for the developer account. For this example the profile name is `casewright-release`.
+
+Keep passwords and private keys in Keychain. Do not put them in the variables, project files or build logs. With both references exported, run `npm run package:mac` after the dependency and browser installs above. Empty or partial settings fail the build.
+
+The release build compiles a native launcher, signs bundled code and the app with the hardened runtime and secure timestamps, then uploads a temporary ZIP to Apple. It waits for acceptance, staples the ticket to the app and runs the checks below. Distribute only the stapled app after a successful build and launch check. To repeat verification on the release Mac, run
+
+```sh
+app="dist/Casewright Studio.app"
+codesign --verify --deep --strict --verbose=2 "$app"
+xcrun stapler validate "$app"
+spctl --assess --type execute --verbose=4 "$app"
+```
+
+All three commands should succeed and Gatekeeper should report acceptance. During the launch check below, confirm that the workspace and recorder render correctly and that Console shows no Chromium GPU or Renderer helper crashes.
 
 ### Check the packaged launch
 
