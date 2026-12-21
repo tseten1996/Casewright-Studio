@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "web", "desktop", "tests", "e2e", "playwright.config.js"]
+  "include": ["src", "web", "desktop", "tests", "e2e", "playwright.config.js", "build.js"]
 }

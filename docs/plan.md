@@ -119,7 +119,7 @@ Choose a unique target for single-element operations. The compiler cannot determ
 
 ## Library interface
 
-From [src/plan.js](../src/plan.js), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
+From [src/plan.ts](../src/plan.ts), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
 
 The application controls approval independently. The demo runner supplies Playwright's `baseURL` for `/demo`. The [local app runner](runner.md#local-application-runs) accepts absolute URLs on one configured loopback origin. Other destinations are for export. Validate the destination and test data before running an exported spec in an authorized test environment. Plan validation checks syntax and supported operations. It cannot verify the business requirement, prevent every sensitive input, or prove that the page has reached its final state.
 

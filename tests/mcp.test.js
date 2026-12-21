@@ -30,7 +30,7 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
     rmSync(dir, { recursive: true, force: true });
   });
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['src/mcp.js'],
+    command: process.execPath, args: ['dist/build/src/mcp.js'],
     env: { PORT: String(/** @type {import('node:net').AddressInfo} */ (studio.address()).port), CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
   }));
   const { tools, nextCursor } = await client.listTools();

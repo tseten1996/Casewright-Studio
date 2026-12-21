@@ -134,14 +134,14 @@ Local app runs require Chromium because Studio relies on Chromium-specific proxy
 
 ### Read workflows and propose drafts from an MCP client
 
-After installing dependencies and opening Studio once, configure a trusted local MCP client to launch the server over standard input and output. Replace the path with your checkout’s absolute path.
+After installing dependencies and running `npm run build` or `npm start`, configure a trusted local MCP client to launch the server over standard input and output. Replace the path with your checkout’s absolute path.
 
 ```json
 {
   "mcpServers": {
     "casewright": {
       "command": "node",
-      "args": ["/absolute/path/to/Casewright-Studio/src/mcp.js"]
+      "args": ["/absolute/path/to/Casewright-Studio/dist/build/src/mcp.js"]
     }
   }
 }

@@ -1,3 +1,5 @@
+import type { Page, Locator, expect as playwrightExpect } from '@playwright/test';
+import type AxeBuilder from '@axe-core/playwright';
 import { configuredSecrets, sensitiveWorkflowValue, checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
 
 // The compiler consumes JSON data only. Approval is checked by the caller.
@@ -24,13 +26,79 @@ export const roles = Object.freeze([
   'region',
   'paragraph',
   'searchbox',
-]);
+] as const);
+
+type Role = typeof roles[number];
+type Container = { role: Role; hasText: string };
+export type PlanLocator = {
+  name: string;
+  container?: Container;
+  position?: 'first' | number;
+} & ({ by: 'role'; role: Role } | { by: 'label' | 'text' | 'testId'; role?: never });
+
+type Action = keyof typeof operations;
+type Provenance = {
+  sessionId: string;
+  environment: string;
+  action: Exclude<Action, 'request' | 'noRequest' | 'accessibility' | 'screenshot'>;
+  target: Role | 'page' | 'label' | 'text' | 'testId';
+  targetId: number;
+};
+type Located = { locator: PlanLocator; provenance?: Provenance };
+type Parameterized = { value: string; parameter?: string };
+const httpMethods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
+type RequestCheck = { method: typeof httpMethods[number]; path: string } & (
+  | { action: 'request'; status: number }
+  | { action: 'noRequest' }
+);
+type Interaction = Located & (
+  | { action: 'click' | 'rightClick' | 'shiftClick' | 'dblclick' | 'hover' | 'check' | 'uncheck' }
+  | { action: 'press' | 'setInputFiles'; value: string }
+  | ({ action: 'fill' | 'selectOption' } & Parameterized)
+);
+export type Assertion =
+  | RequestCheck
+  | { action: 'url'; path: string; provenance?: Provenance }
+  | { action: 'accessibility'; locator?: PlanLocator }
+  | { action: 'screenshot'; value: string; locator?: PlanLocator }
+  | (Located & { action: 'visible' | 'hidden' | 'checked' | 'unchecked' | 'empty' })
+  | (Located & Parameterized & { action: 'text' | 'value' | 'count' | 'notText' | 'notValue' | 'notCount' });
+
+type Row = { name: string; values: Record<string, string> };
+// Allow shared consumers to read absent fields while keeping them invalid on that action.
+type StepFields = 'locator' | 'value' | 'parameter' | 'path' | 'method' | 'provenance' | 'status';
+type WithAbsentFields<T> = T extends unknown ? T & Partial<Record<Exclude<StepFields, keyof T>, never>> : never;
+export type Step = WithAbsentFields<Interaction | Assertion>;
+
+export interface Plan {
+  title: string;
+  url: string;
+  steps: Step[];
+  rows?: Row[];
+  loginStatePath?: string;
+}
+type Baselines = Record<string, string>;
+export interface CompileOptions {
+  allowRedacted?: boolean;
+  observeDemo?: boolean;
+  studioRun?: boolean;
+  originalValues?: boolean;
+  baselines?: Baselines;
+}
+
+interface Operation {
+  method?: string;
+  options?: { button: string } | { modifiers: string[] };
+  value?: boolean;
+  assertion?: boolean;
+  negate?: boolean;
+}
 
 export const requestTimeout = 4000;
 const keys = ['Enter', 'Escape', 'Tab', 'Space', 'ArrowDown', 'ArrowUp'];
 const modifiers = ['Alt', 'Control', 'ControlOrMeta', 'Meta', 'Shift'];
 
-export function supportedKey(value) {
+export function supportedKey(value: string) {
   const parts = value.split('+');
   const key = parts.pop();
   if (!parts.length) return keys.includes(key);
@@ -69,11 +137,15 @@ const operations = {
 };
 
 // Read discriminators and list entries without invoking property getters.
-function ownValue(input, key) {
+function hasField(input: unknown, key: string) {
+  return Object.hasOwn((input ?? {}) as object, key);
+}
+
+function ownValue(input: unknown, key: PropertyKey): unknown {
   return Object.getOwnPropertyDescriptor(input ?? {}, key)?.value;
 }
 
-function object(input, label, fields) {
+function object(input: unknown, label: string, fields: string[]): asserts input is Record<string, unknown> {
   if (
     !input ||
     typeof input !== 'object' ||
@@ -83,7 +155,7 @@ function object(input, label, fields) {
   }
   for (const key of Reflect.ownKeys(input)) {
     const descriptor = Object.getOwnPropertyDescriptor(input, key);
-    if (!fields.includes(key) || !Object.hasOwn(descriptor, 'value')) {
+    if (typeof key !== 'string' || !fields.includes(key) || !Object.hasOwn(descriptor, 'value')) {
       throw new Error(`${label} has an unsupported field. Allowed fields: ${fields.join(', ')}.`);
     }
   }
@@ -92,7 +164,7 @@ function object(input, label, fields) {
   }
 }
 
-function string(input, label, { empty = false, max = 512, allowRedacted = false } = {}) {
+function string(input: unknown, label: string, { empty = false, max = 512, allowRedacted = false } = {}) {
   if (typeof input !== 'string' || (!empty && !input.trim())) {
     throw new Error(`${label} must be a ${empty ? 'string' : 'nonblank string'}.`);
   }
@@ -106,7 +178,7 @@ function string(input, label, { empty = false, max = 512, allowRedacted = false 
   return input;
 }
 
-export function validateUrl(input) {
+export function validateUrl(input: unknown) {
   if (input === '/demo') return input;
   const url = string(input, 'URL');
   const authority = /^https?:\/\/([^/]+)/i.exec(url)?.[1];
@@ -119,43 +191,51 @@ export function validateUrl(input) {
   return url;
 }
 
-export function validateContainer(input) {
+function includes<T>(values: readonly T[], value: unknown): value is T {
+  return (values as readonly unknown[]).includes(value);
+}
+
+function isAction(value: unknown): value is Action {
+  return typeof value === 'string' && Object.hasOwn(operations, value);
+}
+
+export function validateContainer(input: unknown): Container {
   object(input, 'Container', ['role', 'hasText']);
-  const { role, hasText } = input;
-  if (!roles.includes(role)) throw new Error('Choose a supported container role.');
-  string(hasText, 'Container text');
+  const { role } = input;
+  if (!includes(roles, role)) throw new Error('Choose a supported container role.');
+  const hasText = string(input.hasText, 'Container text');
   if (sensitive('', hasText.trim()) || hasCredential(hasText))
     throw new Error('Use synthetic container text without secrets.');
   return { role, hasText };
 }
 
-export function validateLocator(input, allowRedacted = false) {
+export function validateLocator(input: unknown, allowRedacted = false): PlanLocator {
   const byRole = ownValue(input, 'by') === 'role';
   const fields = byRole ? ['by', 'role', 'name'] : ['by', 'name'];
-  const scoped = Object.hasOwn(input ?? {}, 'container');
+  const scoped = hasField(input, 'container');
   if (scoped) fields.push('container');
-  const positioned = Object.hasOwn(input ?? {}, 'position');
+  const positioned = hasField(input, 'position');
   if (positioned) fields.push('position');
   object(input, 'Locator', fields);
   const { by, name } = input;
   string(name, 'Locator name', { allowRedacted, empty: byRole && name === '' });
-  const locator = byRole ? { by, role: input.role, name } : { by, name };
+  const locator: Record<string, unknown> = byRole ? { by, role: input.role, name } : { by, name };
   if (scoped) locator.container = validateContainer(input.container);
   if (positioned) {
     const position = input.position;
-    if (position !== 'first' && !(Number.isSafeInteger(position) && position >= 0))
+    if (position !== 'first' && !(Number.isSafeInteger(position) && typeof position === 'number' && position >= 0))
       throw new Error('Locator position must be first or a nonnegative safe integer.');
     locator.position = position;
   }
   if (byRole) {
-    if (!roles.includes(input.role)) throw new Error('Choose a supported accessibility role.');
-  } else if (!['label', 'text', 'testId'].includes(by)) {
+    if (!includes(roles, input.role)) throw new Error('Choose a supported accessibility role.');
+  } else if (!includes(['label', 'text', 'testId'], by)) {
     throw new Error('Locate by role, label, text or testId.');
   }
-  return locator;
+  return locator as PlanLocator;
 }
 
-export function recordingEnvironment(start) {
+export function recordingEnvironment(start: string) {
   if (start === '/demo') return start;
   const url = URL.parse(start);
   if (!url || !['http:', 'https:'].includes(url.protocol)) return 'unknown';
@@ -166,45 +246,47 @@ export function recordingEnvironment(start) {
   return url.origin;
 }
 
-function validateProvenance(input) {
+function validateProvenance(input: unknown): Provenance {
   object(input, 'Recording provenance', ['sessionId', 'environment', 'action', 'target', 'targetId']);
   const { sessionId, environment, action, target, targetId } = input;
   if (typeof sessionId !== 'string' ||
       !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(sessionId) ||
       typeof environment !== 'string' || environment.length > 512 ||
       environment !== recordingEnvironment(environment) ||
-      typeof action !== 'string' || !Object.hasOwn(operations, action) || isRequestCheck(action) || action === 'accessibility' || action === 'screenshot' ||
-      (action === 'url' ? target !== 'page' : ![...roles, 'label', 'text', 'testId'].includes(target)) ||
-      !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
+      !isAction(action) || isRequestCheck(action) || action === 'accessibility' || action === 'screenshot' ||
+      (action === 'url' ? target !== 'page' : !includes([...roles, 'label', 'text', 'testId'] as const, target)) ||
+      typeof targetId !== 'number' || !Number.isInteger(targetId) || targetId < 1 || targetId > 80)
     throw new Error('Invalid recording provenance.');
-  return { sessionId, environment, action, target, targetId };
+  return { sessionId, environment, action, target: target as Provenance['target'], targetId };
 }
 
-function validatePath(path) {
-  string(path, 'Path');
-  if (!/^\/(?!\/)[a-zA-Z0-9._~/-]*$/.test(path) ||
-      path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)))
+function validatePath(path: unknown): asserts path is string {
+  const value = string(path, 'Path');
+  if (!/^\/(?!\/)[a-zA-Z0-9._~/-]*$/.test(value) ||
+      value.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)))
     throw new Error('Use a plain path without credentials, sensitive segments, escapes, query or fragment.');
 }
 
-export function validateStep(input, { allowRedacted = false } = {}) {
+export function validateStep(input: unknown, { allowRedacted = false } = {}): Step {
   const action = ownValue(input, 'action');
-  if (typeof action !== 'string' || !Object.hasOwn(operations, action)) {
+  if (!isAction(action)) {
     throw new Error('Choose a supported action or assertion.');
   }
-  const recorded = Object.hasOwn(input, 'provenance');
+  const recorded = hasField(input, 'provenance');
   if (action === 'accessibility' || action === 'screenshot') {
-    const scoped = Object.hasOwn(input, 'locator');
+    const scoped = hasField(input, 'locator');
     const fields = action === 'screenshot' ? ['action', 'value'] : ['action'];
     if (scoped) fields.push('locator');
     object(input, action === 'screenshot' ? 'Screenshot' : 'Accessibility scan', fields);
-    const step = { action };
+    let step: Step;
     if (action === 'screenshot') {
       const name = dataText(input.value, 'Snapshot name', 100);
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]*\.png$/.test(name) ||
           /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name))
         throw new Error('Use a .png filename starting with a letter or digit. Only letters, digits, underscores and hyphens are allowed before .png.');
-      step.value = name;
+      step = { action, value: name };
+    } else {
+      step = { action };
     }
     if (!scoped) return step;
     const locator = validateLocator(input.locator);
@@ -215,7 +297,7 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   if (action === 'url') {
     object(input, 'Page URL check', recorded ? ['action', 'path', 'provenance'] : ['action', 'path']);
     validatePath(input.path);
-    const step = { action, path: input.path };
+    const step: Step = { action, path: input.path };
     if (recorded) step.provenance = validateProvenance(input.provenance);
     return step;
   }
@@ -224,24 +306,25 @@ export function validateStep(input, { allowRedacted = false } = {}) {
     if (action === 'request') fields.push('status');
     object(input, 'Request check', fields);
     const { method, path, status } = input;
-    if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(method))
+    if (!includes(httpMethods, method))
       throw new Error('Choose a supported HTTP method.');
     validatePath(path);
     if (action === 'noRequest') return { action, method, path };
-    if (!Number.isInteger(status) || status < 100 || status > 599)
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599)
       throw new Error('Enter an HTTP status from 100 to 599.');
     return { action, method, path, status };
   }
-  const needsValue = operations[action].value;
+  const operation: Operation = operations[action];
+  const needsValue = operation.value;
   const fields = needsValue ? ['action', 'locator', 'value'] : ['action', 'locator'];
   if (recorded) fields.push('provenance');
-  const marked = Object.hasOwn(input, 'parameter') && needsValue &&
-    (action === 'fill' || action === 'selectOption' || operations[action].assertion);
+  const marked = hasField(input, 'parameter') && needsValue &&
+    (action === 'fill' || action === 'selectOption' || operation.assertion);
   if (marked) fields.push('parameter');
   object(input, 'Step', fields);
-  const step = { action, locator: validateLocator(input.locator, allowRedacted) };
+  const step: Located & { action: typeof action; value?: string; parameter?: string } = { action, locator: validateLocator(input.locator, allowRedacted) };
   if (recorded) step.provenance = validateProvenance(input.provenance);
-  if (!needsValue) return step;
+  if (!needsValue) return step as Step;
 
   const value = string(input.value, 'Value', { allowRedacted, empty: ['fill', 'value', 'notValue'].includes(action) });
   if (marked) {
@@ -255,7 +338,7 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   }
   if (action === 'setInputFiles' && !/^(?:[0-9]|[1-7][0-9]|80)$/.test(value))
     throw new Error('Enter a synthetic file count from 0 to 80.');
-  if (operations[action].method === 'toHaveCount') {
+  if (operation.method === 'toHaveCount') {
     if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
       throw new Error('Count must be a nonnegative safe integer written as decimal digits.');
     }
@@ -263,18 +346,18 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   } else {
     step.value = value;
   }
-  return step;
+  return step as Step;
 }
 
-export function isAssertion(step) {
-  return Boolean(operations[step.action].assertion);
+export function isAssertion(step: Step): step is Step & Assertion {
+  return Boolean((operations[step.action] as Operation).assertion);
 }
 
-export function expectedOutcome(plan) {
+export function expectedOutcome(plan: Pick<Plan, 'steps'>) {
   return plan.steps.filter(isAssertion);
 }
 
-function dataText(input, label, max, empty = false) {
+function dataText(input: unknown, label: string, max: number, empty = false) {
   const value = string(input, label, { max, empty });
   checkSecret(label, value);
   if (sensitiveWorkflowValue(value))
@@ -283,15 +366,15 @@ function dataText(input, label, max, empty = false) {
 }
 
 // Steps have already passed validateStep. Bind by name so reordering keeps each column intact.
-export function validateRows(steps, rows) {
-  const parameters = steps.filter(step => step.parameter);
+export function validateRows(steps: Step[], rows: unknown): Row[] {
+  const parameters = steps.filter(hasParameter);
   const names = parameters.map(step => step.parameter);
   if (new Set(names.map(name => name.toLowerCase())).size !== names.length)
     throw new Error('Use a unique name for each parameter.');
   if (!Array.isArray(rows) || rows.length > 100 || (rows.length && !names.length))
     throw new Error('Use up to 100 rows with at least one parameter.');
   const seen = new Set();
-  const result = [];
+  const result: Row[] = [];
   for (let i = 0; i < rows.length; i++) {
     try {
       const row = ownValue(rows, i);
@@ -299,9 +382,10 @@ export function validateRows(steps, rows) {
       const name = dataText(row.name, 'Row name', 80).trim();
       if (seen.has(name.toLowerCase())) throw new Error('Use a unique row name.');
       seen.add(name.toLowerCase());
-      object(row.values, 'Row values', names);
+      const cells = row.values;
+      object(cells, 'Row values', names);
       const values = Object.fromEntries(parameters.map(step => {
-        const value = validateStep({ ...step, value: row.values[step.parameter] }).value;
+        const value = validateStep({ ...step, value: cells[step.parameter] }).value;
         return [step.parameter, value];
       }));
       result.push({ name, values });
@@ -312,9 +396,9 @@ export function validateRows(steps, rows) {
   return result;
 }
 
-export function validatePlan(input, { allowRedacted = false } = {}) {
-  const hasRows = Object.hasOwn(input ?? {}, 'rows');
-  const hasLoginState = Object.hasOwn(input ?? {}, 'loginStatePath');
+export function validatePlan(input: unknown, { allowRedacted = false } = {}): Plan {
+  const hasRows = hasField(input, 'rows');
+  const hasLoginState = hasField(input, 'loginStatePath');
   const fields = ['title', 'url', 'steps'];
   if (hasRows) fields.push('rows');
   if (hasLoginState) fields.push('loginStatePath');
@@ -333,7 +417,7 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
   if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 80) {
     throw new Error('A plan needs 1 to 80 steps.');
   }
-  const steps = [];
+  const steps: Step[] = [];
   const snapshots = new Set();
   for (let i = 0; i < input.steps.length; i++) {
     try {
@@ -352,18 +436,18 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
     throw new Error('End the plan with an assertion that checks the expected outcome.');
   }
   const rows = validateRows(steps, hasRows ? input.rows : []);
-  const plan = { title, url, steps };
+  const plan: Plan = { title, url, steps };
   if (rows.length) plan.rows = rows;
-  if (hasLoginState) plan.loginStatePath = input.loginStatePath;
+  if (hasLoginState) plan.loginStatePath = input.loginStatePath as string;
   return plan;
 }
 
 // Keep user text inside quoted TypeScript literals, even when it contains line separators.
-function quote(value) {
+function quote(value: unknown) {
   return JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 }
 
-function compileLocator({ by, role, name, container }) {
+function compileLocator({ by, role, name, container }: PlanLocator) {
   const root = container
     ? `page.getByRole(${quote(container.role)}).filter({ hasText: ${quote(container.hasText)} })`
     : 'page';
@@ -381,8 +465,8 @@ function compileLocator({ by, role, name, container }) {
   }
 }
 
-function stepArguments(action, value) {
-  const operation = operations[action];
+function stepArguments(action: Action, value?: string) {
+  const operation: Operation = operations[action];
   if (operation.options) return [operation.options];
   // A string passed directly to setInputFiles would read a local path.
   if (action === 'setInputFiles') {
@@ -393,11 +477,11 @@ function stepArguments(action, value) {
   return operation.value ? [operation.method === 'toHaveCount' ? Number(value) : value] : [];
 }
 
-function compileStep({ action, locator, value, path }, baselines) {
+function compileStep({ action, locator, value, path }: Step, baselines?: Baselines) {
   if (action === 'url') return `  await expect(page).toHaveURL(url => url.pathname === ${quote(path)});`;
   if (action === 'accessibility' && !locator)
     return '  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);';
-  const operation = operations[action];
+  const operation: Operation = operations[action];
   const position = locator?.position;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
   const target = locator ? compileLocator(locator) + suffix : 'page';
@@ -419,27 +503,31 @@ function compileStep({ action, locator, value, path }, baselines) {
   const receiver = operation.assertion ? `expect(${target})` : target;
   const args = stepArguments(action, value);
   const argument = action === 'setInputFiles'
-    ? '[' + args[0].map(({ name, mimeType, buffer }) =>
+    ? '[' + (args[0] as Array<{ name: string; mimeType: string; buffer: Buffer }>).map(({ name, mimeType, buffer }) =>
         `{ name: ${quote(name)}, mimeType: ${quote(mimeType)}, buffer: Buffer.from(${quote(buffer.toString())}) }`
       ).join(', ') + ']'
     : args.map(quote).join(', ');
   return `  await ${receiver}${operation.negate ? '.not' : ''}.${operation.method}(${argument});`;
 }
 
-function isRequestCheck(action) {
+function isRequestCheck(action: string): action is RequestCheck['action'] {
   return action === 'request' || action === 'noRequest';
 }
 
 // Arm each consecutive group before its trigger, including initial navigation.
-export function* requestChecks(steps, start) {
+export function* requestChecks(steps: Step[], start: number) {
   for (let i = start; isRequestCheck(steps[i]?.action); i++) yield i;
 }
 
-export function resolveRowSteps(steps, values) {
-  return steps.map(step => step.parameter ? { ...step, value: values[step.parameter] } : step);
+function hasParameter(step: Step): step is WithAbsentFields<Extract<Interaction | Assertion, Parameterized>> & { parameter: string } {
+  return Boolean(step.parameter);
 }
 
-export function compilePlan(input, options) {
+export function resolveRowSteps(steps: Step[], values: Row['values']): Step[] {
+  return steps.map(step => hasParameter(step) ? { ...step, value: values[step.parameter] } : step);
+}
+
+export function compilePlan(input: unknown, options?: CompileOptions): string {
   const { title, url, steps, rows, loginStatePath } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
   const imports = [
@@ -466,10 +554,10 @@ export function compilePlan(input, options) {
   return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');
 }
 
-function compileTest(title, url, steps, observe, baselines) {
-  const lines = [];
+function compileTest(title: string, url: string, steps: Step[], observe: boolean, baselines?: Baselines) {
+  const lines: string[] = [];
   if (observe) lines.push('  const capture = demoObserver(page, test.info());');
-  function emitStep(index, statement, ...cleanup) {
+  function emitStep(index: number, statement: string, ...cleanup: string[]) {
     if (!observe) return lines.push(statement, ...cleanup);
     if (index === -1) return lines.push(statement, ...cleanup, '  await capture(0);');
     // Preserve evidence from a failing step without swallowing its Playwright error.
@@ -525,13 +613,15 @@ function compileTest(title, url, steps, observe, baselines) {
 }
 
 export class AccessibilityFailure extends Error {
-  constructor(violations) {
+  violations: Array<{ rule: string; impact: string; count: number }>;
+
+  constructor(violations: AccessibilityFailure['violations']) {
     super('Accessibility violations: ' + violations.map(v => v.rule).join(', '));
     this.violations = violations;
   }
 }
 
-async function checkAccessibility(builder) {
+async function checkAccessibility(builder: AxeBuilder) {
   const { violations } = await builder.analyze();
   if (!violations.length) return;
   // Keep page markup, selectors and diagnostic text out of local reports.
@@ -543,7 +633,7 @@ async function checkAccessibility(builder) {
 }
 
 // Execute only the same validated operations used by the TypeScript compiler.
-export async function performStep(page, expect, input) {
+export async function performStep(page: Page, expect: typeof playwrightExpect, input: unknown) {
   const { action, locator, value, path } = validateStep(input, { allowRedacted: true });
   if (action === 'url') return expect(page).toHaveURL(url => url.pathname === path);
   if (action === 'accessibility') {
@@ -562,13 +652,16 @@ export async function performStep(page, expect, input) {
     return;
   }
   const target = locator ? resolveLocator(page, locator) : page;
-  const operation = operations[action];
+  const operation: Operation = operations[action];
   const receiver = operation.assertion ? expect(target) : target;
   const args = stepArguments(action, value);
-  await (operation.negate ? receiver.not : receiver)[operation.method](...args);
+  // Only the fixed operation table supplies method names and negation.
+  type Methods = Record<string, (...args: unknown[]) => Promise<void>>;
+  const methods = receiver as unknown as Methods & { not: Methods };
+  await (operation.negate ? methods.not : methods)[operation.method](...args);
 }
 
-export function resolveLocator(page, locator) {
+export function resolveLocator(page: Page, locator: PlanLocator): Locator {
   const { by, role, name, container } = locator;
   const root = container ? page.getByRole(container.role).filter({ hasText: container.hasText }) : page;
   const base = by === 'role' ? root.getByRole(role, name ? { name, exact: true } : {})

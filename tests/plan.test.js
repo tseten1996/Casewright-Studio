@@ -211,11 +211,13 @@ test('quotes untrusted source-like text as string literals, never as instruction
 
 test('empty and unchecked steps use matching assertions in the local runner', async () => {
   const calls = [];
-  const page = { getByTestId: name => name };
-  const expect = target => ({
+  const page = /** @type {import('@playwright/test').Page} */ (/** @type {unknown} */ ({
+    getByTestId: name => name,
+  }));
+  const expect = /** @type {typeof import('@playwright/test').expect} */ (/** @type {unknown} */ (target => ({
     toBeEmpty: () => calls.push(['empty', target]),
     not: { toBeChecked: () => calls.push(['unchecked', target]) },
-  });
+  })));
   await performStep(page, expect, { action: 'empty', locator: { by: 'testId', name: 'field' } });
   await performStep(page, expect, { action: 'unchecked', locator: { by: 'testId', name: 'box' } });
   assert.deepEqual(calls, [['empty', 'field'], ['unchecked', 'box']]);
@@ -230,7 +232,9 @@ test('untrusted plans cannot inject locator suffixes or invalid indices', () => 
 test('local execution applies the recorded position before pressing a shortcut', async () => {
   const calls = [];
   const target = index => ({ press: key => calls.push([index, key]) });
-  const page = { getByTestId: () => ({ first: () => target('first'), nth: target }) };
+  const page = /** @type {import('@playwright/test').Page} */ (/** @type {unknown} */ ({
+    getByTestId: () => ({ first: () => target('first'), nth: target }),
+  }));
   for (const position of ['first', 0, 2]) {
     await performStep(page, null, {
       action: 'press', locator: { by: 'testId', name: 'field', position }, value: 'ControlOrMeta+a',
