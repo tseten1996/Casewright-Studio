@@ -59,6 +59,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const traces = traceStore(temporary);
   let projects;
   const approvals = new Map();
+  const savedReviews = new Map();
   const repairs = new Map();
   let running = false;
   let active;
@@ -126,6 +127,59 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      async function savePlans(plans, approval) {
+        plans.forEach(plan => checkSaveData(plan));
+        const codes = plans.map(plan => compilePlan(plan));
+        const binding = hash([data.workflows, plans]);
+        if (path === '/api/spec-path') {
+          const target = await destination(data.folder, plans.map(plan => plan.title));
+          const { paths } = target;
+          if (target.conflicts?.some(Boolean))
+            return send({ paths, conflicts: target.conflicts });
+          const code = codes[0];
+          let diff;
+          if (target.existing) {
+            const { text } = target.existing;
+            checkSecret('Existing spec', text);
+            diff = text === code ? 'No changes. The saved spec matches the approved version.'
+              : createTwoFilesPatch('Saved spec', 'Approved spec', text, code, '', '', { maxEditLength: 2000 });
+            if (!diff) fail('Too many changes to review safely. Choose another destination.');
+          }
+          const confirmation = randomUUID();
+          const review = { target, confirmation, binding };
+          if (approval) approval.save = review;
+          else {
+            if (savedReviews.size >= 16) savedReviews.delete(savedReviews.keys().next().value);
+            savedReviews.set(confirmation, review);
+          }
+          const { createProject, canInitGit, files, testsId } = target.setup;
+          return send({ path: paths[0], paths, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
+        }
+        const pending = approval ? approval.save : savedReviews.get(data.confirmation);
+        if (!pending || pending.binding !== binding || data.confirm !== true || data.confirmation !== pending.confirmation ||
+            (pending.target.setup.createProject && data.createProject !== true) ||
+            (data.initGit === true && !pending.target.setup.canInitGit))
+          fail('Review and confirm the destination again.', 403);
+        if (Boolean(pending.target.existing) !== (data.replace === true))
+          fail('Review and confirm replacement of the existing spec.', 409);
+        if (approval) delete approval.save;
+        else savedReviews.delete(data.confirmation);
+        await saveSpec(pending.target, codes, base, data.initGit === true);
+        return send({ path: pending.target.paths[0] });
+      }
+      if (path === '/api/save-choices') {
+        projects ??= openProjects(projectFile);
+        return send(projects.saveChoices());
+      }
+      if (['/api/spec-path', '/api/save-spec', '/api/folders'].includes(path) && data.workflows !== undefined) {
+        if (!Array.isArray(data.workflows) || !data.workflows.length || data.workflows.length > 64 ||
+            data.workflows.some(ref => !ref || typeof ref !== 'object'))
+          fail('Choose between 1 and 64 approved workflows.');
+        projects ??= openProjects(projectFile);
+        const plans = data.workflows.map(ref => projects.approvedPlan(ref));
+        if (path === '/api/folders') return send(await listFolders(data.folder));
+        return await savePlans(plans);
+      }
       if (path === '/api/knowledge/list' || path === '/api/knowledge/read') {
         projects ??= openProjects(projectFile);
         return send(path === '/api/knowledge/list' ? projects.listKnowledge() : projects.readKnowledge(data));
@@ -247,34 +301,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         approval.savedWorkflow = saved;
         return send(saved);
       }
-      if (path === '/api/spec-path' || path === '/api/save-spec') {
-        checkSaveData(plan);
-        if (path === '/api/spec-path') {
-          const target = await destination(data.folder, plan.title);
-          let diff;
-          if (target.existing) {
-            const { text } = target.existing;
-            checkSecret('Existing spec', text);
-            diff = text === code ? 'No changes. The saved spec matches the approved version.'
-              : createTwoFilesPatch('Saved spec', 'Approved spec', text, code, '', '', { maxEditLength: 2000 });
-            if (!diff) fail('Too many changes to review safely. Choose another destination.');
-          }
-          const confirmation = randomUUID();
-          approval.save = { target, confirmation };
-          const { createProject, canInitGit, files, testsId } = target.setup;
-          return send({ path: target.path, confirmation, diff, createProject, canInitGit, files, createTests: !testsId });
-        }
-        const pending = approval.save;
-        if (!pending || data.confirm !== true || data.confirmation !== pending.confirmation ||
-            (pending.target.setup.createProject && data.createProject !== true) ||
-            (data.initGit === true && !pending.target.setup.canInitGit))
-          fail('Review and confirm the destination again.', 403);
-        if (Boolean(pending.target.existing) !== (data.replace === true))
-          fail('Review and confirm replacement of the existing spec.', 409);
-        delete approval.save;
-        await saveSpec(pending.target, code, base, data.initGit === true);
-        return send({ path: pending.target.path });
-      }
+      if (path === '/api/spec-path' || path === '/api/save-spec')
+        return await savePlans([plan], approval);
       // Only this approval can save or update its workflow version.
       async function lookupHistory(demo) {
         const history = await githubHistory(demo);

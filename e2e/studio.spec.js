@@ -1045,3 +1045,49 @@ test('a reviewed redaction marker skips traces on passing and failing builds', a
     await expect(page.locator('.snapshots')).toHaveCount(0);
   }
 });
+
+test('save approved workflows together, cancel, and review a conflict separately', async ({ page }) => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), 'suite-'));
+  try {
+    const titles = ['Suite alpha', 'Suite beta'];
+    const specs = [];
+    for (const title of titles) {
+      await page.goto('/');
+      await page.locator('#name').fill(title);
+      await approve(page);
+      specs.push(await download(page, 'Export test'));
+      await page.locator('#save-knowledge').click();
+      await page.getByRole('button', { name: 'Save workflow' }).click();
+      await expect(page.locator('#save-knowledge')).toBeHidden();
+    }
+    const paths = ['suite-alpha', 'suite-beta'].map(name => join(folder, 'tests', name + '.spec.ts'));
+    async function review() {
+      await page.locator('#save-suite').click();
+      for (const title of titles) await page.getByRole('checkbox', { name: new RegExp(title) }).check();
+      await page.getByRole('button', { name: 'Choose folder' }).click();
+      await page.getByLabel('Destination folder').fill(folder);
+      await page.locator('#submit').click();
+      for (const path of paths) await expect(page.locator('#content')).toContainText(path);
+    }
+    await review();
+    await page.locator('#cancel').click();
+    expect(await readdir(folder)).toEqual([]);
+    await review();
+    await page.locator('#submit').click();
+    await expect(page.locator('#dialog')).toBeHidden();
+    for (const [i, path] of paths.entries()) expect(await readFile(path, 'utf8')).toBe(specs[i]);
+    await unlink(paths[1]);
+    await writeFile(paths[0], '// old');
+    await review();
+    await page.getByRole('radio').check();
+    await page.getByRole('button', { name: 'Review update' }).click();
+    await page.locator('#submit').click();
+    await expect(page.locator('#spec-diff')).toContainText('// old');
+    await page.getByRole('button', { name: 'Replace spec' }).click();
+    await expect(page.locator('#dialog')).toBeHidden();
+    expect(await readFile(paths[0], 'utf8')).toBe(specs[0]);
+    expect(await readdir(join(folder, 'tests'))).toEqual(['suite-alpha.spec.ts']);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

@@ -33,12 +33,18 @@ export async function listFolders(folder = homedir()) {
   return { directory, parent: dirname(directory), children };
 }
 
-export async function destination(folder, title) {
+export async function destination(folder, titles) {
   const { directory, info } = await checkedDirectory(folder);
-  const name = fileName(title) + '.spec.ts';
+  const names = titles.map(title => fileName(title) + '.spec.ts');
+  if (new Set(names).size !== names.length)
+    throw new Error('Selected workflows have the same spec filename. Rename one and approve it again.');
   const setup = await project.inspect(directory);
-  const target = { directory, setup, name, path: join(directory, 'tests', name), dev: String(info.dev), ino: String(info.ino) };
-  if (setup.testsId) target.existing = await writer(target, { review: true });
+  const target = { directory, setup, names, paths: names.map(name => join(directory, 'tests', name)), dev: String(info.dev), ino: String(info.ino) };
+  if (setup.testsId) {
+    const result = await writer(target, { review: true });
+    if (names.length === 1) target.existing = result;
+    else target.conflicts = result;
+  }
   return target;
 }
 
