@@ -960,6 +960,63 @@ test('request results show saved titles as text and clear on a new search', asyn
   await expect(results).toHaveText('No knowledge-base workflows matched.');
 });
 
+for (const action of ['Open', 'Delete']) {
+  projectTest(action + ' project keeps keyboard focus after a late workflow refresh', async ({ page }) => {
+    await page.goto('/');
+    const activate = async target => {
+      await tabTo(page, target);
+      await page.keyboard.press('Enter');
+    };
+    await expect(page.locator('#save-revision')).toBeEnabled();
+    await activate(page.locator('#save-revision'));
+    await activate(page.getByRole('button', { name: 'Create project' }));
+    const entry = page.locator('#workflow-list button');
+    await activate(entry);
+    await expect(page.getByRole('button', { name: 'Open project' })).toBeEnabled();
+    if (action === 'Delete') {
+      await activate(page.locator('#project-delete'));
+      await tabTo(page, page.getByRole('checkbox'));
+      await page.keyboard.press('Space');
+    }
+    // Deliver the refreshed list only after native dialog focus restoration.
+    await page.locator('#dialog').evaluate(dialog => {
+      dialog.addEventListener('close', () => dialog.dataset.closed = 'true', { once: true });
+    });
+    await page.route('**/api/projects/list', async route => {
+      await page.locator('#dialog[data-closed]').waitFor({ state: 'attached' });
+      await route.continue();
+    });
+    const previous = await entry.elementHandle();
+    await activate(page.getByRole('button', { name: action + ' project', exact: true }));
+    await expect.poll(() => previous.evaluate(el => el.isConnected)).toBe(false);
+    await expect(action === 'Delete' ? page.locator('#projects') : entry).toBeFocused();
+  });
+}
+
+projectTest('request keyboard focus and distinct delete buttons', async ({ page }) => {
+  await page.goto('/');
+  const input = page.locator('#request');
+  await tabTo(page, input, true);
+  for (const text of ['Review invoices', 'Review orders']) {
+    await page.keyboard.type(text);
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#send-request')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#request-status')).toContainText(text);
+    await expect(input).toBeFocused();
+  }
+  const summary = page.locator('#saved-requests summary');
+  await tabTo(page, summary);
+  await page.keyboard.press('Enter');
+  const remove = page.getByRole('button', { name: /Delete request.*Review invoices/ });
+  await tabTo(page, remove);
+  page.once('dialog', dialog => dialog.accept());
+  await page.keyboard.press('Enter');
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Delete request.*Review orders/ })).toBeVisible();
+  await expect(summary).toBeFocused();
+});
+
 projectTest('saved workflows show literal titles and open the selected project for review only', async ({ page }) => {
   await page.route('**/api/projects/list', async route => {
     const response = await route.fetch();

@@ -12,6 +12,8 @@ Issue #110 covers the Studio workspace. The audit used Chromium, Playwright keyb
 | Export and save | Verified a keyboard download and knowledge base save. Folder review focuses the confirmation heading. Scrollable diffs and project previews are keyboard reachable. Saving a workflow returns focus to Knowledge base. |
 | Run | The two Run buttons now identify the healthy or faulty build. A sample run focuses the named results region as the trigger becomes disabled. Local runs keep the separate authorization prompt and offer Cancel run. |
 | Review saved work | Checked keyboard access to the saved workflow, version details and spec link. Project and workflow updates announce short summaries separately from the full preview. |
+| Saved project refresh | Checked opening and deleting a project with Enter when the list updates after the dialog closes. Focus follows the same entry or returns to Projects after deletion. |
+| Test requests | Submitting returns focus to the request field. Each Delete request button identifies the request by number and text. Confirming deletion moves focus to the Saved requests summary. |
 | Dialogs and notifications | Native modal dialogs isolate the background. Tab and Shift+Tab wrap within the active dialog. Escape returns to the opener. Replaced or hidden controls use a related focus target. Notifications wait for the workspace to become active again. |
 
 ## Repeat the checks

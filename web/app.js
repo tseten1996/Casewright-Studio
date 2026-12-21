@@ -133,8 +133,10 @@ async function refreshRequests() {
       remove.type = 'button';
       remove.className = 'soft';
       remove.textContent = 'Delete request';
+      remove.setAttribute('aria-label', 'Delete request ' + request.id + ': ' + request.body);
       remove.onclick = async () => {
         if (!confirm('Delete this saved request? This cannot be undone.')) return;
+        savedRequests.querySelector('summary').focus();
         remove.disabled = true;
         try {
           await api('/api/requests/delete', request);
@@ -158,9 +160,9 @@ $('request-form').onsubmit = async (event) => {
   if ($('send-request').disabled) return;
   clearRequestResult();
   const text = requestInput.value.trim();
+  requestInput.focus();
   if (!text) {
     requestStatus.textContent = 'Enter a request before submitting.';
-    requestInput.focus();
     return;
   }
   $('send-request').disabled = true;
@@ -1150,15 +1152,28 @@ let listRequest = 0;
 async function refreshWorkflows() {
   const current = ++listRequest;
   const list = $('workflow-list');
+  function replaceList(content) {
+    // Check focus at render time so a delayed response cannot pull the user back.
+    const active = document.activeElement;
+    const focused = list.contains(active);
+    const opener = list.contains(returnFocus);
+    list.replaceChildren(content);
+    function replacement(button) {
+      return [...list.children].find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
+    }
+    if (opener) returnFocus = replacement(returnFocus);
+    if (focused) replacement(active).focus();
+  }
   try {
     const [{ projects }, versions] = await Promise.all([
       api('/api/projects/list', {}), api('/api/knowledge/list', {}),
     ]);
     if (current !== listRequest) return;
     const rows = document.createDocumentFragment();
-    function add({ title, issue }, status, review) {
+    function add(source, { id, title, issue }, status, review) {
       const button = document.createElement('button');
       button.type = 'button';
+      button.dataset.workflow = source + ':' + id;
       button.onclick = review;
       const name = document.createElement('strong');
       name.textContent = title;
@@ -1170,17 +1185,17 @@ async function refreshWorkflows() {
       rows.append(button);
     }
     for (const project of projects)
-      add(project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
+      add('project', project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
     // The knowledge list is newest first, including older versions for the dialog.
     const seen = new Set();
     for (const entry of versions) {
       if (seen.has(entry.id)) continue;
       seen.add(entry.id);
-      add(entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
+      add('knowledge', entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
     }
-    list.replaceChildren(rows.childElementCount ? rows : 'No saved workflows yet.');
+    replaceList(rows.childElementCount ? rows : 'No saved workflows yet.');
   } catch {
-    if (current === listRequest) list.textContent = 'Could not load saved workflows.';
+    if (current === listRequest) replaceList('Could not load saved workflows.');
   }
 }
 $('save').onclick = () => {
