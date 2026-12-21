@@ -196,6 +196,10 @@ export function openProjects(file = defaultFile) {
     throw error;
   }
 
+  function deleteAllBaselines() {
+    db.exec('DELETE FROM baselines');
+  }
+
   function deleteBaselines(digest) {
     db.prepare('DELETE FROM baselines WHERE plan = ?').run(digest);
   }
@@ -234,7 +238,7 @@ export function openProjects(file = defaultFile) {
     if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
       fail('Unknown project action.', 404);
     if (action === 'list') {
-      return { projects: summaries(`SELECT ${fields}, content -> 'issue' AS issue FROM revisions AS r
+      return { projects: summaries(`SELECT ${fields}, CASE WHEN json_valid(content) THEN content -> 'issue' END AS issue FROM revisions AS r
         WHERE revision = (SELECT max(revision) FROM revisions WHERE id = r.id)
         ORDER BY saved DESC, id`) };
     }
@@ -252,8 +256,12 @@ export function openProjects(file = defaultFile) {
         fail('Project changed or was deleted. Save a copy or reopen Projects.', 409);
       let result;
       if (action === 'delete') {
-        for (const { content } of db.prepare('SELECT content FROM revisions WHERE id = ?').iterate(id))
-          deleteBaselines(specRevision(JSON.stringify(JSON.parse(content).plan)));
+        // A damaged revision must not block deletion or expose its contents in an error.
+        const revisions = db.prepare('SELECT content FROM revisions WHERE id = ? AND json_valid(content)');
+        for (const { content } of revisions.iterate(id)) {
+          const plan = JSON.parse(content)?.plan;
+          if (plan) deleteBaselines(specRevision(JSON.stringify(plan)));
+        }
         db.prepare('DELETE FROM revisions WHERE id = ?').run(id);
         result = { deleted: true };
       } else {
@@ -454,5 +462,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { saveBaseline, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

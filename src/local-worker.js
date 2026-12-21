@@ -183,6 +183,8 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     }
     return { passed: true, message: 'All local application steps passed.' };
   } catch (error) {
+    if (error.message === 'Screenshot did not stabilize.')
+      message = 'Step ' + step + ' failed. Screenshot did not stabilize.';
     if (error.message === 'Screenshot differs from baseline.')
       message = 'Step ' + step + ' failed. Screenshot differs from baseline.';
     if (!browser && !blocked) message = launchError('chromium', error.message);
@@ -209,7 +211,9 @@ process.on('message', async data => {
   const report = { requests: [], omitted: 0 };
   const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);
   if (process.connected) {
-    process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
-    process.disconnect();
+    // A review PNG can exceed the IPC buffer. Drain the write before closing.
+    process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' }, () => {
+      if (process.connected) process.disconnect();
+    });
   }
 });

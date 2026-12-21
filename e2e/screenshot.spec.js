@@ -34,4 +34,15 @@ test('review a page screenshot and scope it to an element before export', async 
   await page.locator('#delete-baselines').click();
   await page.locator('#submit').click();
   await expect(report).toBeEmpty();
+  await run.click();
+  await report.getByRole('button', { name: 'Save baseline' }).click();
+  await expect(report).toContainText('Baseline saved locally');
+  await page.locator('#projects').click();
+  await page.getByRole('button', { name: 'Delete all local baselines…' }).click();
+  await page.getByLabel(/Permanently delete screenshot baselines/).check();
+  await page.locator('#submit').click();
+  await expect(report).toBeEmpty();
+  await run.click();
+  await expect(report.getByRole('img')).toBeVisible();
+  await report.getByText('Cancel', { exact: true }).click();
 });

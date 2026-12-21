@@ -1021,6 +1021,10 @@ test('only a reviewed capture from an approved run becomes a baseline', async t 
   await post('/api/run', { plan }, 403);
   const { code, token } = await post('/api/approve', { plan, reviewed: true });
   assert.ok(code.includes('expect(page).toHaveScreenshot("drivers.png")'));
+  for (const route of ['/api/run', '/api/compare']) {
+    const { error } = await post(route, { plan, token, faulty: true }, 400);
+    assert.match(error, /Run Healthy first/);
+  }
   const run = () => post('/api/run', { plan, token });
   const decision = (id, action, confirm, status) =>
     post('/api/baseline', { plan, token, id, action, confirm }, status);
@@ -1039,6 +1043,15 @@ test('only a reviewed capture from an approved run becomes a baseline', async t 
   assert.equal(difference.review, undefined);
   const project = await post('/api/projects/save', { plan, token, requirement: '', notes: '' });
   await post('/api/projects/delete', { id: project.id, base: project.revision });
+  const unsaved = await run();
+  await decision(unsaved.review.id, 'save', true);
+  const edited = await post('/api/projects/save', {
+    plan: { ...plan, title: 'Edited' }, requirement: '', notes: '',
+  });
+  await post('/api/projects/delete', { id: edited.id, base: edited.revision });
+  await post('/api/projects/delete-baselines', {}, 403);
+  assert.equal((await run()).passed, true);
+  await post('/api/projects/delete-baselines', { confirm: true });
   assert.ok((await run()).review);
   plan.steps[0].value = 'other.png';
   await post('/api/run', { plan, token }, 403);
@@ -1073,4 +1086,39 @@ test('configured local screenshots require destination confirmation and isolate 
   assert.ok((await run('mobile')).review);
   await post('/api/baseline', { plan, token, action: 'delete', confirm: true });
   assert.ok((await run()).review);
+});
+
+test('large local captures survive worker shutdown and settle before comparison', async t => {
+  let delay = 0;
+  const app = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    res.end(`<canvas width="900" height="600"></canvas><script>
+      setTimeout(() => {
+        const ctx = document.querySelector('canvas').getContext('2d');
+        const pixels = ctx.createImageData(900, 600);
+        let seed = 123;
+        for (let i = 0; i < pixels.data.length; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          pixels.data[i] = i % 4 === 3 ? 255 : seed >>> 24;
+        }
+        ctx.putImageData(pixels, 0, 0);
+      }, ${delay});
+    </script>`);
+  }).listen(0, '127.0.0.1');
+  await once(app, 'listening');
+  t.after(() => app.close());
+  const url = 'http://127.0.0.1:' + app.address().port;
+  const { post } = await workspace(t, url);
+  const plan = { title: 'Canvas', url, steps: [{ action: 'screenshot', value: 'canvas.png' }] };
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  async function run() {
+    const input = { plan, token, confirm: true };
+    const { confirmation } = await post('/api/local-confirm', input);
+    return post('/api/local', { ...input, confirmation });
+  }
+  const { review } = await run();
+  assert.ok(Buffer.from(review.image, 'base64').length > 1_000_000);
+  await post('/api/baseline', { plan, token, action: 'save', confirm: true, id: review.id });
+  delay = 400;
+  assert.equal((await run()).passed, true);
 });

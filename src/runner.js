@@ -79,6 +79,7 @@ function describeFailure(result, cause, browserName) {
   const message = stripVTControlCharacters(result.error?.message ?? '');
   // A locator or expected value in the call log can itself contain error names.
   const [heading] = message.split('\n', 1);
+  if (heading === 'Error: Screenshot did not stabilize.') return 'Screenshot did not stabilize.';
   if (heading === 'Error: Screenshot differs from baseline.') return 'Screenshot differs from baseline.';
   if (heading.startsWith('Error: browserType.launch:')) throw new Error(launchError(browserName, heading));
   if (cause === 'target not found') return 'No element matched the locator.';

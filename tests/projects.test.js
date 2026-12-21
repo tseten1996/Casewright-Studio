@@ -398,3 +398,16 @@ test('composition keeps one workflow intact and explains fixed values for multip
   assert.match(combined.warning, /parameters and data rows/i);
   assert.deepEqual(compose([second]).plan.rows, workflow.rows);
 });
+
+test('a damaged revision can still be listed and deleted', t => {
+  const file = database(t);
+  const projects = openProjects(file);
+  t.after(projects.close);
+  const { id } = projects.request('save', initial);
+  const db = new DatabaseSync(file);
+  db.prepare('UPDATE revisions SET content = ? WHERE id = ?').run('broken synthetic data', id);
+  db.close();
+  assert.equal(projects.request('list').projects[0].id, id);
+  assert.deepEqual(projects.request('delete', { id, base: 1 }), { deleted: true });
+  assert.deepEqual(projects.request('list').projects, []);
+});

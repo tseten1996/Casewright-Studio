@@ -257,6 +257,13 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           }
         }
         projects ??= openProjects(projectFile);
+        if (action === 'delete-baselines') {
+          if (running) fail('Finish the run before deleting baselines.', 409);
+          if (data.confirm !== true) fail('Confirm deletion of all local baselines.', 403);
+          projects.deleteAllBaselines();
+          pendingBaseline = undefined;
+          return send({ deleted: true });
+        }
         if (action === 'delete' && running) fail('Finish the run before deleting a project.', 409);
         const result = projects.request(action, data, review, issue, runs);
         if (action === 'delete') pendingBaseline = undefined;
@@ -563,9 +570,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         const hashes = baselines(0);
         // A faulty-only run leaves the last healthy observations available for review.
         if (path === '/api/compare' || data.faulty !== true) approval.suggestions = undefined;
+        if ((path === '/api/compare' || data.faulty === true) && snapshots.some(step => !hashes[step.value]))
+          fail('Run Healthy first to review missing screenshot baselines.');
         if (path === '/api/compare') {
-          if (snapshots.some(step => !hashes[step.value]))
-            fail('Run Healthy first to review missing screenshot baselines.');
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
             const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
