@@ -40,5 +40,5 @@ execFileSync(join(resources, 'node.exe'), ['node_modules/playwright/cli.js', 'in
 // Playwright's cache registration contains the build machine's absolute path.
 rmSync(join(browsers, '.links'), { recursive: true, force: true });
 execFileSync(compiler, ['/nologo', '/target:winexe', '/reference:System.Windows.Forms.dll',
-  '/out:' + join(app, 'Casewright Studio.exe'), 'desktop/Launcher.cs'], { stdio: 'inherit' });
+  '/out:' + join(app, 'Casewright Studio.exe'), resolve('desktop', 'Launcher.cs')], { stdio: 'inherit' });
 console.log('Open ' + join(app, 'Casewright Studio.exe'));
