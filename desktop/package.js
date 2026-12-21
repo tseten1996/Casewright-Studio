@@ -1,3 +1,4 @@
+import { signAndNotarize, takeSigningConfig } from './sign.js';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { chromium } from '@playwright/test';
 import browsers from '../node_modules/playwright-core/browsers.json' with { type: 'json' };
 
 if (process.platform !== 'darwin') throw new Error('Build the macOS app on a Mac.');
+const signing = takeSigningConfig(process.env);
 const app = 'dist/Casewright Studio.app';
 const contents = join(app, 'Contents');
 const resources = join(contents, 'Resources');
@@ -34,4 +36,5 @@ for (const { name, revision } of browsers.browsers) {
   const dir = name.replaceAll('-', '_') + '-' + revision;
   execFileSync('/usr/bin/ditto', [join(cache, dir), join(resources, 'browsers', dir)]);
 }
+if (signing) signAndNotarize(app, signing);
 console.log('Open ' + app);
