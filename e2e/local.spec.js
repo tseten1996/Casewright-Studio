@@ -291,6 +291,9 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await page.getByRole('button', { name: 'Load repair as draft' }).click();
     await expect(page.locator('#badge')).toHaveText('Draft');
     await expect(page.locator('#preview')).toContainText('Store <img');
+    await page.locator('#undo').click();
+    await page.locator('#redo').click();
+    await expect(page.locator('#preview')).toContainText('Store <img');
     await page.locator('#agent-history').click();
     const entries = page.locator('#content section');
     await expect(entries).toHaveCount(2);
@@ -301,6 +304,12 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await page.locator('#submit').click();
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#run-local')).toBeDisabled();
+    // A new edit after undo makes the repair unreachable.
+    await page.locator('#undo').click();
+    await page.getByRole('button', { name: 'Delete step 1', exact: true }).click();
+    await expect(page.locator('#redo')).toBeDisabled();
+    await page.locator('#agent-history').click();
+    await expect(entries.first()).toContainText('repair · Accepted · discarded');
   });
 });
 

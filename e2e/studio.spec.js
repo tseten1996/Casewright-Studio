@@ -22,6 +22,54 @@ async function download(page, button) {
   return readFile(await file.path(), 'utf8');
 }
 
+test('step history restores edits, moves and deletions without restoring approval', async ({ page }) => {
+  await page.goto('/');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const redo = page.getByRole('button', { name: 'Redo', exact: true });
+  const steps = page.locator('#steps .desc');
+  await expect(steps).toHaveCount(5);
+  const original = await steps.allTextContents();
+  await expect(undo).toBeDisabled();
+  await steps.first().click();
+  await page.getByLabel('Target name').fill('New driver');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(steps.first()).toContainText('New driver');
+  await approve(page);
+  await undo.focus();
+  await page.keyboard.press('Enter');
+  await expect(redo).toBeFocused();
+  await expect(steps).toHaveText(original);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  await redo.focus();
+  await page.keyboard.press('Enter');
+  await expect(undo).toBeFocused();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await page.getByRole('button', { name: 'Move down step 1' }).click();
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.getByRole('button', { name: 'Delete step 2' }).click();
+  await expect(steps).toHaveCount(4);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.keyboard.press('Control+z');
+  await expect(steps.first()).toContainText('New driver');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.keyboard.press('Control+y');
+  await expect(steps).toHaveCount(4);
+  await undo.click();
+  await page.getByRole('button', { name: 'Delete step 1' }).click();
+  await expect(redo).toBeDisabled();
+  await undo.click();
+  await page.locator('#example').click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(steps).toHaveText(original);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+});
+
 test('the exported spec matches the preview and catches the faulty build', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#steps li')).toHaveCount(5);
@@ -1235,7 +1283,7 @@ test('frame and popup operations remain visible as review notes in a draft', asy
   await expect(page.locator('#good')).toBeDisabled();
 });
 
-test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+async function requestMockCheck(page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await approve(page);
@@ -1244,8 +1292,31 @@ test('mock agent revision clears approval until a person reviews the new draft',
   await page.getByRole('button', { name: 'Request draft' }).click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+}
+
+test('approving without the deleted agent step preserves its discarded decision after reload', async ({ page }) => {
+  await requestMockCheck(page);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  await page.reload();
+  await page.locator('#agent-history').click();
+  const record = page.locator('#content section').first();
+  await expect(record).toContainText('mock · check · Accepted · discarded');
+  await record.getByRole('button', { name: 'Delete record' }).click();
+  await expect(record).toHaveCount(0);
+});
+
+test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+  await requestMockCheck(page);
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
+  await page.locator('#undo').click();
+  await expect(page.locator('#steps li')).toHaveCount(4);
+  await page.locator('#redo').click();
+  await expect(page.locator('#steps li')).toHaveCount(5);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await page.locator('#undo').click();
+  await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
   await approve(page);
   await page.locator('#agent-history').click();
   await expect(page.locator('#content')).toContainText('Accepted · approved');
@@ -1658,6 +1729,9 @@ test('parameter and data row edits retire approval and preserve named columns', 
   expect(spec).toContain('test("Missing license",');
   expect(spec).toContain('toHaveText("Required")');
   await mark('Alert');
+  await page.locator('#undo').click();
+  await expect(page.locator('#data-rows')).toContainText('Message = “Required”');
+  await page.locator('#redo').click();
   await expect(page.locator('#data-rows')).toContainText('Alert = “Required”');
   await approve(page);
   await page.locator('[data-row="0"]').click();

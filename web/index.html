@@ -104,7 +104,11 @@
           <section class="card steps" aria-labelledby="steps-heading">
             <div class="row between">
               <h2 id="steps-heading">Test steps <span id="total"></span></h2>
-              <button id="add" data-icon="plus" class="link small">Add step</button>
+              <div class="row">
+                <button id="undo" class="link small" title="Undo (Ctrl/⌘ Z)" disabled>Undo</button>
+                <button id="redo" class="link small" title="Redo (Ctrl/⌘ Shift Z or Ctrl Y)" disabled>Redo</button>
+                <button id="add" data-icon="plus" class="link small">Add step</button>
+              </div>
             </div>
             <div id="record-status" role="status" aria-label="Recording" tabindex="-1">Not recording</div>
             <div id="notes" hidden></div>
