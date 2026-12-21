@@ -68,6 +68,9 @@ footer {
   align-items: center;
   gap: 10px;
 }
+.steps > .row {
+  flex-wrap: wrap;
+}
 .between,
 .heading,
 header .frame,

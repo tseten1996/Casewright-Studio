@@ -22,6 +22,50 @@ async function download(page, button) {
   return readFile(await file.path(), 'utf8');
 }
 
+test('step history restores edits, moves and deletions without restoring approval', async ({ page }) => {
+  await page.goto('/');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const redo = page.getByRole('button', { name: 'Redo', exact: true });
+  const steps = page.locator('#steps .desc');
+  await expect(steps).toHaveCount(5);
+  const original = await steps.allTextContents();
+  await expect(undo).toBeDisabled();
+  await steps.first().click();
+  await page.getByLabel('Target name').fill('New driver');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(steps.first()).toContainText('New driver');
+  await approve(page);
+  await undo.click();
+  await expect(steps).toHaveText(original);
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  await redo.click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  await page.getByRole('button', { name: 'Move down step 1' }).click();
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.getByRole('button', { name: 'Delete step 2' }).click();
+  await expect(steps).toHaveCount(4);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.keyboard.press('Control+z');
+  await expect(steps.first()).toContainText('New driver');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(steps.nth(1)).toContainText('New driver');
+  await page.keyboard.press('Control+y');
+  await expect(steps).toHaveCount(4);
+  await undo.click();
+  await page.getByRole('button', { name: 'Delete step 1' }).click();
+  await expect(redo).toBeDisabled();
+  await undo.click();
+  await page.locator('#example').click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(steps).toHaveText(original);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+});
+
 test('the exported spec matches the preview and catches the faulty build', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#steps li')).toHaveCount(5);
@@ -1658,6 +1702,9 @@ test('parameter and data row edits retire approval and preserve named columns', 
   expect(spec).toContain('test("Missing license",');
   expect(spec).toContain('toHaveText("Required")');
   await mark('Alert');
+  await page.locator('#undo').click();
+  await expect(page.locator('#data-rows')).toContainText('Message = “Required”');
+  await page.locator('#redo').click();
   await expect(page.locator('#data-rows')).toContainText('Alert = “Required”');
   await approve(page);
   await page.locator('[data-row="0"]').click();

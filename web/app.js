@@ -499,6 +499,8 @@ $('agent-history').onclick = async () => {
 };
 
 function changed() {
+  $('undo').disabled = !undoStack.length;
+  $('redo').disabled = !redoStack.length;
   if (draftRecord && !steps.includes(draftRecord.step)) {
     decide(draftRecord.id, 'discarded');
     draftRecord = undefined;
@@ -580,7 +582,9 @@ function editRow(index) {
       const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, $('cell-' + i).value]));
       const candidate = rows.slice();
       candidate[index] = { name: $('row-name').value, values };
-      rows = (await api('/api/rows', { parameters: columns, rows: candidate })).rows;
+      const validated = await api('/api/rows', { parameters: columns, rows: candidate });
+      rememberEdit();
+      rows = validated.rows;
       renderRows();
       changed();
       returnFocus = $('data-rows').querySelector('[data-row="' + index + '"]');
@@ -596,11 +600,45 @@ $('data-rows').onclick = event => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.hasAttribute('data-row')) return editRow(Number(button.dataset.row));
+  rememberEdit();
   rows.splice(Number(button.dataset.remove), 1);
   renderRows();
   changed();
   $('add-row').focus();
 };
+
+// Step and row objects are replaced on edit. Copy the arrays so moves and
+// deletions cannot change history, while preserving unchanged step identities.
+const undoStack = [], redoStack = [];
+function stepSnapshot() {
+  return { steps: steps.slice(), rows: rows.slice() };
+}
+
+function rememberEdit() {
+  undoStack.push(stepSnapshot());
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack.length = 0;
+}
+
+function restore(from, to) {
+  if (!from.length) return;
+  to.push(stepSnapshot());
+  ({ steps, rows } = from.pop());
+  renderSteps();
+  toast(from === undoStack ? 'Change undone' : 'Change redone');
+}
+
+$('undo').onclick = () => restore(undoStack, redoStack);
+$('redo').onclick = () => restore(redoStack, undoStack);
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+  if (event.target.closest('input, textarea, select') || event.target.isContentEditable ||
+      document.querySelector('dialog[open]') || $('undo').closest('[inert]')) return;
+  const key = event.key.toLowerCase();
+  if (key !== 'z' && !(key === 'y' && event.ctrlKey && !event.shiftKey)) return;
+  event.preventDefault();
+  $(event.shiftKey || key === 'y' ? 'redo' : 'undo').click();
+});
 
 function renderSteps() {
   renderRows();
@@ -671,6 +709,7 @@ function load(data, requirement = '', notes = [], keepProject = false) {
   $('goal').value = requirement;
   $('notes').hidden = !notes.length;
   $('notes').textContent = notes.join('\n');
+  undoStack.length = redoStack.length = 0;
   steps = structuredClone(data.steps);
   rows = structuredClone(data.rows ?? []);
   renderSteps();
@@ -816,9 +855,12 @@ function editStep(index) {
       if (needsValue.includes(step.action)) step.value = $('value').value;
       if (!$('parameter').disabled && $('parameter').value.trim()) step.parameter = $('parameter').value.trim();
       const data = await api('/api/step', { step });
+      let nextRows = rows;
       if (old?.parameter || data.step.parameter) {
-        rows = (await api('/api/rows', updateColumns(old, data.step))).rows;
+        nextRows = (await api('/api/rows', updateColumns(old, data.step))).rows;
       }
+      rememberEdit();
+      rows = nextRows;
       steps.splice(index, old ? 1 : 0, data.step);
       renderSteps();
       if (old || $('add').disabled) returnFocus = $('steps').querySelector('[data-edit="' + index + '"]');
@@ -903,6 +945,7 @@ $('steps').onclick = (e) => {
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
+  rememberEdit();
   let pos = i;
   if (cmd === 'trash') {
     if (steps[i].parameter) rows = updateColumns(steps[i]).rows;
@@ -1034,6 +1077,7 @@ async function recorderSession(url, replay) {
         toast('No actions recorded. Your plan is unchanged.');
         return;
       }
+      rememberEdit();
       steps.splice(replay.before - 1, 0, ...result.steps);
       if (result.warnings.length) {
         $('notes').textContent = [$('notes').textContent, ...result.warnings].filter(Boolean).join('\n');
@@ -1713,6 +1757,7 @@ async function showSnapshots(result, trace, label, run) {
               '<p>Review the proposed change. Loading this draft resets approval.</p><pre></pre>',
               'Load repair as draft', () => {
                 if (token !== approved || busy) throw new Error('Review the run again.');
+                rememberEdit();
                 steps[draft.stepIndex] = { ...steps[draft.stepIndex], locator };
                 renderSteps();
                 added = true;
@@ -1770,6 +1815,7 @@ function offerChecks(suggestions) {
         const selected = suggestions.filter((_, i) => inputs[i].checked);
         if (!selected.length) throw new Error('Choose at least one check.');
         if (steps.length + selected.length > 80) throw new Error('A plan can have at most 80 steps.');
+        rememberEdit();
         // Insert backwards so each position still refers to the approved version.
         for (const { afterStep, assertion } of selected.sort((a, b) => a.afterStep - b.afterStep).reverse())
           steps.splice(afterStep, 0, assertion);
@@ -1865,6 +1911,7 @@ function showComparison(result, data) {
         if (version !== current) return decide(draft.recordId, 'discarded');
         finishRevision();
         if (draft.status === 'refused') return toast('The agent declined to suggest a check.');
+        rememberEdit();
         steps = draft.plan.steps;
         renderSteps();
         addedDraft(draft.recordId, steps.at(-1));
