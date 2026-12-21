@@ -262,3 +262,27 @@ test('named data rows follow step validation and exclude sensitive data', () => 
   assert.throws(() => validateStep({ ...submit, parameter: 'Button' }), /unsupported/);
   assert.throws(() => validateStep({ ...steps[0], locator: { by: 'label', name: 'Password' } }), /sensitive/);
 });
+
+test('export resolves each row independently with quoted strings and numeric counts', () => {
+  const steps = [submit, { ...message, parameter: 'Message' }, { ...count, parameter: 'Total' }];
+  const rows = [
+    { name: 'First "case"', values: { Message: 'Say "hello"', Total: '002' } },
+    { name: 'Second', values: { Message: 'Goodbye', Total: '3' } },
+  ];
+  assert.equal(compilePlan({ ...plan, steps, rows: [] }), compilePlan({ ...plan, steps: [submit, message, count] }));
+  const source = compilePlan({ ...plan, steps, rows });
+  assert.equal(source.match(/^import /gm).length, 1);
+  assert.ok(source.includes('test.describe("Reject a blank license",'));
+  const [, ...tests] = source.split('  test(');
+  assert.equal(tests.length, 2);
+  for (const [i, body] of tests.entries()) {
+    const { name, values } = rows[i];
+    assert.ok(body.startsWith(JSON.stringify(name) + ','));
+    assert.ok(body.includes('await page.goto("/demo")'));
+    assert.ok(body.includes('.click()'));
+    assert.ok(body.includes('.toHaveText(' + JSON.stringify(values.Message) + ')'));
+    assert.ok(body.includes('.toHaveCount(' + Number(values.Total) + ')'));
+  }
+  assert.equal(source.includes(message.value), false);
+  assert.equal(compilePlan({ ...plan, steps, rows }, { originalValues: true }), compilePlan({ ...plan, steps }));
+});

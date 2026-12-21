@@ -432,3 +432,12 @@ test('container imports reject dynamic, extra and nested filters', () => {
     "getByRole('row').filter({ hasText: 'B' }).getByRole('cell').filter({ hasText: 'C' })",
   ]) assert.throws(() => parseRecording(`await page.${scope}.getByTestId('edit').click();`), /Line 1:/);
 });
+
+test('row exports report the unsupported suite line even for a single row', () => {
+  const steps = [{ action: 'text', locator: { by: 'testId', name: 'city' }, value: 'Paris', parameter: 'City' }];
+  const rows = ['Berlin', 'London'].map(name => ({ name, values: { City: name } }));
+  for (const data of [rows.slice(0, 1), rows]) {
+    const source = compilePlan({ title: 'Cities', url: '/demo', steps, rows: data });
+    assert.throws(() => parseRecording(source), /^Error: Line 3: Unsupported test\.describe suite/);
+  }
+});
