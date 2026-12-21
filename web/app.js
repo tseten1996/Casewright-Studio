@@ -1103,7 +1103,7 @@ function model(observation) {
           : await api('/api/draft', input);
         if (current !== version) return;
         load(
-          { ...draft.plan, rows },
+          { ...draft.plan, rows, loginStatePath: plan().loginStatePath },
           input.requirement,
           [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
           true,

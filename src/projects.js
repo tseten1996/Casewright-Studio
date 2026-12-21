@@ -348,11 +348,14 @@ export function openProjects(file = defaultFile) {
     const steps = [];
     for (const { plan } of matches) {
       if (plan.url !== first.url) fail('Select workflows with the same start URL.');
+      if (plan.loginStatePath !== first.loginStatePath)
+        fail('Select workflows with the same login state path or workflows that all omit it.');
       if (steps.length + plan.steps.length > 80) fail('Select workflows totaling at most 80 steps.');
       steps.push(...plan.steps);
     }
     // Independently named rows have no defined pairing across workflows.
     const combined = { title: first.title, url: first.url, steps };
+    if (first.loginStatePath) combined.loginStatePath = first.loginStatePath;
     if (steps.some(step => step.parameter)) {
       combined.steps = steps.map(({ parameter, ...step }) => step);
       return {

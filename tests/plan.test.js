@@ -325,11 +325,13 @@ test('each exported row has distinct snapshot names independent of row text', ()
 test('login state is an optional safe path only', () => {
   const marked = { ...plan, loginStatePath: 'playwright/.auth/qa_user-2.local.json' };
   assert.deepEqual(validatePlan(marked), marked);
+  const ordinary = { ...plan, loginStatePath: 'playwright/.auth/token.json' };
+  assert.deepEqual(validatePlan(ordinary), ordinary);
   assert.equal(compilePlan(marked), compilePlan(plan));
   for (const loginStatePath of [
     null, { cookies: [] }, '', 'user.json', '/playwright/.auth/user.json', 'playwright/.auth/',
     ...['../user', 'sub/user', 'sub\\user', 'a%2fb', '.hidden', 'a b', 'NUL.json', 'user.',
-      'user.json?key', '{"cookies":[]}', 'ghp_synthetic.json', 'eyJabc.def.ghi', 'x'.repeat(161)]
+      '123-45-6789.json', '4111111111111111.json', 'user.json?key', '{"cookies":[]}', 'ghp_synthetic.json', 'eyJabc.def.ghi', 'x'.repeat(161)]
       .map(name => 'playwright/.auth/' + name),
   ]) assert.throws(() => validatePlan({ ...plan, loginStatePath }, { allowRedacted: true }), /Login state|filename/);
   assert.throws(() => validatePlan({ ...marked, storageState: { cookies: [] } }), /unsupported field/);

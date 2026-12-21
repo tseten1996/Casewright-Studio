@@ -327,6 +327,8 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
     const name = /^playwright\/\.auth\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$/.exec(path)?.[1];
     if (!name || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) || hasCredential(name))
       throw new Error('Use a filename like playwright/.auth/reviewer.json with only letters, numbers, dots, underscores or hyphens.');
+    if (/\d{3}-\d{2}-\d{4}|(?:\d[.-]?){12}\d/.test(name))
+      throw new Error('Login state filename may contain personal data. Use a synthetic name.');
     checkSecret('Login state filename', name);
   }
   const title = string(input.title, 'Title', { allowRedacted, max: 160 }).trim();
