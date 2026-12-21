@@ -180,6 +180,10 @@ export function openProjects(file = defaultFile) {
         PRAGMA user_version = 1;
         COMMIT;`);
     } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
+    db.exec(`CREATE TABLE IF NOT EXISTS baselines (
+      plan TEXT, environment TEXT, name TEXT, digest TEXT NOT NULL, png BLOB NOT NULL,
+      PRIMARY KEY (plan, environment, name)
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS requests (
       id INTEGER PRIMARY KEY, received TEXT NOT NULL, body TEXT NOT NULL
     ) STRICT`);
@@ -190,6 +194,21 @@ export function openProjects(file = defaultFile) {
   } catch (error) {
     db.close();
     throw error;
+  }
+
+  function deleteBaselines(digest) {
+    db.prepare('DELETE FROM baselines WHERE plan = ?').run(digest);
+  }
+
+  function baselineHashes(digest, environment) {
+    const rows = db.prepare('SELECT name, digest FROM baselines WHERE plan = ? AND environment = ?');
+    return Object.fromEntries(Array.from(rows.iterate(digest, environment), ({ name, digest }) => [name, digest]));
+  }
+
+  function saveBaseline({ digest, environment, name, png }) {
+    const saved = db.prepare('INSERT OR IGNORE INTO baselines VALUES (?, ?, ?, ?, ?)')
+      .run(digest, environment, name, specRevision(png), png);
+    if (!saved.changes) fail('Baseline already saved. Run again to compare.', 409);
   }
 
   const fields = 'id, revision, title, saved, restoredFrom, review';
@@ -233,6 +252,8 @@ export function openProjects(file = defaultFile) {
         fail('Project changed or was deleted. Save a copy or reopen Projects.', 409);
       let result;
       if (action === 'delete') {
+        for (const { content } of db.prepare('SELECT content FROM revisions WHERE id = ?').iterate(id))
+          deleteBaselines(specRevision(JSON.stringify(JSON.parse(content).plan)));
         db.prepare('DELETE FROM revisions WHERE id = ?').run(id);
         result = { deleted: true };
       } else {
@@ -433,5 +454,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { saveBaseline, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

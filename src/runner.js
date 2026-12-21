@@ -79,6 +79,7 @@ function describeFailure(result, cause, browserName) {
   const message = stripVTControlCharacters(result.error?.message ?? '');
   // A locator or expected value in the call log can itself contain error names.
   const [heading] = message.split('\n', 1);
+  if (heading === 'Error: Screenshot differs from baseline.') return 'Screenshot differs from baseline.';
   if (heading.startsWith('Error: browserType.launch:')) throw new Error(launchError(browserName, heading));
   if (cause === 'target not found') return 'No element matched the locator.';
   if (cause === 'target not unique')
@@ -121,14 +122,14 @@ function summarize(report, code, browserName) {
   return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause, browserName), cause };
 }
 
-export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium', viewport) {
+export async function runDemo(plan, baseURL, faulty = false, traces, browserName = 'chromium', viewport, baselines) {
   const browser = browserLabel(browserName);
   if (plan?.url !== '/demo') throw new Error('Only /demo plans can run locally.');
   const port = typeof baseURL === 'string' && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(baseURL)?.[1];
   if (!port || Number(port) > 65535)
     throw new Error('The demo requires a numeric loopback origin and port.');
   if (typeof faulty !== 'boolean') throw new Error('Choose a valid demo fixture.');
-  const source = compilePlan(plan, { allowRedacted: true, observeDemo: true, originalValues: true });
+  const source = compilePlan(plan, { allowRedacted: true, observeDemo: true, originalValues: true, baselines });
   const skipTrace = traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-demo-'));
@@ -136,7 +137,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
     // Packaged resources can be read-only. Resolve the generated spec's import
     // against the bundled Playwright even when running outside the app.
     await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'junction');
-    for (const file of ['demo-changes.js', 'sensitive.js'])
+    for (const file of ['demo-changes.js', 'sensitive.js', 'screenshot.js'])
       await copyFile(new URL(file, import.meta.url), join(cwd, file));
     await writeFile(join(cwd, 'demo.spec.ts'), source);
     await writeFile(
@@ -156,9 +157,11 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
       .filter(item => item.type === 'demo-step')
       .map(item => JSON.parse(item.description));
     const { attachments } = test.results[0];
+    const candidate = attachments.find(item => item.name === 'candidate');
+    if (candidate) result.candidate = candidate.body;
     const trace = attachments.find(item => item.name === 'trace');
     if (skipTrace) result.traceSkipReason = skipTrace;
-    else if (traces) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
+    else if (traces && !candidate) result.trace = trace ? await traces.save(trace.path).catch(() => null) : null;
     return { ...result, browser, durationMs: Math.round(performance.now() - start) };
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

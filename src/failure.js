@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from 'node:util';
 export function failureCause(error, status) {
   const message = stripVTControlCharacters(error?.message ?? '').replaceAll('\r\n', '\n');
   const [heading] = message.split('\n', 1);
+  if (/^(?:Error: )?Screenshot differs from baseline\.$/.test(heading)) return 'assertion did not match';
   if (/^(?:Error: )?locator\.\w+: (?:Error: )?strict mode violation:/.test(heading))
     return 'target not unique';
 

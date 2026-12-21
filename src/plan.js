@@ -380,7 +380,7 @@ function stepArguments(action, value) {
   return operation.value ? [operation.method === 'toHaveCount' ? Number(value) : value] : [];
 }
 
-function compileStep({ action, locator, value, path }) {
+function compileStep({ action, locator, value, path }, baselines) {
   if (action === 'url') return `  await expect(page).toHaveURL(url => url.pathname === ${quote(path)});`;
   if (action === 'accessibility' && !locator)
     return '  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);';
@@ -388,6 +388,8 @@ function compileStep({ action, locator, value, path }) {
   const position = locator?.position;
   const suffix = position === undefined ? '' : position === 'first' ? '.first()' : `.nth(${position})`;
   const target = locator ? compileLocator(locator) + suffix : 'page';
+  if (action === 'screenshot' && baselines)
+    return `  await compareScreenshot(${target}, ${quote(baselines[value] ?? '')}, body => test.info().attach('candidate', { body, contentType: 'image/png' }));`;
   // Axe accepts CSS scopes. Mark the strict Playwright match without using page text as CSS.
   if (action === 'accessibility') return `  {
     const target = await ${target}.elementHandle();
@@ -428,6 +430,7 @@ export function compilePlan(input, options) {
   const { title, url, steps, rows } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
   const imports = [
+    ...(observe && options.baselines ? ["import { compareScreenshot } from './screenshot';"] : []),
     ...(steps.some(step => step.action === 'accessibility') ? ["import AxeBuilder from '@axe-core/playwright';"] : []),
     ...(observe ? ["import { demoObserver } from './demo-changes';"] : []),
     steps.some(step => step.action === 'noRequest')
@@ -436,7 +439,7 @@ export function compilePlan(input, options) {
     '',
   ];
   if (!rows || options?.originalValues) {
-    return [...imports, ...compileTest(title, url, steps, observe), ''].join('\n');
+    return [...imports, ...compileTest(title, url, steps, observe, observe && options.baselines), ''].join('\n');
   }
   const tests = rows.map(({ name, values }, index) => {
     // Named baselines share a directory across all tests in this spec.
@@ -448,7 +451,7 @@ export function compilePlan(input, options) {
   return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');
 }
 
-function compileTest(title, url, steps, observe) {
+function compileTest(title, url, steps, observe, baselines) {
   const lines = [];
   if (observe) lines.push('  const capture = demoObserver(page, test.info());');
   function emitStep(index, statement, ...cleanup) {
@@ -497,7 +500,7 @@ function compileTest(title, url, steps, observe) {
     // A trigger can resolve before its request events arrive. A locator round
     // trip also retries if navigation replaces the execution context.
     if (cleanup.length) cleanup.unshift("  await page.locator(':root').waitFor({ state: 'attached' });");
-    emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]), ...cleanup);
+    emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i], baselines), ...cleanup);
   }
   return [
     `test(${quote(title)}, async ({ page${relative ? ', baseURL' : ''} }) => {`,

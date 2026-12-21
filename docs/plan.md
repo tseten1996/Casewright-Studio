@@ -138,7 +138,11 @@ The plan stores only the filename in `value`. Start with an ASCII letter or digi
 
 Snapshot names must be unique across page and element checks in a plan, ignoring case. For data rows, the export prefixes each filename with the row number. For example, `checkout.png` becomes `row-1-checkout.png` and `row-2-checkout.png`. Review affected baselines after inserting, deleting or reordering rows.
 
-Review and approve the plan, then export it. Studio's temporary runs have no saved baselines. Run the exported `toHaveScreenshot()` assertions in your local Playwright project. On the first run, review any missing-baseline failure and inspect the generated PNG before rerunning. Screenshots vary by operating system and browser. Use the same environment, fonts and viewport for repeat comparisons.
+Approve the plan and run the healthy demo or your configured local app. Studio stops at the first missing baseline. Inspect the captured image, then choose **Save baseline** or **Cancel**. Only the latest pending capture is available for review. A cancelled review saves nothing. Run again to check for an exact PNG match or a difference and to reach any remaining screenshot steps. A difference never replaces the saved image.
+
+Studio stores confirmed images in its private local database (by default `~/.casewright/projects.sqlite`). Each exact plan, browser, screen size and data row has separate baselines. Identical plans share them. Choose **Delete local baselines** to clear the approved plan's images. Deleting a project clears baselines for every saved revision.
+
+Exported Playwright tests use their own `toHaveScreenshot()` baselines. Studio never exports or commits the local images. Keep the operating system, fonts and browser consistent between runs.
 
 Use synthetic data only. Keep baselines and failure images local. Ignore `*-snapshots/` and `test-results/` in the receiving project and never commit screenshots.
 

@@ -397,10 +397,12 @@ function sync() {
   $('replay').hidden = !demo && !local;
   $('replay').disabled = !approved || busy;
   $('run-local').hidden = !local;
-  const exportOnly = steps.some(step => step.action === 'screenshot');
-  $('run-local').disabled = !approved || busy || exportOnly;
-  $('how').textContent = exportOnly
-    ? 'Review and export this test. Run screenshot comparisons in your Playwright project with local baselines.'
+  const screenshots = steps.some(step => step.action === 'screenshot');
+  $('delete-baselines').hidden = !approved || !screenshots;
+  $('delete-baselines').disabled = busy;
+  $('run-local').disabled = !approved || busy;
+  $('how').textContent = screenshots && (demo || local)
+    ? 'Use synthetic data only. Run ' + (demo ? 'Healthy' : 'the local app') + ' to review missing screenshot baselines.'
     : demo
     ? approved
       ? 'Run both builds. The example should pass on healthy and fail on faulty.'
@@ -408,7 +410,7 @@ function sync() {
     : local
       ? 'Local app · ' + info.target + ' · Review and approve before running. Redirects and other origins are blocked.'
       : 'For your own app, export the approved test or restart Studio with CASEWRIGHT_APP_ORIGIN set to your local test server (http://127.0.0.1:PORT).';
-  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy || exportOnly;
+  $('compare').disabled = $('good').disabled = $('bad').disabled = !approved || busy;
 }
 function issueLabel(issue) {
   return issue
@@ -782,7 +784,7 @@ function editStep(index) {
     $('value-label').textContent = screenshot ? 'Snapshot name' : 'Value';
     $('value').placeholder = screenshot ? 'checkout.png' : '';
     $('value').required = screenshot;
-    const screenshotHint = 'Use a synthetic .png name with letters, digits, hyphens or underscores. Run comparisons in the exported Playwright project.';
+    const screenshotHint = 'Use a synthetic .png name with letters, digits, hyphens or underscores. Review new baselines after an approved run.';
     $('scan-scope').parentElement.hidden = !scan;
     const hideLocator = request || pagePath || (scan && $('scan-scope').value === 'page');
     $('pick').hidden = hideLocator;
@@ -1805,7 +1807,49 @@ $('run-local').onclick = () => {
     (input.plan.rows?.length ? ' · All ' + input.plan.rows.length + ' data rows' : '');
 };
 
+$('delete-baselines').onclick = () => {
+  dialog('Delete local baselines?', '<p>Remove every saved screenshot for this exact plan across all browsers, screen sizes and rows?</p>',
+    'Delete baselines', async () => {
+      await api('/api/baseline', { plan: plan(), token, action: 'delete', confirm: true });
+      $('report').replaceChildren();
+      toast('Local baselines deleted.');
+    });
+};
+
+function showScreenshotReview(result, data, environment) {
+  const { id, image, name } = data.review;
+  const input = { plan: plan(), token, id };
+  result.className = 'result';
+  result.textContent = (data.name ? data.name + ' · ' : '') + 'Step ' + data.failedStep + ' · ' +
+    name + ' · ' + runEnvironment(environment) + '\nReview this screenshot before saving it locally.';
+  const preview = document.createElement('img');
+  preview.alt = 'Captured screenshot for ' + name;
+  const save = document.createElement('button');
+  save.textContent = 'Save baseline';
+  save.disabled = true;
+  preview.onload = () => { save.disabled = false; };
+  preview.src = 'data:image/png;base64,' + image;
+  const cancel = document.createElement('button');
+  cancel.textContent = 'Cancel';
+  async function decide(action) {
+    if (busy || token !== input.token) return;
+    save.disabled = cancel.disabled = true;
+    try {
+      await api('/api/baseline', { ...input, action, confirm: action === 'save' });
+      result.textContent = action === 'save'
+        ? 'Baseline saved locally for ' + name + '. Run again to compare.'
+        : 'Review cancelled. No baseline saved.';
+    } catch (error) {
+      result.textContent = error.message;
+    }
+  }
+  save.onclick = () => decide('save');
+  cancel.onclick = () => decide('cancel');
+  result.append(preview, save, cancel);
+}
+
 function showLocalReport(result, data, environment) {
+  if (data.review) return showScreenshotReview(result, data, environment);
   result.className = 'result ' + (data.passed ? 'ok' : 'fail');
   result.textContent = (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed') +
     (data.durationMs == null ? '' : ' · ' + (data.durationMs / 1000).toFixed(1) + 's') +
@@ -1897,6 +1941,7 @@ async function run(faulty, compare = false) {
       : await api('/api/run', { plan: plan(), token, faulty, browser, screenSize });
     if (current !== version) return;
     showDetails(data);
+    if (data.review) return showScreenshotReview(result, data, data);
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =

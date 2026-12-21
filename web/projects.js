@@ -171,7 +171,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       const project = projects.find(p => p.id === list.value);
       dialog(
         'Delete local project?',
-        '<p id="delete-name"></p><label class="inline"><input type="checkbox" required> Permanently delete all revisions</label>',
+        '<p id="delete-name"></p><label class="inline"><input type="checkbox" required> Permanently delete all revisions and their local screenshot baselines</label>',
         'Delete project',
         async () => {
           await request('delete', { id: project.id, base: project.revision });
