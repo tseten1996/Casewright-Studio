@@ -107,7 +107,7 @@ export function validateUrl(input) {
   return url;
 }
 
-function validateLocator(input, allowRedacted) {
+export function validateLocator(input, allowRedacted = false) {
   const byRole = ownValue(input, 'by') === 'role';
   const fields = byRole ? ['by', 'role', 'name'] : ['by', 'name'];
   const positioned = Object.hasOwn(input ?? {}, 'position');
