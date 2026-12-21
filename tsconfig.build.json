@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "rootDir": ".",
+    "outDir": "dist/build"
+  },
+  "include": ["src", "tests", "e2e", "desktop/sign.js", "playwright.config.js"]
+}

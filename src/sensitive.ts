@@ -1,17 +1,25 @@
-export function hasCredential(text) {
+interface TracePlan {
+  title: string;
+  steps: Array<{
+    locator?: { name: string; container?: { hasText: string } };
+    value?: string;
+  }>;
+}
+
+export function hasCredential(text: string) {
   return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
 }
 
-export function sensitiveWorkflowValue(value) {
+export function sensitiveWorkflowValue(value: string) {
   return sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value);
 }
 
-export function isFieldValueAction(action) {
+export function isFieldValueAction(action: string): action is 'fill' | 'selectOption' | 'value' | 'notValue' {
   return ['fill', 'selectOption', 'value', 'notValue'].includes(action);
 }
 
 // Heuristic only. Use synthetic data even when recording on a private device.
-export function sensitive(name, value) {
+export function sensitive(name: string, value: string) {
   const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
   return (
     /password|passwd|passphrase|passcode|pwd|token|secret|apikey|privatekey|authcode|securitycode|verificationcode|onetime|otp|mfacode|2facode|creditcard|cardnumber|cardno|cvv|cvc|socialsecurity|ssn|bankaccount|routingnumber|email|phone|dateofbirth/.test(
@@ -23,12 +31,12 @@ export function sensitive(name, value) {
   );
 }
 
-export function sensitiveSegment(part) {
+export function sensitiveSegment(part: string) {
   return sensitive(part, part) || /^(session|auth|magic[-_]?link|reset|key|authorization|bearer|credentials?|cookie|session[-_]?id)$/i.test(part);
 }
 
 // Decide before Playwright starts recording, including for assertions and clicks.
-export function traceSkipReason(plan) {
+export function traceSkipReason(plan: TracePlan): string | undefined {
   if (/\[REDACTED\]/i.test(JSON.stringify(plan)) || sensitive('', plan.title.trim()) ||
       plan.steps.some(({ locator, value = '' }) =>
         (locator && sensitive(locator.name, locator.name.trim())) ||
@@ -39,7 +47,7 @@ export function traceSkipReason(plan) {
 
 // Ordinary route names and validation messages can contain credential labels.
 // Look at the associated value, including common sequences used as weak secrets.
-export function credentialValue(value) {
+export function credentialValue(value: string) {
   if (!value || value.length < 8) return false;
   return /^[a-f\d]{8,}$/i.test(value) ||
     'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
@@ -48,7 +56,7 @@ export function credentialValue(value) {
     value.length >= 24;
 }
 
-function containsSecret(text) {
+function containsSecret(text: string) {
   if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
     return true;
   // A standalone authorization header can contain even a short opaque token.
@@ -66,16 +74,16 @@ function containsSecret(text) {
 
 const secretNames = ['MODEL_API_KEY', 'OPENAI_API_KEY', 'CASEWRIGHT_GITHUB_TOKEN'];
 
-export function configuredSecrets() {
+export function configuredSecrets(): string[] {
   return secretNames.map(name => process.env[name]?.trim()).filter(Boolean);
 }
 
-export function browserEnvironment(env = process.env) {
+export function browserEnvironment(env: NodeJS.ProcessEnv = process.env) {
   // Windows environment names are case-insensitive.
   return Object.fromEntries(Object.entries(env).filter(([name]) => !secretNames.includes(name.toUpperCase())));
 }
 
-export function checkSecret(field, value) {
+export function checkSecret(field: string, value: string) {
   if (configuredSecrets().some(key => value.includes(key)) || containsSecret(value))
     throw Object.assign(new Error(field + ' contains a possible secret or redacted data. Remove it before saving.'), { status: 400 });
 }

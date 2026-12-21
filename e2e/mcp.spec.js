@@ -6,7 +6,7 @@ import plan from '../examples/sample.json' with { type: 'json' };
 test('MCP proposals are untrusted drafts and respect unsaved edits', async ({ page, baseURL }) => {
   const client = new Client({ name: 'test', version: '1.0' });
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['src/mcp.js'], env: { PORT: new URL(baseURL).port },
+    command: process.execPath, args: ['dist/build/src/mcp.js'], env: { PORT: new URL(baseURL).port },
   }));
   const propose = changes => client.callTool({ name: 'propose_plan', arguments: { plan: { ...plan, ...changes } } });
   try {

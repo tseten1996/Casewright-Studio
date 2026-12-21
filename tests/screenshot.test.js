@@ -7,7 +7,7 @@ import { compareScreenshot } from '../src/screenshot.js';
 
 test('oversized differences still report a mismatch without sending an image', async () => {
   const png = Buffer.alloc(4 * 1024 * 1024 + 1);
-  await assert.rejects(compareScreenshot({ screenshot: async () => png }, 'old', assert.fail),
+  await assert.rejects(compareScreenshot({ screenshot: async () => png }, 'old', () => assert.fail()),
     /Screenshot differs from baseline/);
 });
 

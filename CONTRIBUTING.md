@@ -4,11 +4,11 @@ A helpful change starts with a small example of what a tester needs to verify. U
 
 ## Development setup
 
-Follow the [local setup](README.md#start-locally). Run `npm start` for manual checks. Refresh the browser after changing files in `web/`. Restart the server after changing modules in `src/`.
+Follow the [local setup](README.md#start-locally). Run `npm start` for manual checks. Restart with `npm start` after changing files in `web/` or `src/`.
 
 | Command | What it checks |
 | --- | --- |
-| `npm run typecheck` | TypeScript checks the existing JavaScript and JSDoc without emitting files |
+| `npm run typecheck` | Checks TypeScript and JavaScript with JSDoc without emitting files |
 | `npm test` | Node tests, including the recording importer, plan compiler and mocked model adapter |
 | `npm run test:e2e` | The browser workflow in Chromium |
 | `npm run check` | Typecheck, Node tests and Chromium tests in sequence |
@@ -17,9 +17,9 @@ If port 4387 is busy, choose an unused loopback port with `CASEWRIGHT_TEST_PORT=
 
 ## TypeScript migration
 
-Today `npm start` runs the JavaScript directly. TypeScript checks the server, CommonJS helpers, browser modules, desktop scripts, tests and Playwright config. The `rootDirs` setting mirrors the desktop package layout, where `desktop/main.js` sits beside the copied `src/` directory.
+`npm run build` compiles TypeScript and JavaScript into `dist/build/` for Node.js 22.15 and copies the browser assets and example fixtures. Startup, tests, recording, MCP and desktop packaging build automatically. Edit source files in the checkout. Each build replaces the output directory.
 
-Keep Node.js 22.15 support by compiling future TypeScript to JavaScript. With the first conversion, add a build config that extends `tsconfig.json`, enables emit and writes to a separate output directory. Have `npm start` build automatically before launching the compiled server. Tests and desktop packaging should use the same output, including the required static assets. Keep `.js` import paths, serve `/app.js`, `/projects.js` and `/filename.js` as JavaScript, and preserve the two CommonJS helpers as `.cjs` (use `.cts` if converting them).
+Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit as `.cjs` (use `.cts` when converting them). The `rootDirs` setting mirrors the desktop package layout, where `desktop/main.js` sits beside the compiled `src/` directory.
 
 ## Where to make a change
 
@@ -27,7 +27,7 @@ Keep Node.js 22.15 support by compiling future TypeScript to JavaScript. With th
 | --- | --- |
 | Scenario editor, preview and sample form | `web/` |
 | Desktop recorder and TypeScript import | `src/record.js`, `src/importer.js` |
-| Plan validation and TypeScript generation | `src/plan.js`, [plan format](docs/plan.md) |
+| Plan validation and TypeScript generation | `src/plan.ts`, [plan format](docs/plan.md) |
 | Optional model requests and response validation | `src/planner.js`, [model setup](docs/model.md) |
 | Local revisions and rollback | `src/projects.js`, `web/projects.js`, [project storage](docs/projects.md) |
 | Local app execution | `src/local-runner.js`, `src/local-worker.js`, `e2e/local.spec.js` |

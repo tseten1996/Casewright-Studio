@@ -277,10 +277,12 @@ test('recorded clicks and uploads replay with fixed options and in-memory files'
   assert.doesNotMatch(JSON.stringify(recording), /private|secret/);
   assert.match(recording.warnings.join(' '), /synthetic/);
   const calls = [];
-  const page = { getByTestId: () => ({
-    click: options => calls.push(options),
-    setInputFiles: files => calls.push(files),
-  }) };
+  const page = /** @type {import('@playwright/test').Page} */ (/** @type {unknown} */ ({
+    getByTestId: () => ({
+      click: options => calls.push(options),
+      setInputFiles: files => calls.push(files),
+    }),
+  }));
   for (const step of recording.steps) await performStep(page, null, step);
   assert.deepEqual(calls, [
     { button: 'right' },

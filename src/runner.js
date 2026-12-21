@@ -9,7 +9,8 @@ import { failureCause } from './failure.js';
 import { traceSkipReason } from './sensitive.js';
 import { compilePlan } from './plan.js';
 
-const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
+const cliUrl = import.meta.resolve('@playwright/test/cli');
+const cli = fileURLToPath(cliUrl);
 
 function config(baseURL, faulty, skipTrace, browserName, viewport) {
   return {
@@ -137,7 +138,7 @@ export async function runDemo(plan, baseURL, faulty = false, traces, browserName
   try {
     // Packaged resources can be read-only. Resolve the generated spec's import
     // against the bundled Playwright even when running outside the app.
-    await symlink(new URL('../node_modules', import.meta.url), join(cwd, 'node_modules'), 'junction');
+    await symlink(new URL('../../', cliUrl), join(cwd, 'node_modules'), 'junction');
     for (const file of ['demo-changes.js', 'sensitive.js', 'screenshot.js'])
       await copyFile(new URL(file, import.meta.url), join(cwd, file));
     await writeFile(join(cwd, 'demo.spec.ts'), source);

@@ -9,16 +9,17 @@
     "node": ">=22.15"
   },
   "scripts": {
-    "start": "node src/server.js",
+    "start": "npm run build && node dist/build/src/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test",
-    "test:e2e": "playwright test",
-    "check": "npm run typecheck && npm test && npm run test:e2e",
-    "record": "node src/record.js",
-    "package:mac": "node desktop/package.js",
-    "mcp": "node src/mcp.js",
-    "package:win": "node desktop/package-win.js",
-    "package:linux": "node desktop/package-linux.js"
+    "test": "npm run build && node --test \"dist/build/tests/*.test.js\"",
+    "test:e2e": "npm run build && playwright test -c dist/build/playwright.config.js",
+    "check": "npm run typecheck && npm test && playwright test -c dist/build/playwright.config.js",
+    "record": "npm run build && node dist/build/src/record.js",
+    "package:mac": "npm run build && node desktop/package.js",
+    "mcp": "npm run build && node dist/build/src/mcp.js",
+    "package:win": "npm run build && node desktop/package-win.js",
+    "package:linux": "npm run build && node desktop/package-linux.js",
+    "build": "node build.js"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.14.1",
