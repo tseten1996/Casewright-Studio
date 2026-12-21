@@ -1,9 +1,8 @@
-import { Usage } from '@openai/agents-core';
+import { Usage, type Model } from '@openai/agents-core';
+import type { ProposalProvider } from './proposal.js';
 import { agentTurn } from './agent-turn.js';
 
-/** @param {unknown} [reply] */
-export function mockProvider(reply = { operation: 'appendEmptyDriverCheck' }) {
-  /** @satisfies {import('./proposal.js').ProposalProvider & import('@openai/agents-core').Model} */
+export function mockProvider(reply: unknown = { operation: 'appendEmptyDriverCheck' }) {
   const provider = {
     async propose(request, signal) {
       return agentTurn(this, request, signal);
@@ -20,6 +19,6 @@ export function mockProvider(reply = { operation: 'appendEmptyDriverCheck' }) {
     async *getStreamedResponse() {
       throw new Error('Streaming is disabled.');
     },
-  };
+  } satisfies ProposalProvider & Model;
   return provider;
 }
