@@ -1040,7 +1040,20 @@ test('only a reviewed capture from an approved run becomes a baseline', async t 
   assert.equal((await run()).passed, true);
   const difference = await post('/api/run', { plan, token, faulty: true });
   assert.match(difference.message, /differs from baseline/);
-  assert.equal(difference.review, undefined);
+  assert.equal(difference.passed, false);
+  assert.equal(difference.runs.failures, 1);
+  assert.equal(difference.review.baseline, review.image);
+  assert.notEqual(difference.review.image, review.image);
+  await decision(difference.review.id, 'save', true, 400);
+  await decision(difference.review.id, 'replace', false, 400);
+  await decision(difference.review.id, 'cancel');
+  await decision(difference.review.id, 'replace', true, 409);
+  assert.equal((await run()).passed, true);
+  const changed = await post('/api/run', { plan, token, faulty: true });
+  await decision(changed.review.id, 'replace', true);
+  await decision(changed.review.id, 'replace', true, 409);
+  assert.equal((await post('/api/run', { plan, token, faulty: true })).passed, true);
+  assert.equal((await run()).review.baseline, changed.review.image);
   const project = await post('/api/projects/save', { plan, token, requirement: '', notes: '' });
   await post('/api/projects/delete', { id: project.id, base: project.revision });
   const unsaved = await run();
@@ -1058,9 +1071,10 @@ test('only a reviewed capture from an approved run becomes a baseline', async t 
 });
 
 test('configured local screenshots require destination confirmation and isolate screen sizes', async t => {
+  let color = 'black';
   const app = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html');
-    res.end('<h1>Sample heading</h1>');
+    res.end(`<h1 style="color:${color}">Sample heading</h1>`);
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
@@ -1082,6 +1096,13 @@ test('configured local screenshots require destination confirmation and isolate 
   const other = await post('/api/approve', { plan, reviewed: true });
   await post('/api/baseline', { ...save, token: other.token }, 409);
   await post('/api/baseline', save);
+  assert.equal((await run()).passed, true);
+  color = 'blue';
+  const changed = await run();
+  assert.equal(changed.review.baseline, first.review.image);
+  assert.equal(changed.passed, false);
+  assert.equal(changed.runs.failures, 1);
+  await post('/api/baseline', { ...save, action: 'replace', id: changed.review.id });
   assert.equal((await run()).passed, true);
   assert.ok((await run('mobile')).review);
   await post('/api/baseline', { plan, token, action: 'delete', confirm: true });

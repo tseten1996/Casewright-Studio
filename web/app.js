@@ -1749,6 +1749,12 @@ function showComparison(result, data) {
     describe('Faulty', data.faulty),
     data.advice,
   ].join('\n');
+  for (const [label, run] of [['Healthy', data.healthy], ['Faulty', data.faulty]]) {
+    if (!run.review) continue;
+    const panel = document.createElement('div');
+    showScreenshotReview(panel, run, data, label);
+    result.append(panel);
+  }
   showTrace(result, data.healthy, 'Healthy · ');
   showTrace(result, data.faulty, 'Faulty · ');
   showHistory(result, data.history);
@@ -1816,36 +1822,96 @@ $('delete-baselines').onclick = () => {
     });
 };
 
-function showScreenshotReview(result, data, environment) {
-  const { id, image, name } = data.review;
+function screenshotDifference(before, after) {
+  const canvas = document.createElement('canvas');
+  const width = Math.max(before.naturalWidth, after.naturalWidth);
+  const height = Math.max(before.naturalHeight, after.naturalHeight);
+  if (width * height > 16_000_000) throw new Error('Comparison too large.');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  function pixels(image) {
+    context.clearRect(0, 0, width, height);
+    context.drawImage(image, 0, 0);
+    return context.getImageData(0, 0, width, height);
+  }
+  const old = pixels(before).data;
+  const output = pixels(after);
+  const next = output.data;
+  for (let i = 0; i < next.length; i += 4) {
+    const changed = old[i] !== next[i] || old[i + 1] !== next[i + 1] ||
+      old[i + 2] !== next[i + 2] || old[i + 3] !== next[i + 3];
+    const shade = 180 + (next[i] + next[i + 1] + next[i + 2]) / 12;
+    next[i] = changed ? 225 : shade;
+    next[i + 1] = changed ? 0 : shade;
+    next[i + 2] = changed ? 80 : shade;
+    next[i + 3] = 255;
+  }
+  context.putImageData(output, 0, 0);
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Difference');
+  return canvas;
+}
+
+function showScreenshotReview(result, data, environment, label = data.name) {
+  const { id, image, name, baseline } = data.review;
   const input = { plan: plan(), token, id };
-  result.className = 'result';
-  result.textContent = (data.name ? data.name + ' · ' : '') + 'Step ' + data.failedStep + ' · ' +
-    name + ' · ' + runEnvironment(environment) + '\nReview this screenshot before saving it locally.';
-  const preview = document.createElement('img');
-  preview.alt = 'Captured screenshot for ' + name;
+  result.className = baseline ? 'result fail' : 'result';
+  const heading = (label ? label + ' · ' : '') + 'Step ' + data.failedStep + ' · ' +
+    name + ' · ' + runEnvironment(environment);
+  result.textContent = heading + (baseline ? '\nFailed · Screenshot differs from baseline.' :
+    '\nReview this screenshot before saving it locally.');
+  const images = document.createElement('div');
+  if (baseline) images.className = 'screenshot-comparison';
+  function capture(title, source) {
+    const img = new Image();
+    img.alt = title + ' for ' + name;
+    img.src = 'data:image/png;base64,' + source;
+    const panel = document.createElement('div');
+    panel.append(title, img);
+    images.append(panel);
+    return img;
+  }
+  const before = baseline && capture('Baseline', baseline);
+  const after = capture('New image', image);
   const save = document.createElement('button');
-  save.textContent = 'Save baseline';
+  save.textContent = baseline ? 'Replace baseline…' : 'Save baseline';
   save.disabled = true;
-  preview.onload = () => { save.disabled = false; };
-  preview.src = 'data:image/png;base64,' + image;
+  Promise.all([before?.decode(), after.decode()]).then(() => {
+    if (before) {
+      const diff = document.createElement('div');
+      diff.append('Difference · Changed pixels in pink', screenshotDifference(before, after));
+      images.append(diff);
+    }
+    save.disabled = false;
+  }).catch(() => images.append('Unable to display the complete review. Run again.'));
   const cancel = document.createElement('button');
   cancel.textContent = 'Cancel';
   async function decide(action) {
     if (busy || token !== input.token) return;
     save.disabled = cancel.disabled = true;
     try {
-      await api('/api/baseline', { ...input, action, confirm: action === 'save' });
-      result.textContent = action === 'save'
-        ? 'Baseline saved locally for ' + name + '. Run again to compare.'
-        : 'Review cancelled. No baseline saved.';
+      await api('/api/baseline', { ...input, action, confirm: action !== 'cancel' });
+      if (baseline) {
+        result.textContent = heading + '\nFailed · ' + (action === 'replace'
+          ? 'Baseline replaced locally. Run again to compare.'
+          : 'Review cancelled. Baseline unchanged.');
+      } else {
+        result.textContent = action === 'save'
+          ? 'Baseline saved locally for ' + name + '. Run again to compare.'
+          : 'Review cancelled. No baseline saved.';
+      }
     } catch (error) {
       result.textContent = error.message;
     }
   }
-  save.onclick = () => decide('save');
+  save.onclick = () => baseline
+    ? dialog('Replace saved baseline?', '<p>Use the new image for ' + escapeHTML(name) +
+        ' in future runs of this configuration? The previous image will be overwritten.</p>',
+      'Confirm replacement', () => decide('replace'))
+    : decide('save');
   cancel.onclick = () => decide('cancel');
-  result.append(preview, save, cancel);
+  result.append(images, save, cancel);
 }
 
 function showLocalReport(result, data, environment) {
@@ -1941,7 +2007,7 @@ async function run(faulty, compare = false) {
       : await api('/api/run', { plan: plan(), token, faulty, browser, screenSize });
     if (current !== version) return;
     showDetails(data);
-    if (data.review) return showScreenshotReview(result, data, data);
+    if (data.review) return showScreenshotReview(result, data, data, target);
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent =

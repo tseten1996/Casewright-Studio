@@ -62,7 +62,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
-  let projects, pendingBaseline;
+  let projects;
+  // The latest comparison can produce a candidate for each build.
+  const pendingBaselines = new Map();
   const approvals = new Map();
   const commits = new Map();
   const savedReviews = new Map();
@@ -261,12 +263,12 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           if (running) fail('Finish the run before deleting baselines.', 409);
           if (data.confirm !== true) fail('Confirm deletion of all local baselines.', 403);
           projects.deleteAllBaselines();
-          pendingBaseline = undefined;
+          pendingBaselines.clear();
           return send({ deleted: true });
         }
         if (action === 'delete' && running) fail('Finish the run before deleting a project.', 409);
         const result = projects.request(action, data, review, issue, runs);
-        if (action === 'delete') pendingBaseline = undefined;
+        if (action === 'delete') pendingBaselines.clear();
         // History previews leave the current editor intact. An actual switch retires its token.
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
@@ -344,17 +346,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (data.action === 'delete' && data.confirm === true) {
           projects ??= openProjects(projectFile);
           projects.deleteBaselines(approval.digest);
-          if (pendingBaseline?.digest === approval.digest) pendingBaseline = undefined;
+          if ([...pendingBaselines.values()].some(item => item.digest === approval.digest)) pendingBaselines.clear();
           return send({ deleted: true });
         }
-        const candidate = pendingBaseline;
-        if (!candidate || candidate.approval !== approval || candidate.id !== data.id)
+        const candidate = pendingBaselines.get(data.id);
+        if (!candidate || candidate.approval !== approval)
           fail('Screenshot review expired. Run again.', 409);
-        if (data.action === 'save' && data.confirm === true) projects.saveBaseline(candidate);
+        if (data.action === 'replace' && candidate.expected && data.confirm === true) projects.replaceBaseline(candidate);
+        else if (data.action === 'save' && !candidate.expected && data.confirm === true) projects.saveBaseline(candidate);
         else if (data.action !== 'cancel') fail('Confirm or cancel the screenshot review.');
-        pendingBaseline = undefined;
-        approval.result = undefined;
-        return send({ saved: data.action === 'save' });
+        pendingBaselines.delete(data.id);
+        if (!candidate.expected) approval.result = undefined;
+        return send({ saved: data.action !== 'cancel' });
       }
       function environment(row) {
         return JSON.stringify([data.browser ?? 'chromium', data.screenSize ?? 'desktop', row]);
@@ -364,15 +367,18 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         projects ??= openProjects(projectFile);
         return projects.baselineHashes(approval.digest, environment(row));
       }
-      function reviewScreenshot(report, row) {
+      function reviewScreenshot(report, row, hashes) {
         if (report.passed && snapshots.length) report.message += ' Screenshots matched the saved baselines.';
         if (!report.candidate) return;
         const name = plan.steps[report.failedStep - 1].value;
         const id = randomUUID();
-        pendingBaseline = { id, approval, digest: approval.digest, environment: environment(row),
-          name, png: Buffer.from(report.candidate, 'base64') };
-        report.review = { id, name, image: report.candidate };
+        const expected = hashes[name];
+        const baseline = expected && projects.baselineImage(approval.digest, environment(row), name, expected);
+        pendingBaselines.set(id, { approval, digest: approval.digest, environment: environment(row), expected,
+          name, png: Buffer.from(report.candidate, 'base64') });
+        report.review = { id, name, image: report.candidate, baseline };
         delete report.candidate;
+        if (expected) return false;
         delete report.cause;
         report.message = 'Review the captured screenshot before saving a baseline.';
         approval.result = undefined;
@@ -496,6 +502,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
+          pendingBaselines.clear();
           const hashes = Array.from({ length: plan.rows?.length ?? 1 }, (_, index) => baselines(index));
           const result = await runLocal(plan, target, controller.signal, undefined, traces, viewport, hashes);
           const reports = result.rows ?? [result];
@@ -506,7 +513,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             report.traceSkipReason = 'Trace expired during this run.';
           }
           for (const [index, report] of reports.entries()) {
-            if (reviewScreenshot(report, index)) return sendRun(result, viewport);
+            if (reviewScreenshot(report, index, hashes[index])) return sendRun(result, viewport);
             recordRun(report);
           }
           approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
@@ -572,11 +579,12 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (path === '/api/compare' || data.faulty !== true) approval.suggestions = undefined;
         if ((path === '/api/compare' || data.faulty === true) && snapshots.some(step => !hashes[step.value]))
           fail('Run Healthy first to review missing screenshot baselines.');
+        pendingBaselines.clear();
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
             const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
-            reviewScreenshot(result, 0);
+            reviewScreenshot(result, 0, hashes);
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -590,7 +598,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
         const faulty = data.faulty === true;
         const result = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
-        if (reviewScreenshot(result, 0)) return sendRun(result, viewport);
+        if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
         recordRun(result);
         if (!faulty) {
           result.suggestions = suggestedChecks(plan, result);
