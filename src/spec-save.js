@@ -33,7 +33,7 @@ export async function listFolders(folder = homedir()) {
   return { directory, parent: dirname(directory), children };
 }
 
-export async function destination(folder, titles) {
+export async function destination(folder, titles, needsLogin = false) {
   const { directory, info } = await checkedDirectory(folder);
   const names = titles.map(title => fileName(title) + '.spec.ts');
   if (new Set(names).size !== names.length)
@@ -41,10 +41,22 @@ export async function destination(folder, titles) {
   const setup = await project.inspect(directory);
   const target = { directory, setup, names, paths: names.map(name => join(directory, 'tests', name)), dev: String(info.dev), ino: String(info.ino) };
   if (setup.createProject) target.workflow = await project.availableWorkflow(directory);
-  if (setup.testsId) {
-    const result = await writer(target, { review: true });
+  const reviewIgnore = needsLogin && setup.createProject;
+  if (setup.testsId || reviewIgnore) {
+    const { result, ignore } = await writer(target, { review: true, reviewIgnore });
     if (names.length === 1) target.existing = result;
     else target.conflicts = result;
+    if (reviewIgnore) {
+      const before = ignore?.text ?? '';
+      const rule = 'playwright/.auth/';
+      const newline = before.includes('\r\n') ? '\r\n' : '\n';
+      const separator = before && !before.endsWith('\n') ? newline : '';
+      const lines = before.split(/\r?\n/);
+      // A later negation can re-include the directory.
+      const covered = lines.lastIndexOf(rule) > lines.findLastIndex(line => line.startsWith('!'));
+      const after = covered ? before : before + separator + rule + newline;
+      target.ignore = { existing: ignore, after };
+    }
   }
   return target;
 }
@@ -69,7 +81,7 @@ function writer(target, action) {
       else if (status === 5)
         reject(new Error('Could not initialize Git. Check that Git is installed or save without Git.'));
       else if (status === 4)
-        reject(new Error('Choose a regular UTF-8 spec file up to 1 MiB without links.'));
+        reject(new Error('Choose a regular UTF-8 spec or .gitignore file up to 1 MiB without links.'));
       else if (status === 3)
         reject(Object.assign(new Error('The destination changed. Review the path again.'), { status: 409 }));
       else if (status === 2)

@@ -1448,6 +1448,12 @@ function saveDialog(workflows, initialFolder = '') {
         changes.textContent = pending.diff;
         $('content').append(changes);
       }
+      if (pending.ignoreDiff) {
+        $('content').insertAdjacentHTML('beforeend', '<pre id="ignore-diff" tabindex="0"></pre>');
+        $('ignore-diff').textContent = pending.ignoreDiff;
+        if (pending.updateIgnore) $('content').insertAdjacentHTML('beforeend',
+          '<label class="inline"><input type="checkbox" id="update-ignore" required> Apply these changes to .gitignore</label>');
+      }
       const additions = [...pending.files];
       if (pending.createTests) additions.push('tests/');
       if (additions.length) {
@@ -1498,6 +1504,7 @@ function saveDialog(workflows, initialFolder = '') {
     try {
       const { commit } = await api('/api/save-spec', {
         ...selection(), confirmation: pending.confirmation, confirm: true,
+        updateIgnore: Boolean(pending.updateIgnore && $('update-ignore').checked),
         addWorkflow: Boolean(pending.workflow && $('add-workflow').checked),
         initGit: pending.canInitGit && $('init-git').checked,
         createProject: pending.createProject, browsers: pending.browsers, replace: Boolean(pending.diff),

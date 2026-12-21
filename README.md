@@ -183,7 +183,11 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 - **Start with a requirement.** Click **New test**, enter the start URL and add steps manually. For **Draft with AI**, [configure a compatible model](docs/model.md) first. A draft can add steps after your recording. Review suggested locators and questions against the requirement.
 - **Pick a locator.** In the step editor, choose **Pick element** for `/demo` or a page on `CASEWRIGHT_APP_ORIGIN`. Click an element in the initial viewport to fill a unique locator. Studio opens a fresh Chromium preview for 90 seconds. It does not replay steps or send the click to the app. Review the locator and choose **Save changes** to return the plan to draft. **Cancel picking** keeps the current fields.
 
-If a workflow starts after sign-in, set **Login state path** to a name like `playwright/.auth/reviewer.json`. This records the requirement in the plan. Studio does not read the file or configure the exported test to use it. Changing or clearing the path resets approval. Never record sign-in, paste credentials or cookies, or commit a login state file.
+If a workflow starts after sign-in, set **Login state path** to a name like `playwright/.auth/reviewer.json`. The exported spec uses this path as Playwright’s `storageState`. Studio runs always start without loading it. Changing or clearing the path resets approval. Never record sign-in, paste credentials or cookies, or commit a login state file.
+
+When creating a project for a marked plan, Studio shows the change to `.gitignore`. Review and confirm any edit to an existing file. In an existing Playwright project, add `playwright/.auth/` yourself. Verify the file is ignored and untracked before signing in.
+
+From your project root with Playwright installed, run `mkdir -p playwright/.auth`, then `npx playwright open --save-storage=playwright/.auth/reviewer.json https://app.example.test`. Substitute your approved test URL and the exact path in the plan. Sign in manually with a synthetic test account, wait for the signed-in page, then close the browser to save state. Run `npx playwright test` from that root. Repeat when the session expires. Keep the file local and out of CI artifacts.
 
 End with an assertion. **Save plan** downloads a valid [JSON plan](docs/plan.md) for later editing. Save before closing the tab. **Approve test** enables copying and exporting the spec and running eligible tests. Review again after editing.
 

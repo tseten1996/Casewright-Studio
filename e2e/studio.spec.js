@@ -1709,6 +1709,9 @@ test('a login state path survives plan download and resets approval on edit', as
   const path = 'playwright/.auth/reviewer.json';
   await field.fill(path);
   await approve(page);
+  expect(await download(page, 'Export test')).toContain(`test.use({ storageState: "${path}" });`);
+  await page.locator('#good').click();
+  await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 28000 });
   const json = await download(page, 'Save plan');
   expect(JSON.parse(json).plan.loginStatePath).toBe(path);
   await field.clear();
@@ -1719,4 +1722,28 @@ test('a login state path survives plan download and resets approval on edit', as
   await page.locator('#submit').click();
   await expect(field).toHaveValue(path);
   await expect(page.locator('#badge')).toHaveText('Draft');
+});
+
+test('project creation requires review of an existing .gitignore edit', async ({ page }) => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'studio-ignore-')));
+  const path = join(folder, '.gitignore');
+  try {
+    await writeFile(path, 'dist/\n');
+    await page.goto('/');
+    await page.getByLabel('Login state path').fill('playwright/.auth/reviewer.json');
+    await approve(page);
+    await page.getByRole('button', { name: 'Save to folder' }).click();
+    await page.getByLabel('Destination folder').fill(folder);
+    await page.getByRole('button', { name: 'Review path' }).click();
+    await expect(page.locator('#ignore-diff')).toContainText('+playwright/.auth/');
+    const save = page.getByRole('button', { name: 'Create project and save', exact: true });
+    await save.click();
+    expect(await readFile(path, 'utf8')).toBe('dist/\n');
+    await page.getByLabel('Apply these changes to .gitignore').check();
+    await save.click();
+    await expect(page.locator('#dialog')).toBeHidden();
+    expect(await readFile(path, 'utf8')).toBe('dist/\nplaywright/.auth/\n');
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });

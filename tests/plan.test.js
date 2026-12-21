@@ -327,7 +327,8 @@ test('login state is an optional safe path only', () => {
   assert.deepEqual(validatePlan(marked), marked);
   const ordinary = { ...plan, loginStatePath: 'playwright/.auth/token.json' };
   assert.deepEqual(validatePlan(ordinary), ordinary);
-  assert.equal(compilePlan(marked), compilePlan(plan));
+  assert.ok(compilePlan(marked).includes(`test.use({ storageState: "${marked.loginStatePath}" });`));
+  assert.equal(compilePlan(marked, { studioRun: true }), compilePlan(plan));
   for (const loginStatePath of [
     null, { cookies: [] }, '', 'user.json', '/playwright/.auth/user.json', 'playwright/.auth/',
     ...['../user', 'sub/user', 'sub\\user', 'a%2fb', '.hidden', 'a b', 'NUL.json', 'user.',

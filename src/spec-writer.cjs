@@ -89,13 +89,21 @@ function writeWorkflow(directory, root, workflow) {
   if (current.dev !== root.dev || current.ino !== root.ino) refuse(3);
 }
 
-process.once('message', async ({ directory, dev, ino, setup, browsers, names, code, baseURL, review, existing, initGit, workflow, addWorkflow }) => {
+process.once('message', async ({ directory, dev, ino, setup, browsers, names, code, baseURL, review, reviewIgnore, ignore, existing, initGit, workflow, addWorkflow }) => {
   try {
     const current = statSync('.', { bigint: true });
     if (realpathSync('.') !== directory || String(current.dev) !== dev || String(current.ino) !== ino) process.exit(1);
     if (!isDeepStrictEqual(await inspect('.'), setup)) refuse(3);
+    const previousIgnore = reviewIgnore || ignore ? snapshot('.gitignore') : undefined;
+    if (review && !setup.testsId)
+      return process.send({ ignore: previousIgnore }, () => process.exit(0));
+    if (ignore && !isDeepStrictEqual(previousIgnore, ignore.existing)) refuse(3);
     if (!review && !existing && setup.testsId &&
         names.some(name => lstatSync(join('tests', name), { throwIfNoEntry: false }))) refuse(2);
+    if (ignore && ignore.after !== previousIgnore?.text) {
+      if (previousIgnore) replace('.gitignore', ignore.after, previousIgnore);
+      else writeFileSync('.gitignore', ignore.after, exclusive);
+    }
     if (!review && addWorkflow) writeWorkflow(directory, current, workflow);
     if (!review && initGit && setup.canInitGit) initializeGit();
     if (!setup.testsId) mkdirSync('tests', { mode: 0o700 });
@@ -116,7 +124,7 @@ process.once('message', async ({ directory, dev, ino, setup, browsers, names, co
         if (entry && (!entry.isFile() || entry.nlink !== 1)) refuse(4);
         return Boolean(entry);
       });
-      return process.send(result, () => process.exit(0));
+      return process.send({ result, ignore: previousIgnore }, () => process.exit(0));
     }
     if (existing) replace(names[0], code[0], existing);
     else {

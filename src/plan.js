@@ -443,7 +443,7 @@ export function resolveRowSteps(steps, values) {
 }
 
 export function compilePlan(input, options) {
-  const { title, url, steps, rows } = validatePlan(input, options);
+  const { title, url, steps, rows, loginStatePath } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
   const imports = [
     ...(observe && options.baselines ? ["import { compareScreenshot } from './screenshot';"] : []),
@@ -454,6 +454,8 @@ export function compilePlan(input, options) {
       : "import { test, expect } from '@playwright/test';",
     '',
   ];
+  if (loginStatePath && !options?.studioRun)
+    imports.push(`test.use({ storageState: ${quote(loginStatePath)} });`, '');
   if (!rows || options?.originalValues) {
     return [...imports, ...compileTest(title, url, steps, observe, observe && options.baselines), ''].join('\n');
   }
