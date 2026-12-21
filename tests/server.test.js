@@ -928,13 +928,16 @@ test('only valid, non-sensitive proposals can occupy the single in-memory slot',
   const plan = await get('/sample.json');
   const offer = '/api/proposals';
   const take = '/api/proposals/take';
-  await post(offer, { plan }, 403, { origin: null });
+  for (const headers of [{ host: 'other.example.test' }, { origin: null }, { 'x-casewright': null }]) {
+    await post(offer, { plan }, 403, headers);
+  }
   await post(offer, { plan, reviewed: true }, 400);
   await post(offer, { plan: { ...plan, steps: [] } }, 400);
   assert.deepEqual(await post(take, {}), {});
   assert.deepEqual(await post(offer, { plan }, 202), { queued: true });
   await post(offer, { plan: { ...plan, title: 'token=abc' } }, 400);
   await post(offer, { plan: { ...plan, title: 'Replacement' } }, 409);
+  await post(take, {}, 403, { host: 'other.example.test' });
   await post(take, {}, 403, { 'x-casewright': null });
   assert.deepEqual(await post(take, {}), { plan });
   assert.deepEqual(await post(take, {}), {});

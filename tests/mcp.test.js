@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +11,17 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import plan from '../examples/sample.json' with { type: 'json' };
 import { openProjects } from '../src/projects.js';
 
-test('stdio tools read only validated current plans and never initialize or write storage', async t => {
+test('MCP tools can only read validated workflows and queue drafts, never approve, export, save or run', async t => {
+  const requests = [];
+  const studio = createServer(async (req, res) => {
+    const body = (await req.setEncoding('utf8').toArray()).join('');
+    requests.push({ method: req.method, path: req.url, body });
+    res.writeHead(202, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ queued: true }));
+  }).listen(0, '127.0.0.1');
+  await once(studio, 'listening');
+  t.after(() => new Promise(resolve => studio.close(resolve)));
+
   const dir = mkdtempSync(join(tmpdir(), 'casewright-mcp-'));
   const file = join(dir, 'projects.sqlite');
   const client = new Client({ name: 'test', version: '1.0' });
@@ -18,9 +30,11 @@ test('stdio tools read only validated current plans and never initialize or writ
     rmSync(dir, { recursive: true, force: true });
   });
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['src/mcp.js'], env: { CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
+    command: process.execPath, args: ['src/mcp.js'],
+    env: { PORT: String(studio.address().port), CASEWRIGHT_DB: file, MODEL_API_KEY: 'sensitive-fixture' },
   }));
-  const { tools } = await client.listTools();
+  const { tools, nextCursor } = await client.listTools();
+  assert.equal(nextCursor, undefined, 'The safety test must cover every page of tools');
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_workflows', 'propose_plan', 'read_plan']);
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, tool.name !== 'propose_plan');
   const list = () => client.callTool({ name: 'list_workflows', arguments: {} });
@@ -61,6 +75,19 @@ test('stdio tools read only validated current plans and never initialize or writ
     assert.equal(result.isError, true);
     assert.doesNotMatch(JSON.stringify(result), /token=abc|sensitive-fixture/);
   }
+  const propose = args => client.callTool({ name: 'propose_plan', arguments: args });
+  for (const field of [{ reviewed: true }, { approved: true }, { token: 'fake' }]) {
+    assert.equal((await propose({ plan, ...field })).isError, true);
+    assert.equal((await propose({ plan: { ...plan, ...field } })).isError, true);
+  }
+  assert.deepEqual(requests, []);
+  assert.ok(!(await propose({ plan })).isError);
+  assert.equal(requests.length, 1);
+  const [{ method, path, body }] = requests;
+  assert.equal(method, 'POST');
+  assert.equal(path, '/api/proposals');
+  assert.deepEqual(JSON.parse(body), { plan });
+
   assert.deepEqual(readFileSync(file), before);
   assert.equal(statSync(file).mtimeMs, modified);
   assert.deepEqual(readdirSync(dir), ['projects.sqlite']);
