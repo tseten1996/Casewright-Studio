@@ -4,6 +4,7 @@ import { constants, copyFile, mkdir } from 'node:fs/promises';
 import { basename, join, parse } from 'node:path';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { browserEnvironment } from './src/sensitive.js';
 import { makeServer } from './src/server.js';
 
 // Playwright deletes downloads with the temporary profile. Keep a copy without
@@ -31,12 +32,11 @@ try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const { MODEL_API_KEY, CASEWRIGHT_GITHUB_TOKEN, ...env } = process.env;
   context = await chromium.launchPersistentContext('', {
     headless: false,
     chromiumSandbox: true,
     viewport: null,
-    env,
+    env: browserEnvironment(),
     args: ['--app=about:blank', '--window-size=1280,900'],
     ignoreDefaultArgs: ['about:blank', '--enable-automation'],
   });

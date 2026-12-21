@@ -64,9 +64,15 @@ function containsSecret(text) {
   return false;
 }
 
+const secretNames = ['MODEL_API_KEY', 'OPENAI_API_KEY', 'CASEWRIGHT_GITHUB_TOKEN'];
+
 export function configuredSecrets() {
-  return [process.env.MODEL_API_KEY, process.env.OPENAI_API_KEY, process.env.CASEWRIGHT_GITHUB_TOKEN]
-    .map(key => key?.trim()).filter(Boolean);
+  return secretNames.map(name => process.env[name]?.trim()).filter(Boolean);
+}
+
+export function browserEnvironment(env = process.env) {
+  // Windows environment names are case-insensitive.
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !secretNames.includes(name.toUpperCase())));
 }
 
 export function checkSecret(field, value) {
