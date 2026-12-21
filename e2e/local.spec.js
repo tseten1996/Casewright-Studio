@@ -37,6 +37,8 @@ async function fixture(fn) {
       if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       const extras = {
+        '/duplicate': '<button>Save</button>',
+        '/disabled': '<script>button.disabled = true</script>',
         '/failure': `<script>
           button.onclick = () => {
             const saved = document.querySelector('div');
@@ -139,6 +141,7 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await page.locator('#target').fill(target + '/failure');
     await approve();
     await run();
+    await expect(page.locator('#report .fail').last()).toContainText('Cause: assertion did not match', { timeout: 12000 });
     const snapshots = page.locator('#report .snapshots');
     await expect(snapshots.locator('pre')).toHaveText(
       [/Saving…/, /<img src=x onerror=alert\(1\)>/], { timeout: 12000 },
@@ -153,9 +156,27 @@ test('rejects redirects, cross-port requests, sockets, SharedWorkers and WebRTC 
       const result = await runLocal(plan(target + path), target, new AbortController().signal);
       expect(result.requests).toEqual([{ method: 'GET', path, status: path === '/redirect' ? 302 : 200 }]);
       expect(result.passed, path).toBe(false);
+      expect(result.cause, path).toBe('blocked network request');
       expect(result.message, path).toContain('Blocked network');
     }
     expect(hits).toEqual([]);
+  });
+});
+
+test('distinguishes missing, duplicate and disabled controls from other errors', async () => {
+  await fixture(async ({ target }) => {
+    for (const [path, cause] of [
+      ['/missing', 'target not found'],
+      ['/duplicate', 'target not unique'],
+      ['/disabled', 'timed out'],
+      ['/unsupported', 'unknown'],
+    ]) {
+      const input = plan(target + path);
+      if (path === '/missing') input.steps[1].locator.name = 'Missing';
+      if (path === '/unsupported') input.steps[1].action = 'check';
+      const result = await runLocal(input, target, new AbortController().signal);
+      expect(result, path).toMatchObject({ passed: false, cause, message: expect.stringContaining('Step 2 failed.') });
+    }
   });
 });
 

@@ -1181,10 +1181,14 @@ async function showSnapshots(result, trace, label) {
   }
 }
 
+function runMessage(run) {
+  return run.passed ? run.message : run.message + ' · Cause: ' + (run.cause || 'unknown');
+}
+
 function showComparison(result, data) {
   result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
   const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
-    ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + run.message;
+    ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + runMessage(run);
   result.textContent = [
     describe('Healthy', data.healthy),
     describe('Faulty', data.faulty),
@@ -1279,7 +1283,7 @@ async function runApplication(input) {
     showDetails(data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
     result.textContent = 'Local app · ' + (data.passed ? 'Passed' : 'Failed') +
-      ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + data.message;
+      ' · ' + (data.durationMs / 1000).toFixed(1) + 's\n' + runMessage(data);
     if (data.requests.length) {
       const lines = data.requests.map(({ method, path, status }) =>
         method + ' ' + path + ' · ' + (status ?? 'No response'));
@@ -1330,7 +1334,7 @@ async function run(faulty, compare = false) {
       ' · ' +
       (data.durationMs / 1000).toFixed(1) +
       's\n' +
-      data.message;
+      runMessage(data);
     showTrace(result, data);
     showHistory(result, data.history);
   } catch (e) {

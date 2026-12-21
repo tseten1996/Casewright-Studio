@@ -218,6 +218,7 @@ test('compare, repair missed coverage offline, review again and detect the regre
   await expect(page.locator('#workflow-confidence')).toHaveText(
     'Confidence: 100% · 1 clean run · 0 failures · 1 expected faulty-build failure excluded');
   await expect(report).toContainText('Expected 0 matching elements, received 1.');
+  await expect(report).toContainText('Cause: assertion did not match');
 });
 
 const projectTest = test.extend({
@@ -621,10 +622,12 @@ test('a failed run links the verified GitHub change', async ({ page }) => {
   await page.goto('/');
   await approve(page);
   await page.route('**/api/run', route => route.fulfill({ json: {
-    passed: false, message: 'Step 5 failed.', durationMs: 200,
+    passed: false, message: 'Step 5 failed. <img src=x>', durationMs: 200,
     history: { repo: 'org/app', path: 'web/demo.html', pull: 22, issue: { repo: 'org/app', number: 13 } },
   } }));
   await page.locator('#bad').click();
+  await expect(page.locator('#report')).toContainText('Step 5 failed. <img src=x> · Cause: unknown');
+  await expect(page.locator('#report img')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Pull request #22' })).toHaveAttribute('href', 'https://github.com/org/app/pull/22');
   await expect(page.getByRole('link', { name: 'Issue #13' })).toHaveAttribute('href', 'https://github.com/org/app/issues/13');
 });

@@ -1,6 +1,7 @@
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
+import { failureCause } from './failure.js';
 import { performStep } from './plan.js';
 import { checkTarget } from './local-runner.js';
 import { sensitive } from './sensitive.js';
@@ -40,7 +41,12 @@ async function execute(input, origin, report, captureTrace) {
     socket.destroy();
   });
   let message = 'Could not launch Chromium. Check your Playwright installation.';
-  const denied = { passed: false, message: 'Blocked network request. Use one origin without redirects, WebSockets, SharedWorkers or WebRTC.' };
+  const denied = () => ({
+    passed: false,
+    cause: 'blocked network request',
+    message: (step ? 'Step ' + step + ' failed. ' : '') +
+      'Blocked network request. Use one origin without redirects, WebSockets, SharedWorkers or WebRTC.',
+  });
   try {
     const plan = checkTarget(input, origin);
     // Chromium has no working outbound proxy. Only the handler below fetches HTTP
@@ -103,17 +109,17 @@ async function execute(input, origin, report, captureTrace) {
     const page = await context.newPage();
     message = 'Could not open the configured local application.';
     const response = await page.goto(plan.url, { timeout: 6000 });
-    if (!response?.ok()) return { passed: false, message };
+    if (!response?.ok()) return blocked ? denied() : { passed: false, message, cause: 'unknown' };
     for (const item of plan.steps) {
-      if (blocked) return denied;
+      if (blocked) return denied();
       step++;
       if (process.connected) process.send({ step });
       message = 'Step ' + step + ' failed. Check the locator and expected result.';
       await performStep(page, expect.configure({ timeout: 2000 }), item);
     }
-    return blocked ? denied : { passed: true, message: 'All local application steps passed in Chromium.' };
-  } catch {
-    return blocked ? denied : { passed: false, message };
+    return blocked ? denied() : { passed: true, message: 'All local application steps passed in Chromium.' };
+  } catch (error) {
+    return blocked ? denied() : { passed: false, message, cause: failureCause(error) };
   } finally {
     if (captureTrace && !stopping && context) {
       await context.tracing.stop({ path: 'trace.zip' }).catch(() => {});

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { failureCause } from './failure.js';
 import { traceSkipReason } from './sensitive.js';
 import { compilePlan } from './plan.js';
 
@@ -73,12 +74,13 @@ function execute(cwd) {
 }
 
 // Never return snippets, paths, locators or text copied from the reporter.
-function describeFailure(result) {
+function describeFailure(result, cause) {
   const message = stripVTControlCharacters(result.error?.message ?? '');
   // A locator or expected value in the call log can itself contain error names.
   const [heading] = message.split('\n', 1);
   if (heading.startsWith('Error: browserType.launch:')) throw new Error(installHint);
-  if (heading.includes('strict mode violation'))
+  if (cause === 'target not found') return 'No element matched the locator.';
+  if (cause === 'target not unique')
     return 'The locator matched multiple elements. Choose a more specific target.';
   if (heading.includes('toHaveCount')) {
     const counts = /^Expected(?: count)?: +(\d+)\r?\nReceived(?: count)?: +(\d+)$/m.exec(message);
@@ -110,7 +112,8 @@ function summarize(report, code, source) {
     .flatMap((line, i) => (/^  await (?:expect|page\.getBy)/.test(line) ? [i + 1] : []));
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
-  return { passed: false, message: prefix + describeFailure(result) };
+  const cause = failureCause(result.error, result.status);
+  return { passed: false, message: prefix + describeFailure(result, cause), cause };
 }
 
 export async function runDemo(plan, baseURL, faulty = false, traces) {
