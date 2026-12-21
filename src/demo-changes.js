@@ -1,6 +1,6 @@
 import { sensitive } from './sensitive.js';
 
-// Runs in Chromium. Read only the properties needed for the demo, never list text or HTML.
+// Runs in the demo page. Read only the properties needed for the demo, never list text or HTML.
 function readDemo() {
   const visible = element => element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     && element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0;

@@ -1,3 +1,4 @@
+import { browserLabel } from './browsers.js';
 import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
@@ -411,6 +412,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
           fail('Confirm the configured local application before running.', 403);
         if (running) fail('A test is already running.', 409);
+        if (browserLabel(data.browser) !== 'Chromium')
+          fail('Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.');
         if (path === '/api/local-confirm') {
           approval.confirmation = randomUUID();
           return send({ confirmation: approval.confirmation });
@@ -480,6 +483,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         }
       }
       if (running) fail('A test is already running.', 409);
+      const browser = browserLabel(data.browser);
       running = true;
       try {
         // A faulty-only run leaves the last healthy observations available for review.
@@ -487,7 +491,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
-            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces);
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser);
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -497,10 +501,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           if (!comparison.healthy.passed || !comparison.faulty.passed)
             comparison.history = await lookupHistory(true);
           approval.suggestions = comparison.suggestions;
-          return sendRun(comparison);
+          return sendRun({ ...comparison, browser });
         }
         const faulty = data.faulty === true;
-        const result = recordRun(await runDemo(plan, base, faulty, traces));
+        const result = recordRun(await runDemo(plan, base, faulty, traces, data.browser));
         if (!faulty) {
           result.suggestions = suggestedChecks(plan, result);
           approval.suggestions = result.suggestions;

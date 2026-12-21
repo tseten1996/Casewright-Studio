@@ -107,6 +107,8 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       await page.locator('#submit').click();
     }
     await approve();
+    await expect(page.locator('#run-browser')).toBeDisabled();
+    await expect(page.locator('#browser-limit')).toBeVisible();
     async function checkSavedRuns(expected) {
       await page.locator('#save-knowledge').click();
       await page.getByRole('button', { name: 'Save workflow' }).click();

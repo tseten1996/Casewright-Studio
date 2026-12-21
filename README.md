@@ -98,6 +98,8 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 2. Review the steps and Playwright preview. Click **Approve test**.
 3. Run **Healthy build**, then **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
 
+Under **Test runs**, choose **Run browser** to switch from Chromium (the default) to Firefox or WebKit. For a source checkout, install the optional browsers with `npx playwright install firefox webkit`. Each report names the browser used.
+
 You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
 
 Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check**, select the list item count and choose **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. After a passing healthy demo run or comparison, Studio offers missing checks for the observed driver count and blank-license alert. Selected checks follow the observed step and any request checks attached to it. A check before an action does not verify its outcome.
@@ -120,7 +122,7 @@ CASEWRIGHT_APP_ORIGIN=http://127.0.0.1:3000 npm start
 
 Create or import a plan with a matching start URL such as `http://127.0.0.1:3000/form`. Review the steps, approve the plan, choose **Run local app**, and confirm the exact destination. **Cancel run** stops the worker. It cannot undo writes to your app.
 
-Each run starts a fresh Chromium session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
+Local app runs require Chromium because Studio relies on Chromium-specific proxy, DNS and WebRTC controls. Each run starts a fresh session. Use a self-contained build with synthetic data. Redirects, WebSockets, SharedWorkers, WebRTC and cross-origin dependencies are blocked. Keep production credentials and live integrations out of your app. See [execution boundaries and troubleshooting](docs/runner.md#local-application-runs).
 
 ## Review saved workflows
 
