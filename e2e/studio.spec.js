@@ -1620,3 +1620,38 @@ for (const [engine, label] of [[firefox, 'Firefox'], [webkit, 'WebKit']]) {
     }
   });
 }
+
+test('parameter and data row edits retire approval and preserve named columns', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  const mark = async name => {
+    await page.locator('[data-edit="2"]').click();
+    await page.getByLabel('Parameter name').fill(name);
+    await page.locator('#submit').click();
+    await expect(page.locator('#steps')).toContainText('Parameter · ' + name);
+    await expect(page.locator('#badge')).toHaveText('Draft');
+  };
+  await mark('Message');
+  await approve(page);
+  await page.locator('#add-row').click();
+  await page.getByLabel('Row name').fill('Missing license');
+  await page.getByLabel('Message', { exact: true }).fill('person@example.org');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('sensitive');
+  await page.locator('#cell-0').fill('Required');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await approve(page);
+  await mark('Alert');
+  await expect(page.locator('#data-rows')).toContainText('Alert = “Required”');
+  await approve(page);
+  await page.locator('[data-row="0"]').click();
+  await page.locator('#cell-0').fill('Missing');
+  await page.locator('#submit').click();
+  await expect(page.locator('#data-rows')).toContainText('Alert = “Missing”');
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await approve(page);
+  await page.getByRole('button', { name: 'Delete row Missing license' }).click();
+  await expect(page.locator('#data-rows')).toBeEmpty();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+});

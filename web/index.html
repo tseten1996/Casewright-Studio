@@ -103,6 +103,14 @@
             <div id="record-status" role="status" aria-label="Recording" tabindex="-1">Not recording</div>
             <div id="notes" hidden></div>
             <ol id="steps"></ol>
+            <section id="data" hidden aria-label="Data rows">
+              <div class="row between">
+                <h2>Data rows</h2>
+                <button id="add-row" class="link small" data-icon="plus">Add row</button>
+              </div>
+              <p>Use synthetic data only. Runs and Playwright exports use the original step values.</p>
+              <div id="data-rows"></div>
+            </section>
           </section>
         </div>
         <div class="stack right">

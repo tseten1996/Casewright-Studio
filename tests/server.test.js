@@ -130,6 +130,15 @@ test('preview is separate from approval, and a token cannot authorize a changed 
   const edited = structuredClone(plan);
   edited.steps.at(-1).value = '1';
   await post('/api/run', { plan: edited, token }, 403);
+
+  plan.steps.at(-1).parameter = 'Matches';
+  await post('/api/run', { plan, token }, 403);
+  plan.rows = [{ name: 'Empty list', values: { Matches: '0' } }];
+  const approval = await post('/api/approve', { plan, reviewed: true });
+  plan.rows[0].values.Matches = '1';
+  await post('/api/run', { plan, token: approval.token }, 403);
+  plan.rows[0].name = 'person@example.org';
+  await post('/api/approve', { plan, reviewed: true }, 400);
 });
 
 test('an approved external plan is exportable but cannot run on the server', async (t) => {

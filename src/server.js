@@ -21,7 +21,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { validatePlan, validateStep, compilePlan, roles } from './plan.js';
+import { validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runDemo } from './runner.js';
 
@@ -261,6 +261,11 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
       }
+      if (path === '/api/rows') {
+        if (!Array.isArray(data.parameters) || data.parameters.length > 80) fail('Check the parameters.');
+        const parameters = data.parameters.map(step => validateStep(step));
+        return send({ rows: validateRows(parameters, data.rows) });
+      }
       if (path === '/api/step') return send({ step: validateStep(data.step) });
       if (path === '/api/recordings/list') return send(await listRecordings(recordingsDir));
       if (path === '/api/recordings/delete') {
@@ -313,7 +318,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
       const plan = validatePlan(data.plan, { allowRedacted });
       const code = compilePlan(plan, { allowRedacted });
-      if (path === '/api/preview') return send({ code });
+      if (path === '/api/preview') return send(data.importing === true ? { plan } : { code });
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();

@@ -32,3 +32,36 @@ export function traceSkipReason(plan) {
         sensitive('', value.trim())))
     return 'Trace skipped because the plan may contain sensitive data.';
 }
+
+// Ordinary route names and validation messages can contain credential labels.
+// Look at the associated value, including common sequences used as weak secrets.
+export function credentialValue(value) {
+  if (!value || value.length < 8) return false;
+  return /^[a-f\d]{8,}$/i.test(value) ||
+    'abcdefghijklmnopqrstuvwxyz'.includes(value.toLowerCase()) ||
+    /\d|[_+/=~@#$%&*!]|\w\.\w/.test(value) ||
+    (/[A-Z]/.test(value.slice(1)) && /[a-z]/.test(value)) ||
+    value.length >= 24;
+}
+
+function containsSecret(text) {
+  if (/\[REDACTED\]|-----BEGIN [\w ]*PRIVATE KEY|\b(?:sk-[\w-]{12}|gh[pousr]_|github_pat_)/i.test(text))
+    return true;
+  // A standalone authorization header can contain even a short opaque token.
+  if (/^(?:authorization:\s*bearer\s+[\w.+/~=-]+|bearer\s+[\w.+/~=-]{8,})$/im.test(text.trim())) return true;
+  for (const [, encoded] of text.matchAll(/\bBasic\s+([a-z\d+/]{10,}={0,2})/gi)) {
+    if (encoded.length >= 12 && (Buffer.from(encoded, 'base64').includes(':') ||
+        /[A-Z\d+/=]/.test(encoded))) return true;
+  }
+  const fields = /(?:\bBearer\s+|(?:password|token|secret|api[-_]?key)\s*[:=]\s*["']?)([^\s"',;]+)/gi;
+  for (const [, value] of text.matchAll(fields)) {
+    if (credentialValue(value)) return true;
+  }
+  return false;
+}
+
+export function checkSecret(field, value) {
+  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
+  if (keys.some(key => key && value.includes(key)) || containsSecret(value))
+    throw Object.assign(new Error(field + ' contains a possible secret or redacted data. Remove it before saving.'), { status: 400 });
+}

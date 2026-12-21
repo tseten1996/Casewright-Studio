@@ -238,3 +238,27 @@ test('local execution applies the recorded position before pressing a shortcut',
   }
   assert.deepEqual(calls, [['first', 'ControlOrMeta+a'], [0, 'ControlOrMeta+a'], [2, 'ControlOrMeta+a']]);
 });
+
+test('named data rows follow step validation and exclude sensitive data', () => {
+  const steps = [
+    { action: 'fill', locator: { by: 'label', name: 'City' }, value: '', parameter: 'City' },
+    { action: 'selectOption', locator: { by: 'label', name: 'Region' }, value: 'NW', parameter: 'Region' },
+    { ...count, parameter: 'Matches' },
+  ];
+  const values = { City: '', Region: 'SE', Matches: '02' };
+  const row = { name: 'Empty city', values };
+  const input = { ...plan, steps, rows: [row] };
+  assert.deepEqual(validatePlan(input).rows[0].values, { ...values, Matches: '2' });
+  for (const invalid of [
+    { ...row, name: ' ' }, { ...row, name: 'Bearer abc123456' },
+    { ...row, values: { ...values, extra: '' } },
+    { ...row, values: { City: '', Matches: '1' } },
+    ...[{ City: 'me@example.org' }, { City: '[REDACTED]' }, { Region: '' },
+      { Matches: '-1' }, { City: 'password=short' }, { Region: 2 }]
+      .map(change => ({ ...row, values: { ...values, ...change } })),
+  ]) assert.throws(() => validatePlan({ ...input, rows: [invalid] }, { allowRedacted: true }), /Row 1/);
+  assert.throws(() => validatePlan({ ...input, rows: [row, row] }), /unique row name/);
+  assert.throws(() => validatePlan({ ...input, steps: [...steps, steps[2]] }), /unique name/);
+  assert.throws(() => validateStep({ ...submit, parameter: 'Button' }), /unsupported/);
+  assert.throws(() => validateStep({ ...steps[0], locator: { by: 'label', name: 'Password' } }), /sensitive/);
+});
