@@ -1516,7 +1516,8 @@ test('pick a locator without running steps or changing other steps', async ({ pa
     await expect(page.locator('#picker-page')).toBeVisible({ timeout: 15000 });
   };
   await open();
-  await page.getByText('Cancel picking').click();
+  await checkDialogExit(page.locator('#element-picker'), '#picker-page', 'button');
+  await expect(page.locator('#element-picker')).toHaveCount(0);
   await expect(page.locator('#role')).toHaveValue('alert');
   await open();
   await page.locator('#picker-page').click({ position: { x: 5, y: 5 } });
@@ -1876,4 +1877,35 @@ test('duplicate keeps distinct column and snapshot names and stops at 80 steps',
   expect(saved.steps[1]).toEqual({ ...city, parameter: 'City-2' });
   expect(saved.rows[0].values).toEqual({ City: 'Rome', 'City-2': 'Rome' });
   expect(saved.steps.at(-1)).toEqual({ action: 'screenshot', value: 'city-2.png' });
+});
+
+async function checkDialogExit(dialog, bodySelector, cancelSelector) {
+  // Hold the actual transition halfway through, independent of CI frame timing.
+  const preserved = await dialog.evaluate(async (panel, { bodySelector, cancelSelector }) => {
+    await Promise.all(panel.getAnimations().map(animation => animation.finished));
+    const height = panel.offsetHeight;
+    const body = panel.querySelector(bodySelector);
+    const closed = new Promise(resolve => panel.addEventListener('close', resolve, { once: true }));
+    panel.querySelector(cancelSelector).click();
+    const fade = panel.getAnimations().find(animation => animation.transitionProperty === 'opacity');
+    fade.pause();
+    fade.currentTime = fade.effect.getTiming().duration / 2;
+    await closed;
+    const intact = panel.offsetHeight === height && body.isConnected;
+    fade.play();
+    return intact;
+  }, { bodySelector, cancelSelector });
+  expect(preserved).toBe(true);
+}
+
+test('closing the step editor preserves its contents and height through the fade', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#add').click();
+  await checkDialogExit(page.locator('#dialog'), '#action', '#cancel');
+  await expect(page.locator('#content')).toBeEmpty();
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#add').click();
+  await page.locator('#cancel').click();
+  await expect(page.locator('#content')).toBeEmpty();
 });

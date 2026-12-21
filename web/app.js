@@ -321,10 +321,20 @@ $('close').onclick = $('cancel').onclick = () => {
 $('dialog').oncancel = (e) => {
   if (submitting) e.preventDefault();
 };
+// Follow the actual CSS transition, including cancellation on reopen.
+// With reduced motion there is no fade, so cleanup runs immediately.
+function afterFade(element, cleanup) {
+  const fade = element.getAnimations().find(animation => animation.transitionProperty === 'opacity');
+  if (fade) fade.finished.then(cleanup, cleanup);
+  else cleanup();
+}
+
 $('dialog').onclose = () => {
   // A queued close event can arrive after the next editor opens.
   if ($('dialog').open) return;
-  $('content').replaceChildren();
+  afterFade($('dialog'), () => {
+    if (!$('dialog').open) $('content').replaceChildren();
+  });
   // Native focus restoration cannot reach a replaced or hidden opener.
   if (document.activeElement === document.body || $('dialog').contains(document.activeElement)) {
     returnFocus?.focus();
@@ -735,6 +745,11 @@ function renderSteps() {
   $('add').disabled = steps.length >= maxSteps;
   changed();
 }
+// Text retained for the exit fade no longer belongs to the current plan.
+function currentNotes() {
+  return $('notes').hidden ? '' : $('notes').textContent;
+}
+
 function load(data, requirement = '', notes = [], keepProject = false) {
   if (!keepProject) {
     workflowId = undefined;
@@ -745,8 +760,12 @@ function load(data, requirement = '', notes = [], keepProject = false) {
   $('target').value = data.url;
   $('login-state').value = data.loginStatePath ?? '';
   $('goal').value = requirement;
-  $('notes').hidden = !notes.length;
-  $('notes').textContent = notes.join('\n');
+  const panel = $('notes');
+  panel.hidden = !notes.length;
+  if (notes.length) panel.textContent = notes.join('\n');
+  else afterFade(panel, () => {
+    if (panel.hidden) panel.textContent = '';
+  });
   undoStack.length = redoStack.length = 0;
   steps = structuredClone(data.steps);
   rows = structuredClone(data.rows ?? []);
@@ -793,6 +812,8 @@ function positionLabel({ position }) {
 }
 
 async function pickElement(apply) {
+  // A rapid reopen can overlap the previous picker's exit and reuse its IDs.
+  document.querySelector('#element-picker:not([open])')?.remove();
   const preview = $('picker-template').content.firstElementChild.cloneNode(true);
   document.body.append(preview);
   const status = $('picker-status');
@@ -804,7 +825,7 @@ async function pickElement(apply) {
   const cancel = () => api('/api/picker/finish', { id, cancel: true }).catch(() => {});
   preview.onclose = () => {
     if (id) void cancel();
-    preview.remove();
+    afterFade(preview, () => preview.remove());
   };
   try {
     const result = await api('/api/picker', { url: plan().url });
@@ -1126,7 +1147,7 @@ async function recorderSession(url, replay) {
       rememberEdit();
       steps.splice(replay.before - 1, 0, ...result.steps);
       if (result.warnings.length) {
-        $('notes').textContent = [$('notes').textContent, ...result.warnings].filter(Boolean).join('\n');
+        $('notes').textContent = [currentNotes(), ...result.warnings].filter(Boolean).join('\n');
         $('notes').hidden = false;
       }
       renderSteps();
@@ -1248,7 +1269,7 @@ function model(observation) {
         load(
           { ...draft.plan, rows, loginStatePath: plan().loginStatePath },
           input.requirement,
-          [$('notes').textContent, ...draft.questions, ...draft.warnings].filter(Boolean),
+          [currentNotes(), ...draft.questions, ...draft.warnings].filter(Boolean),
           true,
         );
         toast('Draft ready. Verify all targets and expected results.');
@@ -1289,7 +1310,7 @@ function snapshot() {
   return {
     plan: plan(),
     requirement: $('goal').value,
-    notes: $('notes').textContent,
+    notes: currentNotes(),
   };
 }
 $('knowledge').onclick = () => knowledgeDialog(false);
