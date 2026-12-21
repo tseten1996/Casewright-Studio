@@ -31,3 +31,20 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run package:win
       - run: ./desktop/check-win.ps1
+  linux-desktop:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run package:linux
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/casewright-studio_*_amd64.deb desktop-file-utils xdotool xvfb xauth
+      - run: xvfb-run -a bash desktop/check-linux.sh

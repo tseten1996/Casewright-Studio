@@ -55,12 +55,28 @@ The build downloads and verifies the pinned Node.js archive and installs Playwri
 
 Double-click **Casewright Studio.exe** in that folder. This unsigned local build needs no terminal, system Node.js or separate browser at launch. Projects and raw recordings live under `%USERPROFILE%\.casewright` by default. Use synthetic data and delete unneeded recordings, including partial captures.
 
+## Open as a Linux app
+
+Build on x64 Ubuntu 22.04 Desktop with Node.js 22.15 or later, npm and `dpkg-deb`. From the project root, run
+
+```sh
+npm ci
+npm run package:linux
+sudo apt install ./dist/casewright-studio_*_amd64.deb
+```
+
+The build stages files in `dist/linux` and downloads the pinned Linux Node runtime and Playwright browsers. Install the resulting unsigned `.deb` on a matching desktop. APT installs the required system libraries. Launch **Casewright Studio** from Applications as a regular user. No terminal, system Node or separate browser is needed. The desktop window uses Chromium’s sandbox and requires unprivileged user namespaces.
+
+Projects and raw recordings live under `~/.casewright/` by default. Use synthetic data and delete unneeded recordings. Removing the package with `sudo apt remove casewright-studio` leaves that data in place.
+
+For the automated package check, install `desktop-file-utils xdotool xvfb xauth` with APT and run `xvfb-run -a bash desktop/check-linux.sh` from the checkout after installation. It uses a temporary home and a virtual display to check the launcher, loopback listener, approval, recording and shutdown.
+
 ## Check the packaged launch
 
-1. Quit any running copy. Open the app from Finder or File Explorer and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
+1. Quit any running copy. Open the app from Finder, File Explorer or the Linux Applications menu and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
 2. Choose **Record actions**, start at `/demo`, click **Add driver** and close the recorder. Confirm the recording opens as a draft and still requires approval.
 3. Load the example again, review it and approve the version. Check that **Healthy build** passes and **Export test** saves a spec in Downloads. Edit a step and confirm that running and exporting require fresh approval.
-4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` on macOS or `Get-NetTCPConnection -State Listen -OwningProcess (Get-Process node).Id` in PowerShell while Studio is open. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
+4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -ltnp` on Linux or `Get-NetTCPConnection -State Listen -OwningProcess (Get-Process node).Id` in PowerShell while Studio is open. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
 
 ## Start locally from a terminal
 

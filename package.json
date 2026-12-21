@@ -16,7 +16,8 @@
     "record": "node src/record.js",
     "package:mac": "node desktop/package.js",
     "mcp": "node src/mcp.js",
-    "package:win": "node desktop/package-win.js"
+    "package:win": "node desktop/package-win.js",
+    "package:linux": "node desktop/package-linux.js"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",

@@ -44,7 +44,7 @@ try {
   page.on('download', (download) => {
     if (new URL(page.url()).origin !== origin) return;
     saveDownload(download).catch(() => {
-      if (process.platform === 'win32') {
+      if (process.platform !== 'darwin') {
         return page.evaluate(() => {
           const toast = document.getElementById('toast');
           toast.textContent = 'Could not save the export. Check your Downloads folder and try again.';
