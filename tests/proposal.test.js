@@ -12,7 +12,7 @@ test('a provider needs only propose and receives sanitized data and cancellation
   const provider = {
     async propose(...args) {
       calls.push(args);
-      return args[0].kind === 'check' ? { operation: 'appendEmptyDriverCheck' } : { choice: 0 };
+      return args[0].kind === 'check' ? { operation: /** @type {const} */ ('appendEmptyDriverCheck') } : { choice: 0 };
     },
   };
   const check = await proposeCheck(input, signal, { provider });
@@ -29,7 +29,7 @@ test('host rejects unauthorized fields and out-of-range choices from any provide
   const signal = new AbortController().signal;
   const provider = {
     async propose(request) {
-      if (request.kind === 'check') return { operation: 'appendEmptyDriverCheck', approved: true };
+      if (request.kind === 'check') return { operation: /** @type {const} */ ('appendEmptyDriverCheck'), approved: true };
       request.candidates.push({});
       return { choice: 1 };
     },

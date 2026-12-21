@@ -1,9 +1,9 @@
 import { OpenAIResponsesModel } from '@openai/agents-openai';
 import OpenAI from 'openai';
+import type { ProposalProvider } from './proposal.js';
 import { agentTurn } from './agent-turn.js';
 
-/** @returns {import('./proposal.js').ProposalProvider} */
-export function openAIProvider(apiKey) {
+export function openAIProvider(apiKey: string): ProposalProvider {
   const client = new OpenAI({
     apiKey, baseURL: 'https://api.openai.com/v1', maxRetries: 0, timeout: 30_000,
   });

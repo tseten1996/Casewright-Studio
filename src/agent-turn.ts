@@ -1,12 +1,7 @@
-import { Agent, Runner } from '@openai/agents-core';
-import { proposalSchema } from './proposal.js';
+import { Agent, Runner, type Model } from '@openai/agents-core';
+import { parseProposal, proposalSchema, type Proposal, type ProposalRequest } from './proposal.js';
 
-/**
- * @param {import('@openai/agents-core').Model} model
- * @param {import('./proposal.js').ProposalRequest} request
- * @param {AbortSignal} signal
- */
-export async function agentTurn(model, request, signal) {
+export async function agentTurn(model: Model, request: ProposalRequest, signal: AbortSignal): Promise<Proposal> {
   const check = request.kind === 'check';
   const schema = proposalSchema(request);
   const agent = new Agent({
@@ -24,5 +19,5 @@ export async function agentTurn(model, request, signal) {
   });
   const runner = new Runner({ tracingDisabled: true, traceIncludeSensitiveData: false });
   const result = await runner.run(agent, observation, { maxTurns: 1, signal });
-  return schema.parse(result.finalOutput);
+  return parseProposal(schema, result.finalOutput);
 }
