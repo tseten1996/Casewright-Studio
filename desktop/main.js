@@ -24,7 +24,7 @@ async function saveDownload(download) {
   throw new Error('Too many downloads with the same name.');
 }
 
-process.umask(0o077);
+if (process.platform !== 'win32') process.umask(0o077);
 const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN);
 let context;
 try {
@@ -44,6 +44,13 @@ try {
   page.on('download', (download) => {
     if (new URL(page.url()).origin !== origin) return;
     saveDownload(download).catch(() => {
+      if (process.platform === 'win32') {
+        return page.evaluate(() => {
+          const toast = document.getElementById('toast');
+          toast.textContent = 'Could not save the export. Check your Downloads folder and try again.';
+          toast.hidden = false;
+        }).catch(() => {});
+      }
       execFileSync('/usr/bin/osascript', ['-e',
         'display alert "Could not save the export" message "Check your Downloads folder and try again."']);
     });
@@ -54,7 +61,7 @@ try {
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
-  execFileSync('/usr/bin/osascript', ['-e',
+  if (process.platform === 'darwin') execFileSync('/usr/bin/osascript', ['-e',
     'display alert "Casewright Studio could not start" message "Try rebuilding the app with its bundled Chromium."']);
 } finally {
   server.close();

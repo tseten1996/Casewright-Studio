@@ -70,7 +70,10 @@ export async function record(start, launch = spawn, signal, root = directory) {
     delete env.MODEL_API_KEY;
     delete env.CASEWRIGHT_GITHUB_TOKEN;
     if (signal?.aborted) return;
-    const child = launch(process.execPath, args, { stdio: 'inherit', shell: false, env });
+    const child = launch(process.execPath, args, {
+      stdio: process.platform === 'win32' && !standalone ? 'ignore' : 'inherit',
+      windowsHide: true, shell: false, env,
+    });
     // Give Playwright time to close its browser, but bound a stuck shutdown.
     let timeout;
     const stop = () => {
