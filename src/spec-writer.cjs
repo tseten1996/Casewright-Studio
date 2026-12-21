@@ -1,7 +1,7 @@
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const {
-  constants, openSync, closeSync, fstatSync, readSync, renameSync, unlinkSync,
+  constants, openSync, closeSync, fchmodSync, fstatSync, readSync, renameSync, unlinkSync,
   lstatSync, mkdirSync, mkdtempSync, rmSync, realpathSync, statSync, writeFileSync,
 } = require('node:fs');
 const { join } = require('node:path');
@@ -27,7 +27,7 @@ function snapshot(name) {
     const source = bytes.subarray(0, -1);
     const text = source.toString('utf8');
     if (text.includes('\0') || !Buffer.from(text).equals(source)) refuse(4);
-    return { id: `${info.dev}:${info.ino}:${info.ctimeNs}`, text };
+    return { id: `${info.dev}:${info.ino}:${info.ctimeNs}`, mode: Number(info.mode & 0o777n), text };
   } finally {
     closeSync(fd);
   }
@@ -39,6 +39,7 @@ function replace(name, code, existing) {
   try {
     try {
       writeFileSync(fd, code);
+      if (name === '.gitignore') fchmodSync(fd, existing.mode);
     } finally {
       closeSync(fd);
     }

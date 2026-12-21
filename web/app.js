@@ -1513,6 +1513,7 @@ function saveDialog(workflows, initialFolder = '') {
         dialog('Files saved. Commit locally?',
           '<p>Only these files in ' + escapeHTML(folder) + ' will be committed. Cancel to leave them saved without committing.</p>' +
           commit.files.map(file => '<div><code>' + escapeHTML(file) + '</code></div>').join('') +
+          (pending.updateIgnore ? '<p>Studio left the existing .gitignore out of this commit. Review and commit its changes separately to share the login state ignore rule.</p>' : '') +
           '<p>Commit message</p><code>' + escapeHTML(commit.message) + '</code>',
         'Commit locally', async () => {
           try {

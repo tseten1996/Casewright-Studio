@@ -1740,7 +1740,11 @@ test('project creation requires review of an existing .gitignore edit', async ({
     await save.click();
     expect(await readFile(path, 'utf8')).toBe('dist/\n');
     await page.getByLabel('Apply these changes to .gitignore').check();
+    await page.getByLabel('Initialize a Git repository in this folder').check();
     await save.click();
+    await expect(page.locator('#content')).toContainText('commit its changes separately');
+    await expect(page.locator('#content code')).not.toContainText(['.gitignore']);
+    await page.locator('#cancel').click();
     await expect(page.locator('#dialog')).toBeHidden();
     expect(await readFile(path, 'utf8')).toBe('dist/\nplaywright/.auth/\n');
   } finally {
