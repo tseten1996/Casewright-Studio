@@ -136,6 +136,8 @@ Choose **Compare screenshot** and enter a unique **Snapshot name**. **Whole page
 
 The plan stores only the filename in `value`. Start with an ASCII letter or digit, use only ASCII letters, digits, hyphens and underscores in the stem, and end with `.png`. The limit is 100 characters including the extension. Paths and reserved device names are rejected.
 
+Snapshot names must be unique across page and element checks in a plan, ignoring case. For data rows, the export prefixes each filename with the row number. For example, `checkout.png` becomes `row-1-checkout.png` and `row-2-checkout.png`. Review affected baselines after inserting, deleting or reordering rows.
+
 Review and approve the plan, then export it. Studio's temporary runs have no saved baselines. Run the exported `toHaveScreenshot()` assertions in your local Playwright project. On the first run, review any missing-baseline failure and inspect the generated PNG before rerunning. Screenshots vary by operating system and browser. Use the same environment, fonts and viewport for repeat comparisons.
 
 Use synthetic data only. Keep baselines and failure images local. Ignore `*-snapshots/` and `test-results/` in the receiving project and never commit screenshots.

@@ -324,9 +324,16 @@ export function validatePlan(input, { allowRedacted = false } = {}) {
     throw new Error('A plan needs 1 to 80 steps.');
   }
   const steps = [];
+  const snapshots = new Set();
   for (let i = 0; i < input.steps.length; i++) {
     try {
-      steps.push(validateStep(ownValue(input.steps, i), { allowRedacted }));
+      const step = validateStep(ownValue(input.steps, i), { allowRedacted });
+      if (step.action === 'screenshot') {
+        const name = step.value.toLowerCase();
+        if (snapshots.has(name)) throw new Error('Use a unique snapshot name. Names ignore letter case.');
+        snapshots.add(name);
+      }
+      steps.push(step);
     } catch (error) {
       throw new Error(`Step ${i + 1}: ${error.message}`);
     }
@@ -431,8 +438,11 @@ export function compilePlan(input, options) {
   if (!rows || options?.originalValues) {
     return [...imports, ...compileTest(title, url, steps, observe), ''].join('\n');
   }
-  const tests = rows.map(({ name, values }) => {
-    const resolved = resolveRowSteps(steps, values);
+  const tests = rows.map(({ name, values }, index) => {
+    // Named baselines share a directory across all tests in this spec.
+    const resolved = resolveRowSteps(steps, values).map(step => step.action === 'screenshot'
+      ? { ...step, value: `row-${index + 1}-${step.value}` }
+      : step);
     return compileTest(name, url, resolved, observe).map(line => '  ' + line).join('\n');
   });
   return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');

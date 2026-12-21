@@ -299,3 +299,25 @@ test('screenshot comparisons export a PNG name for a page or supported locator',
   for (const extra of [{ locator: null }, { locator: { by: 'css', name: '*' } }, { image: 'AAAA' }, { parameter: 'file' }])
     assert.throws(() => validateStep({ ...page, ...extra }));
 });
+
+test('page and locator screenshots cannot share a filename even with different casing', () => {
+  const page = { action: 'screenshot', value: 'form.png' };
+  for (const value of ['form.png', 'FORM.png']) {
+    const input = { ...plan, steps: [page, submit, { ...page, locator: alert, value }] };
+    assert.throws(() => validatePlan(input), /Step 3: .*unique snapshot name/i);
+    assert.throws(() => compilePlan(input), /unique snapshot name/i);
+  }
+});
+
+test('each exported row has distinct snapshot names independent of row text', () => {
+  const fill = { action: 'fill', locator: { by: 'label', name: 'License number' }, parameter: 'License', value: '' };
+  const page = { action: 'screenshot', value: 'form.png' };
+  const steps = [fill, page, { ...page, value: 'field.png', locator: fill.locator }];
+  const rows = ['A', 'B'].map(License => ({ name: 'Trial / ' + License, values: { License } }));
+  const input = { ...plan, steps, rows };
+  const code = compilePlan(input);
+  assert.deepEqual([...code.matchAll(/toHaveScreenshot\("([^"]+)"\)/g)].map(match => match[1]),
+    ['row-1-form.png', 'row-1-field.png', 'row-2-form.png', 'row-2-field.png']);
+  assert.equal(compilePlan(input), code);
+  assert.equal(page.value, 'form.png');
+});
