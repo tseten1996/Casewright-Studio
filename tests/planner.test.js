@@ -21,6 +21,7 @@ function provider(t, reply = () => chat(answer)) {
     MODEL_BASE_URL: 'https://model.example.test/engine/v1/',
     MODEL_NAME: 'example:model',
     MODEL_API_KEY: 'synthetic-placeholder',
+    OPENAI_API_KEY: 'synthetic-agent-value',
     CASEWRIGHT_GITHUB_TOKEN: 'synthetic-github-value',
   };
   const previous = { ...process.env };
@@ -115,6 +116,7 @@ test('invalid input, suspected secrets and redacted fields do not reach the mode
     { requirement: 'x'.repeat(4001) },
     { requirement: 'Open https://example.test' },
     { requirement: 'Use synthetic-github-value here' },
+    { requirement: 'Use synthetic-agent-value here' },
     { steps: [fill('Password', 'sample')] },
     { steps: [fill('User', '[REDACTED]')] },
     { steps: [fill('Secret key', 'sample')] },
@@ -143,6 +145,7 @@ test('model output cannot replace recorded assertions, change the URL, run JS or
     { append: [{ action: 'notValue', locator: { by: 'label', name: 'Password' }, value: 'sample' }] },
     { append: Array(80).fill(check) },
     { warnings: ['synthetic-placeholder'] },
+    { warnings: ['synthetic-agent-value'] },
     { questions: [1] },
     { warnings: Array(9).fill('note') },
     { title: 'x'.repeat(161) },

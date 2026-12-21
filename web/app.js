@@ -1688,13 +1688,16 @@ async function showSnapshots(result, trace, label, run) {
       if (run.failedStep) {
         const request = document.createElement('button');
         request.type = 'button';
-        request.textContent = 'Ask mock agent for a repair';
+        const remote = info.agentProvider === 'openai';
+        request.textContent = remote ? 'Ask OpenAI for a repair' : 'Ask mock agent for a repair';
         request.onclick = async () => {
           if (busy) return toast('Finish the current action first.');
+          if (remote && !window.confirm('Send the action and ranked candidate indexes, locator types and roles to OpenAI for one repair proposal? API charges may apply.')) return;
           const approved = token;
           request.disabled = true;
           try {
-            const draft = await api('/api/repair', { plan: plan(), token, trace: run.trace });
+            const draft = await api('/api/repair', { plan: plan(), token, trace: run.trace,
+              consent: remote, agentProvider: info.agentProvider });
             if (!request.isConnected || token !== approved || busy || $('dialog').open)
               return decide(draft.recordId, 'discarded');
             if (draft.status === 'refused') return toast('The agent declined to suggest a locator.');
@@ -1843,16 +1846,18 @@ function showComparison(result, data) {
   offerChecks(data.suggestions);
   if (data.mockAvailable) {
     const current = version;
-    offer('Try mock agent', () => dialog(
-      'Request a draft from the mock agent?',
-      '<p>The local mock receives only this observation. No network request or API key is needed.</p>' +
+    const remote = info.agentProvider === 'openai';
+    offer(remote ? 'Try OpenAI agent' : 'Try mock agent', () => dialog(
+      remote ? 'Request a draft from OpenAI?' : 'Request a draft from the mock agent?',
+      (remote ? '<p>Send only this observation to OpenAI. API charges may apply.</p>'
+        : '<p>The local mock receives only this observation. No network request or API key is needed.</p>') +
         '<code>' + escapeHTML(data.advice) + '</code>' +
         '<p>This uses the comparison’s one revision request. A new draft resets approval.</p>',
       'Request draft',
       async () => {
         let draft;
         try {
-          draft = await api('/api/agent', { plan: plan(), token, consent: true });
+          draft = await api('/api/agent', { plan: plan(), token, consent: true, agentProvider: info.agentProvider });
         } catch (error) {
           if (error.revisionConsumed) finishRevision();
           throw error;
@@ -2150,7 +2155,7 @@ $('bad').onclick = () => run(true);
 $('good').onclick = () => run(false);
 try {
   [info, sample] = await Promise.all([api('/api/info'), api('/sample.json')]);
-  $('mode').textContent = info.provider.enabled ? 'Model configured' : 'Local mode';
+  $('mode').textContent = info.agentProvider === 'openai' ? 'OpenAI agent enabled' : info.provider.enabled ? 'Model configured' : 'Local mode';
   $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
   example();
   refreshWorkflows();

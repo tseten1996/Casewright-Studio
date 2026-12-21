@@ -23,8 +23,10 @@
     "@axe-core/playwright": "^4.14.1",
     "@modelcontextprotocol/server": "2.6.0",
     "@openai/agents-core": "^0.24.0",
+    "@openai/agents-openai": "^0.24.0",
     "@playwright/test": "1.62.1",
     "diff": "^9.0.0",
+    "openai": "^7.79.0",
     "typescript": "5.9.3",
     "yauzl": "^3.4.0",
     "zod": "^4.6.7"

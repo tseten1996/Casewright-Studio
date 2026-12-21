@@ -114,3 +114,20 @@ test('history distinguishes unsafe drafts, malformed output and typed refusals w
     ['check', { operation: 'refuse' }, true, undefined],
   ]);
 });
+
+test('OpenAI repair sends structural hints only and rejects an out-of-range choice', async t => {
+  const { OpenAIResponsesModel } = await import('@openai/agents-openai');
+  const { openAIProvider } = await import('../src/openai-provider.js');
+  const provider = openAIProvider('fake-agent-credential');
+  const calls = t.mock.method(OpenAIResponsesModel.prototype, 'getResponse',
+    () => mockProvider({ choice: candidates.length }).getResponse());
+  await assert.rejects(proposeRepair(sample, 2, candidates, new AbortController().signal, { provider }),
+    /valid proposal/);
+  assert.equal(calls.mock.callCount(), 1);
+  const [request] = calls.mock.calls[0].arguments;
+  assert.deepEqual(request.tools, []);
+  assert.deepEqual(JSON.parse(request.input[0].content), {
+    action: sample.steps[2].action,
+    candidates: [{ index: 0, by: 'role', role: 'button' }, { index: 1, by: 'testId' }],
+  });
+});

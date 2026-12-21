@@ -11,10 +11,15 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
-async function workspace(t, target, { runner, provider, launch, recordingsDir } = {}) {
+async function workspace(t, target, { runner, provider, launch, recordingsDir, agent = false } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
   delete process.env.MODEL_BASE_URL;
+  delete process.env.CASEWRIGHT_AGENT_PROVIDER;
+  if (agent) {
+    process.env.CASEWRIGHT_AGENT_PROVIDER = 'openai';
+    process.env.OPENAI_API_KEY = 'fake-agent-credential';
+  }
   if (provider) {
     process.env.MODEL_BASE_URL = 'https://mock.example.test/v1';
     process.env.MODEL_NAME = 'mock';
@@ -24,7 +29,7 @@ async function workspace(t, target, { runner, provider, launch, recordingsDir } 
     throw new Error('Unexpected fetch');
   }));
   t.after(() => {
-    for (const key of ['MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CASEWRIGHT_GITHUB_REPO']) {
+    for (const key of ['CASEWRIGHT_AGENT_PROVIDER', 'OPENAI_API_KEY', 'MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CASEWRIGHT_GITHUB_REPO']) {
       if (key in previous) process.env[key] = previous[key];
       else delete process.env[key];
     }
@@ -345,6 +350,7 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   });
   const body = { url: '/demo' };
   process.env.MODEL_API_KEY = 'synthetic';
+  process.env.OPENAI_API_KEY = 'synthetic-agent-key';
   const route = '/api/record';
   await post(route, body, 403, { origin: 'https://other.test' });
   await post(route, body, 403, { 'x-casewright': null });
@@ -358,6 +364,7 @@ test('recording guards, exclusive launch, importer errors and recovery', async (
   assert.deepEqual(args.slice(1, -1), ['codegen', '--target=playwright-test', '-o', file]);
   assert.match(args.at(-1), /^http:\/\/127\.0\.0\.1:\d+\/demo$/);
   assert.equal(options.env.MODEL_API_KEY, undefined);
+  assert.equal(options.env.OPENAI_API_KEY, undefined);
   assert.equal(options.shell, false);
   assert.match((await post(route, body, 409)).error, /already in progress/);
   writeFileSync(file, "await page.goto('/demo');\nawait page.locator('x').click();");
@@ -1203,4 +1210,40 @@ test('marked project saves bind .gitignore edits to a reviewed snapshot', async 
   assert.equal(git('show', 'HEAD:.gitignore'), 'playwright/.auth/\n');
   assert.equal(git('status', '--porcelain'), '');
   assert.equal(await readFile(join(fresh, '.gitignore'), 'utf8'), 'playwright/.auth/\n');
+});
+
+test('OpenAI proposals require provider-specific consent and record only validated output', async t => {
+  const { OpenAIResponsesModel } = await import('@openai/agents-openai');
+  const { mockProvider } = await import('../src/mock-provider.js');
+  let reply = { operation: 'appendEmptyDriverCheck', approved: true };
+  const calls = t.mock.method(OpenAIResponsesModel.prototype, 'getResponse', () => mockProvider(reply).getResponse());
+  const { get, post } = await workspace(t, undefined, { agent: true, runner: async () => ({ passed: true }) });
+  const info = await get('/api/info');
+  assert.equal(info.agentProvider, 'openai');
+  assert.ok(!JSON.stringify(info).includes('fake-agent-credential'));
+  const sample = await get('/sample.json');
+  const plan = { ...sample, steps: sample.steps.slice(0, -1) };
+  await post('/api/approve', { plan: { ...plan, title: 'fake-agent-credential' }, reviewed: true }, 400);
+  const { token } = await post('/api/approve', { plan, reviewed: true });
+  const body = { plan, token, consent: true, agentProvider: 'openai' };
+  await post('/api/compare', body);
+  await post('/api/agent', { ...body, consent: false }, 403);
+  await post('/api/agent', { ...body, agentProvider: 'mock' }, 403);
+  assert.equal(calls.mock.callCount(), 0);
+  const invalid = await post('/api/agent', body, 400);
+  assert.equal(invalid.plan, undefined);
+  assert.equal(invalid.revisionConsumed, true);
+  const [record] = (await post('/api/agent-history', {})).records;
+  assert.equal(record.provider, 'openai');
+  assert.equal(record.accepted, false);
+  assert.equal(record.proposal, null);
+  reply = { operation: 'appendEmptyDriverCheck' };
+  await post('/api/compare', body);
+  const draft = await post('/api/agent', body);
+  assert.deepEqual(draft.plan, sample);
+  assert.equal(calls.mock.callCount(), 2);
+  const [request] = calls.mock.calls[0].arguments;
+  assert.deepEqual(request.tools, []);
+  assert.equal(request.modelSettings.store, false);
+  await post('/api/run', { plan: draft.plan, token }, 403);
 });

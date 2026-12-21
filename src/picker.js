@@ -3,7 +3,7 @@ import { roleOf } from './candidates.js';
 import { checkLocalUrl } from './local-runner.js';
 import { resolveLocator, validateLocator, validateUrl } from './plan.js';
 import { checkSecret } from './projects.js';
-import { sensitive } from './sensitive.js';
+import { browserEnvironment, sensitive } from './sensitive.js';
 
 async function pick(page, point) {
   // Inspect the hit target without dispatching any events or reading editable values.
@@ -89,6 +89,7 @@ export function picker() {
     session.timer = setTimeout(() => close(session), 90000);
     try {
       const browser = session.browser = await chromium.launch({
+        env: browserEnvironment(),
         executablePath: process.env.CHROMIUM_PATH || undefined,
         args: ['--proxy-server=http://127.0.0.1:0', '--proxy-bypass-list=<-loopback>',
           '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',

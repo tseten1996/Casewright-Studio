@@ -64,8 +64,18 @@ function containsSecret(text) {
   return false;
 }
 
+const secretNames = ['MODEL_API_KEY', 'OPENAI_API_KEY', 'CASEWRIGHT_GITHUB_TOKEN'];
+
+export function configuredSecrets() {
+  return secretNames.map(name => process.env[name]?.trim()).filter(Boolean);
+}
+
+export function browserEnvironment(env = process.env) {
+  // Windows environment names are case-insensitive.
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !secretNames.includes(name.toUpperCase())));
+}
+
 export function checkSecret(field, value) {
-  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
-  if (keys.some(key => key && value.includes(key)) || containsSecret(value))
+  if (configuredSecrets().some(key => value.includes(key)) || containsSecret(value))
     throw Object.assign(new Error(field + ' contains a possible secret or redacted data. Remove it before saving.'), { status: 400 });
 }

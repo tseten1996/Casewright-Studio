@@ -1,3 +1,4 @@
+import { browserEnvironment } from './sensitive.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -66,13 +67,10 @@ export async function record(start, launch = spawn, signal, root = directory) {
     if (standalone) console.log('Use synthetic data. Close the recorder, then import the local file in Studio.\n' + file);
     args.push('-o', file);
     if (url) args.push(url.href);
-    const env = { ...process.env };
-    delete env.MODEL_API_KEY;
-    delete env.CASEWRIGHT_GITHUB_TOKEN;
     if (signal?.aborted) return;
     const child = launch(process.execPath, args, {
       stdio: process.platform === 'win32' && !standalone ? 'ignore' : 'inherit',
-      windowsHide: true, shell: false, env,
+      windowsHide: true, shell: false, env: browserEnvironment(),
     });
     // Give Playwright time to close its browser, but bound a stuck shutdown.
     let timeout;
