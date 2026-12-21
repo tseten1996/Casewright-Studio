@@ -2,7 +2,7 @@ import { fork } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validatePlan } from './plan.js';
+import { resolveRowSteps, validatePlan } from './plan.js';
 import { sensitive, traceSkipReason } from './sensitive.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
@@ -37,17 +37,34 @@ export function checkLocalUrl(url, origin) {
 }
 
 export async function runLocal(input, origin, signal, timeout, traces, viewport) {
-  return { ...await runWorker(input, origin, signal, { timeout, traces, viewport }), browser: 'Chromium' };
+  const { rows, ...plan } = checkTarget(input, origin);
+  const options = { timeout, traces, viewport, skipTrace: traceSkipReason(plan) };
+  const browser = 'Chromium';
+  if (!rows) return { ...await runWorker(plan, origin, signal, options), browser };
+
+  const results = [];
+  for (const { name, values } of rows) {
+    if (signal.aborted) break;
+    const resolved = { ...plan, steps: resolveRowSteps(plan.steps, values) };
+    try {
+      const report = await runWorker(resolved, origin, signal, options);
+      results.push({ name, ...report });
+    } catch (error) {
+      if (signal.aborted) break;
+      if (!error.workerFailure) throw error;
+      results.push({ name, passed: false, message: error.message, failedStep: error.failedStep, requests: [] });
+    }
+  }
+  const cancelled = results.length < rows.length;
+  return { browser, rows: results, cancelled, passed: !cancelled && results.every(row => row.passed) };
 }
 
 export async function replayLocal(input, origin, signal, replay) {
-  const { passed, message, failedStep, source } = await runWorker(input, origin, signal, { replay });
+  const { passed, message, failedStep, source } = await runWorker(checkTarget(input, origin), origin, signal, { replay });
   return { passed, message, failedStep, source };
 }
 
-async function runWorker(input, origin, signal, { timeout = 25000, traces, viewport, replay }) {
-  const plan = checkTarget(input, origin);
-  const skipTrace = !replay && traceSkipReason(plan);
+async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewport, replay, skipTrace }) {
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
   try {
@@ -89,7 +106,9 @@ async function runWorker(input, origin, signal, { timeout = 25000, traces, viewp
         clearTimeout(force);
         signal.removeEventListener('abort', cancel);
         if (stopped || code !== 0 || !result)
-          reject(new Error(stopped || 'Local worker stopped unexpectedly.'));
+          reject(Object.assign(new Error(stopped || 'Local worker stopped unexpectedly.'), {
+            workerFailure: true, failedStep: step,
+          }));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
       child.send({ plan, origin, viewport, captureTrace: !replay && !skipTrace, replay });

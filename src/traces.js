@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const archive = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.zip$/;
-const limit = 10;
+export const traceLimit = 10;
 
 export function traceStore(root = join(homedir(), '.casewright')) {
   const folder = join(root, 'traces');
@@ -32,7 +32,7 @@ export function traceStore(root = join(homedir(), '.casewright')) {
       if (info) older.push({ file, time: info.mtimeMs });
     }
     older.sort((a, b) => b.time - a.time);
-    for (const { file } of older.slice(limit - 1)) await rm(file, { force: true });
+    for (const { file } of older.slice(traceLimit - 1)) await rm(file, { force: true });
     return name;
   }
 

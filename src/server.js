@@ -10,7 +10,7 @@ import { destination, listFolders, saveSpec } from './spec-save.js';
 import { knowledgePlan, openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
-import { traceStore } from './traces.js';
+import { traceLimit, traceStore } from './traces.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -414,7 +414,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       function recordRun(result, expectedFaultyFailure = false) {
         if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
           // Match the trace store's ten-archive retention window.
-          if (repairs.size >= 10) repairs.delete(repairs.keys().next().value);
+          if (repairs.size >= traceLimit) repairs.delete(repairs.keys().next().value);
           repairs.set(result.trace, { approval, stepIndex: result.failedStep - 1 });
         }
         if (result.passed) approval.runs.clean++;
@@ -444,9 +444,17 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
-          const result = recordRun(await runLocal(plan, target, controller.signal, undefined, traces, viewport));
-          approval.result = 'Approved · Local app ' + (result.passed ? 'passed' : 'failed');
-          if (!result.passed) result.history = await lookupHistory(false);
+          const result = await runLocal(plan, target, controller.signal, undefined, traces, viewport);
+          const reports = result.rows ?? [result];
+          // Older archives can expire before the batch report reaches the editor.
+          const archived = reports.filter(report => report.trace);
+          for (const report of archived.slice(0, -traceLimit)) {
+            delete report.trace;
+            report.traceSkipReason = 'Trace expired during this run.';
+          }
+          for (const report of reports) recordRun(report);
+          approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
+          if (reports.some(report => !report.passed)) result.history = await lookupHistory(false);
           return sendRun(result, viewport);
         } finally {
           res.off('close', cancel);
