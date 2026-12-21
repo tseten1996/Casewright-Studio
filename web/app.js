@@ -1156,10 +1156,10 @@ function showTrace(result, run, label = '') {
   link.download = '';
   link.textContent = label + 'Download trace';
   result.append('\n', link);
-  if (!run.passed) showSnapshots(result, link.href, label);
+  if (!run.passed) showSnapshots(result, link.href, label, run.cause);
 }
 
-async function showSnapshots(result, trace, label) {
+async function showSnapshots(result, trace, label, cause) {
   const section = document.createElement('div');
   section.className = 'snapshots';
   section.textContent = label + 'Loading page snapshots…';
@@ -1167,8 +1167,19 @@ async function showSnapshots(result, trace, label) {
   try {
     const response = await fetch(trace + '/snapshots');
     if (!response.ok) throw new Error();
-    const { before, after } = await response.json();
+    const { before, after, candidates } = await response.json();
     section.replaceChildren();
+    if (cause === 'target not found' && candidates?.length) {
+      const heading = document.createElement('strong');
+      heading.textContent = label + 'Candidate locators for review';
+      const list = document.createElement('ol');
+      for (const locator of candidates) {
+        const item = document.createElement('li');
+        item.textContent = JSON.stringify(locator);
+        list.append(item);
+      }
+      section.append(heading, list);
+    }
     for (const [title, content] of [['Before', before], ['After', after]]) {
       const heading = document.createElement('strong');
       heading.textContent = label + title + ' failed step';

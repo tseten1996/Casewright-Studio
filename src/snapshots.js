@@ -1,5 +1,6 @@
 import { text } from 'node:stream/consumers';
 import { fromBufferPromise } from 'yauzl';
+import { locatorCandidates } from './candidates.js';
 
 // Read only the browser event log, never extract resources or serve trace HTML.
 export async function readSnapshots(stream) {
@@ -76,14 +77,20 @@ export function failedSnapshots(log) {
   for (const line of log.split('\n')) {
     if (!line) continue;
     const event = JSON.parse(line);
-    if (event.type === 'before' && event.beforeSnapshot) calls.set(event.callId, event.beforeSnapshot);
+    if (event.type === 'before' && event.beforeSnapshot)
+      calls.set(event.callId, { before: event.beforeSnapshot, selector: event.params?.selector });
     if (event.type === 'after' && event.error && event.afterSnapshot)
-      failed = [calls.get(event.callId), event.afterSnapshot];
+      failed = { ...calls.get(event.callId), after: event.afterSnapshot };
     if (event.type !== 'frame-snapshot' || !event.snapshot.isMainFrame) continue;
     const { frameId, snapshotName, html } = event.snapshot;
     if (!frames.has(frameId)) frames.set(frameId, []);
     snapshots.set(snapshotName, decode(html, frames.get(frameId)));
   }
-  if (!failed || !failed.every(name => name && snapshots.has(name))) return;
-  return { before: outline(snapshots.get(failed[0])), after: outline(snapshots.get(failed[1])) };
+  if (!failed?.before || !snapshots.has(failed.before) || !snapshots.has(failed.after)) return;
+  const after = snapshots.get(failed.after);
+  return {
+    before: outline(snapshots.get(failed.before)),
+    after: outline(after),
+    candidates: locatorCandidates(after, failed.selector),
+  };
 }

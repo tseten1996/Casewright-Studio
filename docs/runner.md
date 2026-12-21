@@ -47,6 +47,8 @@ For other runs, choose **Download trace** in a completed demo or local app repor
 
 Studio keeps the latest 10 traces across passing and failing runs in `~/.casewright/traces/`, outside saved workflows and exported projects. Each new trace removes older archives beyond that limit. The folder uses mode `0700` and files use `0600` where supported. Downloaded copies are separate and must be deleted manually.
 
+For **target not found**, Studio lists up to five candidate locators from the after snapshot, favoring the failed role when available. Names are estimates from page markup. Check that a candidate identifies the intended element before editing the plan. Viewing suggestions makes no model call and leaves the plan, approval and saved history unchanged.
+
 Use synthetic data only. Traces can include screenshots, DOM snapshots, input values and network data including cookies, headers and bodies. The report's request filtering does not redact traces. Studio never uploads traces or sends them to a model. Never commit or share them. The runner removes its temporary working directory after completion. An abrupt shutdown may leave temporary files.
 
 Keep Studio on loopback. Never use it to run arbitrary websites or uploaded code.

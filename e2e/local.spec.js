@@ -37,6 +37,7 @@ async function fixture(fn) {
       if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       const extras = {
+        '/renamed': '<script>button.textContent = "Store <img src=x onerror=alert(1)>"</script>',
         '/duplicate': '<button>Save</button>',
         '/disabled': '<script>button.disabled = true</script>',
         '/failure': `<script>
@@ -147,6 +148,19 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
       [/Saving…/, /<img src=x onerror=alert\(1\)>/], { timeout: 12000 },
     );
     await expect(snapshots.locator('img')).toHaveCount(0);
+    await expect(snapshots.locator('ol')).toHaveCount(0);
+
+    await page.locator('#target').fill(target + '/renamed');
+    await approve();
+    await run();
+    const report = page.locator('#report .fail').last();
+    await expect(report).toContainText('Cause: target not found', { timeout: 12000 });
+    const candidate = report.locator('.snapshots li').first();
+    await expect(candidate).toHaveText(JSON.stringify({
+      by: 'role', role: 'button', name: 'Store <img src=x onerror=alert(1)>',
+    }));
+    await expect(report.locator('img')).toHaveCount(0);
+    await expect(page.locator('#run-local')).toBeEnabled();
   });
 });
 
