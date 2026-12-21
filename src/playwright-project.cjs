@@ -8,13 +8,19 @@ const template = {
     scripts: { test: 'playwright test' },
     devDependencies: { '@playwright/test': '1.62.1' },
   }, null, 2) + '\n',
-  'playwright.config.ts': (baseURL) => `import { defineConfig } from '@playwright/test';
+  'playwright.config.ts': (baseURL, browsers = []) => {
+    const projects = browsers.map(name => `    { name: '${name}', use: { browserName: '${name}' } },`);
+    return `import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
-  use: { baseURL: ${JSON.stringify(baseURL)} },
+  use: { baseURL: ${JSON.stringify(baseURL)} },${projects.length ? `
+  projects: [
+${projects.join('\n')}
+  ],` : ''}
 });
-`,
+`;
+  },
 };
 
 async function entry(path) {
@@ -69,9 +75,10 @@ async function inspect(directory) {
   return { createProject, canInitGit, files, testsId: tests ? `${tests.dev}:${tests.ino}` : null };
 }
 
-const workflow = {
-  path: '.github/workflows/playwright.yml',
-  contents: `name: Playwright tests
+function workflowFor(browsers) {
+  return {
+    path: '.github/workflows/playwright.yml',
+    contents: `name: Playwright tests
 
 on: [push, pull_request]
 
@@ -90,10 +97,25 @@ jobs:
         with:
           node-version: 22
       - run: npm install
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps ${browsers.join(' ') || 'chromium'}
       - run: npx playwright test
 `,
-};
+  };
+}
+
+// Offer only fixed browser combinations. The client never supplies file contents.
+function projectOptions(baseURL, workflow) {
+  let combinations = [[]];
+  for (const name of ['chromium', 'firefox', 'webkit'])
+    combinations = combinations.concat(combinations.map(names => [...names, name]));
+  return combinations.map(browsers => ({
+    browsers,
+    config: template['playwright.config.ts'](baseURL, browsers),
+    workflow: workflow && workflowFor(browsers),
+  }));
+}
+
+const workflow = workflowFor([]);
 
 // An inaccessible or occupied path should never block an ordinary spec save.
 async function availableWorkflow(directory) {
@@ -109,4 +131,4 @@ async function availableWorkflow(directory) {
   }
 }
 
-module.exports = { inspect, template, availableWorkflow };
+module.exports = { inspect, template, availableWorkflow, projectOptions };

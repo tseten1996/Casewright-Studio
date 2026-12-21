@@ -411,6 +411,7 @@ test('spec saves require matching approval and a one-use destination confirmatio
   assert.equal(review.path, path);
   assert.equal(review.createProject, true);
   const save = { plan, token, confirmation: review.confirmation, confirm: true, createProject: true };
+  await post('/api/save-spec', { ...save, browsers: ['chromium; echo unsafe'] }, 400);
   await post('/api/save-spec', { ...save, createProject: false }, 403);
   await post('/api/save-spec', { ...save, plan: { ...plan, title: 'Edited' } }, 403);
   await post('/api/save-spec', { ...save, confirm: false }, 403);
@@ -423,6 +424,8 @@ test('spec saves require matching approval and a one-use destination confirmatio
   assert.equal(pkg.scripts.test, 'playwright test');
   assert.ok(pkg.devDependencies['@playwright/test']);
   const config = await readFile(join(folder, 'playwright.config.ts'), 'utf8');
+  assert.equal(config, review.options[0].config);
+  assert.doesNotMatch(config, /projects/);
   assert.match(config, /testDir: '.\/tests'/);
   assert.ok(config.includes(`baseURL: ${JSON.stringify(origin)}`));
   await post('/api/save-spec', save, 403);
@@ -638,10 +641,12 @@ test('project review preserves manifests and detects existing projects without e
     if (kind === 'config') writeFileSync(join(folder, 'playwright.config.mjs'), 'throw new Error()');
     const review = await post('/api/spec-path', { plan, token, folder });
     assert.equal(review.createProject, kind === 'unrelated');
+    if (kind === 'config') assert.equal(review.options, undefined);
     assert.deepEqual(review.files, kind === 'unrelated' ? ['playwright.config.ts'] : []);
     await post('/api/save-spec', { plan, token, confirm: true, confirmation: review.confirmation, createProject: review.createProject });
     assert.equal(await readFile(review.path, 'utf8'), code);
     assert.equal(await readFile(join(folder, 'package.json'), 'utf8'), manifest);
+    if (kind === 'config') assert.equal(await readFile(join(folder, 'playwright.config.mjs'), 'utf8'), 'throw new Error()');
     assert.equal((await readdir(folder)).includes('playwright.config.ts'), kind === 'unrelated');
   }
 });

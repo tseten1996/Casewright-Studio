@@ -44,11 +44,11 @@ async function repository(directory) {
   return { gitDir, id: `${info.dev}:${info.ino}`, ref, head };
 }
 
-export async function reviewCommit({ directory, setup, names }, codes, base) {
+export async function reviewCommit({ directory, setup, browsers, names }, codes, base) {
   try {
     const repo = await repository(directory);
     const saved = [
-      ...setup.files.map(path => [path, project.template[path](base)]),
+      ...setup.files.map(path => [path, project.template[path](base, browsers)]),
       ...names.map((name, i) => ['tests/' + name, codes[i]]),
     ];
     const tracked = repo.head ? await git(directory, [
