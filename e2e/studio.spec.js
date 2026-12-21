@@ -1283,7 +1283,7 @@ test('frame and popup operations remain visible as review notes in a draft', asy
   await expect(page.locator('#good')).toBeDisabled();
 });
 
-test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+async function requestMockCheck(page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await approve(page);
@@ -1292,6 +1292,22 @@ test('mock agent revision clears approval until a person reviews the new draft',
   await page.getByRole('button', { name: 'Request draft' }).click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+}
+
+test('approving without the deleted agent step preserves its discarded decision after reload', async ({ page }) => {
+  await requestMockCheck(page);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await approve(page);
+  await page.reload();
+  await page.locator('#agent-history').click();
+  const record = page.locator('#content section').first();
+  await expect(record).toContainText('mock · check · Accepted · discarded');
+  await record.getByRole('button', { name: 'Delete record' }).click();
+  await expect(record).toHaveCount(0);
+});
+
+test('mock agent revision clears approval until a person reviews the new draft', async ({ page }) => {
+  await requestMockCheck(page);
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
   await page.locator('#undo').click();

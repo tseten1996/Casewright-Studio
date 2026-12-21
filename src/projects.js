@@ -226,7 +226,7 @@ export function openProjects(file = defaultFile) {
     decide(id, decision) {
       if (decision !== 'added' && decision !== 'discarded') fail('Invalid review decision.');
       db.prepare(`UPDATE agent_history SET decision = ? WHERE id = ? AND
-        (decision = 'pending' OR (decision = 'added' AND ? = 'discarded'))`).run(decision, id, decision);
+        decision IN ('pending', 'added', 'discarded')`).run(decision, id);
     },
     approve(id, digest) {
       db.prepare(`UPDATE agent_history SET decision = 'approved'

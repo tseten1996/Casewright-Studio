@@ -460,7 +460,7 @@ function decide(id, decision) {
 }
 
 function addedDraft(id, step) {
-  draftRecords.set(step, id);
+  draftRecords.set(step, { id, inPlan: true });
   decide(id, 'added');
 }
 
@@ -503,11 +503,14 @@ $('agent-history').onclick = async () => {
 function changed() {
   $('undo').disabled = !undoStack.length;
   $('redo').disabled = !redoStack.length;
-  for (const [step, id] of draftRecords) {
-    if (steps.includes(step) || undoStack.some(entry => entry.steps.includes(step)) ||
-        redoStack.some(entry => entry.steps.includes(step))) continue;
-    decide(id, 'discarded');
-    draftRecords.delete(step);
+  for (const [step, record] of draftRecords) {
+    const inPlan = steps.includes(step);
+    if (inPlan !== record.inPlan) {
+      record.inPlan = inPlan;
+      decide(record.id, inPlan ? 'added' : 'discarded');
+    }
+    if (!inPlan && !undoStack.some(entry => entry.steps.includes(step)) &&
+        !redoStack.some(entry => entry.steps.includes(step))) draftRecords.delete(step);
   }
   showDetails();
   const current = ++version;
@@ -1666,7 +1669,7 @@ $('approve').onclick = () =>
     async () => {
       await decisions;
       const proposal = steps.find(step => draftRecords.has(step));
-      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal) });
+      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id });
       draftRecords.delete(proposal);
       returnFocus = $('export');
       token = data.token;

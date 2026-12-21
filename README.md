@@ -110,7 +110,7 @@ When both builds pass with a model configured, you can choose **Suggest assertio
 
 Agent proposals use a local mock by default. To enable the [OpenAI Agents SDK](docs/model.md#agent-proposals), set `CASEWRIGHT_AGENT_PROVIDER=openai` and supply `OPENAI_API_KEY` in the server environment before starting Studio. Each remote proposal requires confirmation and may incur API charges.
 
-Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
+Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Restoring the step with Undo or Redo marks it as added again. Approved decisions are final. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 

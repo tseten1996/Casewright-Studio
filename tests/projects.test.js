@@ -426,6 +426,24 @@ test('composition requires matching login state paths across all workflows', t =
   assert.throws(() => compose([first, publicPage]), /same login state path/);
 });
 
+test('restoring a discarded proposal allows exact draft approval and approval stays final', t => {
+  const db = openProjects(database(t));
+  t.after(() => db.close());
+  const { history } = db;
+  const id = history.record('mock', 'repair', { choice: 1 }, true, 'digest');
+  history.decide(id, 'added');
+  history.decide(id, 'discarded');
+  history.approve(id, 'digest');
+  assert.equal(history.list()[0].decision, 'discarded');
+  history.decide(id, 'added');
+  history.approve(id, 'other');
+  assert.equal(history.list()[0].decision, 'added');
+  history.approve(id, 'digest');
+  history.decide(id, 'discarded');
+  history.decide(id, 'added');
+  assert.equal(history.list()[0].decision, 'approved');
+});
+
 test('agent records survive restart and deletion cannot be undone by a late decision', t => {
   const file = database(t);
   const first = openProjects(file);
