@@ -2,7 +2,7 @@
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
 import { sensitive } from './sensitive.js';
-import { roles, supportedKey, validateStep, validateUrl, recordingEnvironment } from './plan.js';
+import { roles, supportedKey, validateContainer, validateStep, validateUrl, recordingEnvironment } from './plan.js';
 
 const targets = new Map([
   ['getByRole', 'role'],
@@ -117,11 +117,32 @@ function locatorFrom(node, warnings, reviewOnly = false) {
   return directLocator(node, warnings, reviewOnly);
 }
 
+function containerFrom(node) {
+  const filter = unpack(node);
+  const options = filter.args[0];
+  if (filter.method !== 'filter' || filter.args.length !== 1 ||
+      !ts.isObjectLiteralExpression(options) || options.properties.length !== 1)
+    fail(node, 'Use one container with filter({ hasText: "..." }).');
+  const [prop] = options.properties;
+  if (!ts.isPropertyAssignment(prop) || (!ts.isIdentifier(prop.name) && !ts.isStringLiteral(prop.name)) ||
+      prop.name.text !== 'hasText') fail(prop, 'Use a literal hasText option.');
+  const parent = unpack(filter.receiver);
+  if (!isId(parent.receiver, 'page') || parent.method !== 'getByRole' || parent.args.length !== 1)
+    fail(node, 'Use one page.getByRole container.');
+  const role = literal(parent.args[0]);
+  const hasText = literal(prop.initializer);
+  try {
+    return validateContainer({ role, hasText });
+  } catch (error) {
+    fail(node, error.message);
+  }
+}
+
 function directLocator(node, warnings, reviewOnly) {
   const { receiver, method, args } = unpack(node);
   const by = targets.get(method);
-  if (!by || (!reviewOnly && !isId(receiver, 'page')) || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
-    fail(node, 'Use one direct page locator by role, label, text or test ID.');
+  if (!by || !args.length || args.length > (by === 'testId' ? 1 : 2)) {
+    fail(node, 'Use one locator by role, label, text or test ID.');
   }
   const first = literal(args[0]);
   if (by === 'role' && !roles.includes(first)) fail(node, 'Unsupported role.');
@@ -157,7 +178,9 @@ function directLocator(node, warnings, reviewOnly) {
       'Named locators without exact matching were upgraded to exact matches. Verify the full names.',
     );
   }
-  return by === 'role' ? { by, role: first, name } : { by, name };
+  const locator = by === 'role' ? { by, role: first, name } : { by, name };
+  if (!reviewOnly && !isId(receiver, 'page')) locator.container = containerFrom(receiver);
+  return locator;
 }
 
 function clickAction(options) {

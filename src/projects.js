@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { isFieldValueAction, sensitive } from './sensitive.js';
+import { hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
 import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
@@ -51,9 +51,7 @@ function credentialPath(rawPath) {
   });
 }
 
-export function hasCredential(text) {
-  return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
-}
+export { hasCredential };
 
 export function checkSecret(field, value) {
   const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
@@ -106,6 +104,7 @@ export function checkSaveData(plan, requirement = '', notes = '') {
       continue;
     }
     checkSecret(label + ' locator', locator.name);
+    if (locator.container) checkSecret(label + ' container', locator.container.hasText);
     checkSecret(label + ' value', value);
     const field = isFieldValueAction(action) ? locator.name : '';
     if (sensitive(field, ''))
@@ -314,7 +313,7 @@ export function openProjects(file = join(homedir(), '.casewright', 'projects.sql
     const plan = validatePlan(input);
     checkSaveData(plan);
     for (const value of [plan.title, decodeURIComponent(plan.url), ...plan.steps.flatMap(
-      step => [step.locator?.name ?? step.path, step.value, step.provenance?.environment, step.provenance?.sessionId],
+      step => [step.locator?.name ?? step.path, step.locator?.container?.hasText, step.value, step.provenance?.environment, step.provenance?.sessionId],
     )]) {
       if (!value) continue;
       checkSecret('Workflow', value);

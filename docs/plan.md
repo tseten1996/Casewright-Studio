@@ -38,7 +38,8 @@ The [sample plan](../examples/sample.json) checks that the list exists before it
 | `steps[].method`, `steps[].path` | Request checks require both. Page URL checks require only `path`. |
 | `steps[].status` | Required for `request` only. |
 | `steps[].locator` | One supported locator except for page URL and request checks. |
-| `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match. |
+| `steps[].locator.container` | Optional. Choose **Inside** in the editor and enter nonblank text, for example `{"role":"listitem","hasText":"Pear"}`. Playwright searches descendants of matching containers. Text matching uses a case-insensitive substring, including child text. Choose text that identifies the intended row. |
+| `steps[].locator.position` | Optional. Use `"first"` for `.first()` or a zero-based nonnegative safe integer for `.nth(index)`. For example, `2` selects the third match after any container filter. |
 | `steps[].value` | A string only when specified below. Omit the field for operations that take no value. |
 
 Strings have a default limit of 512 UTF-16 code units. The shorter title limit applies before trimming. Extra fields, including approval status, are rejected. Studio previews and runs `[REDACTED]` in titles, locator names and text values literally and skips trace capture. Replace markers with synthetic data before saving a project or using model planning. Never put actual secrets or personal information in any field, including the URL path. Generated tests contain literal strings.
@@ -112,7 +113,7 @@ Use GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS. For **Request status**, ente
 
 Supported roles are `button`, `link`, `textbox`, `combobox`, `heading`, `alert`, `status`, `checkbox`, `radio`, `option`, `tab`, `menuitem`, `list`, `listitem`, `spinbutton`, `switch`, `dialog`, `row`, `cell`, `region`, `paragraph` and `searchbox`.
 
-Choose a unique target for single-element operations. The compiler cannot determine which elements exist on the target page. It supports no CSS or XPath selectors, regular expressions, nested locators, custom JavaScript or arbitrary Playwright calls.
+Choose a unique target for single-element operations. The compiler cannot determine which elements exist on the target page. It supports no CSS or XPath selectors, regular expressions, nested containers, custom JavaScript or arbitrary Playwright calls.
 
 ## Library interface
 

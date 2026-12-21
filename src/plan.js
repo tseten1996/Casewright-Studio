@@ -1,4 +1,4 @@
-import { sensitive, sensitiveSegment } from './sensitive.js';
+import { hasCredential, sensitive, sensitiveSegment } from './sensitive.js';
 
 // The compiler consumes JSON data only. Approval is checked by the caller.
 export const roles = Object.freeze([
@@ -115,15 +115,30 @@ export function validateUrl(input) {
   return url;
 }
 
+export function validateContainer(input) {
+  object(input, 'Container', ['role', 'hasText']);
+  const { role, hasText } = input;
+  if (!roles.includes(role)) throw new Error('Choose a supported container role.');
+  string(hasText, 'Container text');
+  const secrets = [process.env.MODEL_API_KEY, process.env.CASEWRIGHT_GITHUB_TOKEN];
+  if (sensitive('', hasText.trim()) || hasCredential(hasText) ||
+      secrets.some(key => key?.trim() && hasText.includes(key.trim())))
+    throw new Error('Use synthetic container text without secrets.');
+  return { role, hasText };
+}
+
 export function validateLocator(input, allowRedacted = false) {
   const byRole = ownValue(input, 'by') === 'role';
   const fields = byRole ? ['by', 'role', 'name'] : ['by', 'name'];
+  const scoped = Object.hasOwn(input ?? {}, 'container');
+  if (scoped) fields.push('container');
   const positioned = Object.hasOwn(input ?? {}, 'position');
   if (positioned) fields.push('position');
   object(input, 'Locator', fields);
   const { by, name } = input;
   string(name, 'Locator name', { allowRedacted, empty: byRole && name === '' });
   const locator = byRole ? { by, role: input.role, name } : { by, name };
+  if (scoped) locator.container = validateContainer(input.container);
   if (positioned) {
     const position = input.position;
     if (position !== 'first' && !(Number.isSafeInteger(position) && position >= 0))
@@ -258,18 +273,21 @@ function quote(value) {
   return JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 }
 
-function compileLocator({ by, role, name }) {
+function compileLocator({ by, role, name, container }) {
+  const root = container
+    ? `page.getByRole(${quote(container.role)}).filter({ hasText: ${quote(container.hasText)} })`
+    : 'page';
   switch (by) {
     case 'role':
       return name === ''
-        ? `page.getByRole(${quote(role)})`
-        : `page.getByRole(${quote(role)}, { name: ${quote(name)}, exact: true })`;
+        ? `${root}.getByRole(${quote(role)})`
+        : `${root}.getByRole(${quote(role)}, { name: ${quote(name)}, exact: true })`;
     case 'label':
-      return `page.getByLabel(${quote(name)}, { exact: true })`;
+      return `${root}.getByLabel(${quote(name)}, { exact: true })`;
     case 'text':
-      return `page.getByText(${quote(name)}, { exact: true })`;
+      return `${root}.getByText(${quote(name)}, { exact: true })`;
     case 'testId':
-      return `page.getByTestId(${quote(name)})`;
+      return `${root}.getByTestId(${quote(name)})`;
   }
 }
 
@@ -387,11 +405,12 @@ export async function performStep(page, expect, input) {
 }
 
 export function resolveLocator(page, locator) {
-  const { by, role, name } = locator;
-  const base = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
-    : by === 'testId' ? page.getByTestId(name)
-    : by === 'label' ? page.getByLabel(name, { exact: true })
-    : page.getByText(name, { exact: true });
+  const { by, role, name, container } = locator;
+  const root = container ? page.getByRole(container.role).filter({ hasText: container.hasText }) : page;
+  const base = by === 'role' ? root.getByRole(role, name ? { name, exact: true } : {})
+    : by === 'testId' ? root.getByTestId(name)
+    : by === 'label' ? root.getByLabel(name, { exact: true })
+    : root.getByText(name, { exact: true });
   const { position } = locator;
   return position === undefined ? base : position === 'first' ? base.first() : base.nth(position);
 }

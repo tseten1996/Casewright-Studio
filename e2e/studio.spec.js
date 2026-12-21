@@ -1420,3 +1420,22 @@ test('page URL path edits remain drafts until approval', async ({ page }) => {
   await page.locator('#good').click();
   await expect(page.locator('#report')).toContainText('Healthy · Passed', { timeout: 15000 });
 });
+
+test('edit and review a container before export', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#open').click();
+  await page.locator('#source').fill(`await page.goto('/demo');
+    await expect(page.getByRole('listitem').filter({ hasText: 'Pear' }).getByTestId('edit')).toBeVisible();`);
+  await page.locator('#submit').click();
+  await page.locator('[data-edit="0"]').click();
+  await expect(page.locator('#container-role')).toHaveValue('listitem');
+  await expect(page.locator('#container-text')).toHaveValue('Pear');
+  await page.locator('#container-role').selectOption('row');
+  await page.locator('#container-text').fill('Apple');
+  await page.locator('#submit').click();
+  await expect(page.locator('#steps')).toContainText('inside row containing "Apple"');
+  await expect(page.locator('#export')).toBeHidden();
+  await page.locator('#name').fill('Scoped edit');
+  await approve(page);
+  expect(await download(page, 'Export test')).toContain('getByRole("row").filter({ hasText: "Apple" }).getByTestId("edit")');
+});

@@ -410,3 +410,25 @@ test('page URL checks import a literal path and export an exact pathname predica
   for (const arg of ['path', '/orders/', 'url => true', "'/orders', {}"])
     assert.throws(() => parseRecording(recording(arg)), /Line 1/);
 });
+
+test('literal containers round trip with a positioned descendant', () => {
+  const container = { role: 'row', hasText: 'Order "B"' };
+  const locator = { by: 'testId', name: 'edit', container, position: 1 };
+  const spec = compilePlan({ title: 'Orders', url: '/demo', steps: [{ action: 'visible', locator }] });
+  assert.ok(spec.includes('page.getByRole("row").filter({ hasText: "Order \\"B\\"" }).getByTestId("edit").nth(1)'));
+  assert.deepEqual(parseRecording(spec).steps[0].locator, locator);
+  for (const invalid of [null, { ...container, container }, { ...container, role: 'unknown' },
+    ...['', ' ', 'x'.repeat(513), 'token=private', '[REDACTED]', 1].map(hasText => ({ role: 'row', hasText }))]) {
+    assert.throws(() => validateStep({ action: 'click', locator: { ...locator, container: invalid } }));
+  }
+});
+
+test('container imports reject dynamic, extra and nested filters', () => {
+  for (const scope of [
+    "getByRole(role).filter({ hasText: 'B' })",
+    "getByRole('row').filter({ hasText: /B/ })",
+    "getByRole('row').filter({ hasText: read() })",
+    "getByRole('row').filter({ hasText: 'B', visible: true })",
+    "getByRole('row').filter({ hasText: 'B' }).getByRole('cell').filter({ hasText: 'C' })",
+  ]) assert.throws(() => parseRecording(`await page.${scope}.getByTestId('edit').click();`), /Line 1:/);
+});
