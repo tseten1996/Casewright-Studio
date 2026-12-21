@@ -455,6 +455,11 @@ export function parseRecording(source, { sessionId = randomUUID(), start = '', i
         if (insertion) fail(node, 'Popup declarations cannot be inserted.');
         return;
       }
+      if (ts.isExpressionStatement(node) && isCall(node.expression)) {
+        const target = node.expression.expression;
+        if (ts.isPropertyAccessExpression(target) && isId(target.expression, 'test') && isId(target.name, 'describe'))
+          fail(node, 'Unsupported test.describe suite. Import one test or reopen the saved plan JSON for data rows.');
+      }
       if (!ts.isExpressionStatement(node) || !ts.isAwaitExpression(node.expression)) {
         fail(node, 'Expected an awaited action or assertion. Remove custom logic.');
       }

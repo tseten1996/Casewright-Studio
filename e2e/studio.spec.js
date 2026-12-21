@@ -1641,7 +1641,11 @@ test('parameter and data row edits retire approval and preserve named columns', 
   await page.locator('#cell-0').fill('Required');
   await page.locator('#submit').click();
   await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#export')).toBeHidden();
   await approve(page);
+  const spec = await download(page, 'Export test');
+  expect(spec).toContain('test("Missing license",');
+  expect(spec).toContain('toHaveText("Required")');
   await mark('Alert');
   await expect(page.locator('#data-rows')).toContainText('Alert = “Required”');
   await approve(page);

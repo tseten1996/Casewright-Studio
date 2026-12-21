@@ -378,9 +378,27 @@ export function* requestChecks(steps, start) {
 }
 
 export function compilePlan(input, options) {
-  const { title, url, steps } = validatePlan(input, options);
-  const lines = [];
+  const { title, url, steps, rows } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
+  const imports = [
+    ...(observe ? ["import { demoObserver } from './demo-changes';"] : []),
+    steps.some(step => step.action === 'noRequest')
+      ? "import { test, expect, type Request } from '@playwright/test';"
+      : "import { test, expect } from '@playwright/test';",
+    '',
+  ];
+  if (!rows || options?.originalValues) {
+    return [...imports, ...compileTest(title, url, steps, observe), ''].join('\n');
+  }
+  const tests = rows.map(({ name, values }) => {
+    const resolved = steps.map(step => step.parameter ? { ...step, value: values[step.parameter] } : step);
+    return compileTest(name, url, resolved, observe).map(line => '  ' + line).join('\n');
+  });
+  return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');
+}
+
+function compileTest(title, url, steps, observe) {
+  const lines = [];
   if (observe) lines.push('  const capture = demoObserver(page, test.info());');
   function emitStep(index, statement, ...cleanup) {
     if (!observe) return lines.push(statement, ...cleanup);
@@ -430,16 +448,10 @@ export function compilePlan(input, options) {
     emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]), ...cleanup);
   }
   return [
-    ...(observe ? ["import { demoObserver } from './demo-changes';"] : []),
-    steps.some(step => step.action === 'noRequest')
-      ? "import { test, expect, type Request } from '@playwright/test';"
-      : "import { test, expect } from '@playwright/test';",
-    '',
     `test(${quote(title)}, async ({ page${relative ? ', baseURL' : ''} }) => {`,
     ...lines,
     '});',
-    '',
-  ].join('\n');
+  ];
 }
 
 // Execute only the same validated operations used by the TypeScript compiler.

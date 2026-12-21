@@ -203,7 +203,7 @@ New columns start with the step’s original value. Renaming a parameter keeps i
 
 Composing a draft from one saved workflow keeps its parameters and rows. Combining several workflows uses their original step values and explains the omission in the draft notes. The source workflows keep their data.
 
-Plan JSON and project revisions keep up to 100 named rows within the existing size limits. Runs and Playwright exports still use the original step values.
+Plan JSON and project revisions keep up to 100 named rows within the existing size limits. After approval, export creates a Playwright suite named for the plan with one test per row. Each test uses the row name and values. Without rows, export uses the original step values. Studio runs always use the original values. To edit rows again, reopen the plan JSON. The recording importer reports the suite as unsupported with a line number.
 
 ## Scope and privacy
 
