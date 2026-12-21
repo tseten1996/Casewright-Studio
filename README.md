@@ -108,6 +108,8 @@ With a [configured model](docs/model.md) and a requirement, choose **Rank checks
 
 When both builds pass with a model configured, you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one revision request. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
 
+Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
+
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
 Choose **Download trace** in a demo or local app report to inspect the run in Playwright Trace Viewer. Studio keeps the [10 most recent traces locally](docs/runner.md#local-files-and-data). They can include screenshots and network data. Use synthetic data only.

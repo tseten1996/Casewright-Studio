@@ -425,3 +425,19 @@ test('composition requires matching login state paths across all workflows', t =
   assert.throws(() => compose([first, other]), /same login state path/);
   assert.throws(() => compose([first, publicPage]), /same login state path/);
 });
+
+test('agent records survive restart and deletion cannot be undone by a late decision', t => {
+  const file = database(t);
+  const first = openProjects(file);
+  assert.throws(() => first.history.record('mock', 'check', { operation: 'Bearer private-example' }, false), /secret/);
+  const id = first.history.record('mock', 'repair', { choice: 1 }, true, 'digest');
+  first.history.decide(id, 'added');
+  first.close();
+  const db = openProjects(file);
+  t.after(() => db.close());
+  assert.equal(db.history.list().length, 1);
+  assert.equal(db.history.list()[0].decision, 'added');
+  db.history.delete(id);
+  db.history.approve(id, 'digest');
+  assert.deepEqual(db.history.list(), []);
+});

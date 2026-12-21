@@ -291,6 +291,14 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     await page.getByRole('button', { name: 'Load repair as draft' }).click();
     await expect(page.locator('#badge')).toHaveText('Draft');
     await expect(page.locator('#preview')).toContainText('Store <img');
+    await page.locator('#agent-history').click();
+    const entries = page.locator('#content section');
+    await expect(entries).toHaveCount(2);
+    await expect(entries.first()).toContainText('repair · Accepted · added');
+    await expect(entries.last()).toContainText('repair · Accepted · discarded');
+    await expect(entries.first()).toContainText('{"choice":0}');
+    await expect(entries.first()).not.toContainText('Store');
+    await page.locator('#submit').click();
     await expect(page.locator('#export')).toBeHidden();
     await expect(page.locator('#run-local')).toBeDisabled();
   });
