@@ -1244,3 +1244,47 @@ test('repeated healthy runs and a faulty run keep one usable ranking action', as
   await expect(page.locator('#content input')).toHaveCount(2);
   await expect(page.locator('#content input:checked')).toHaveCount(0);
 });
+
+test('pick a locator without running steps or changing other steps', async ({ page }) => {
+  await page.goto('/');
+  await approve(page);
+  const steps = page.locator('#steps li');
+  const before = await steps.allTextContents();
+  await page.locator('[data-edit]').nth(1).click();
+  const open = async () => {
+    await page.locator('#pick').click();
+    await expect(page.locator('#picker-page')).toBeVisible({ timeout: 15000 });
+  };
+  await open();
+  await page.getByText('Cancel picking').click();
+  await expect(page.locator('#role')).toHaveValue('alert');
+  await open();
+  await page.locator('#picker-page').click({ position: { x: 5, y: 5 } });
+  await expect(page.locator('#error')).toContainText('No supported locator');
+  await expect(page.locator('#role')).toHaveValue('alert');
+  await expect(page.locator('#badge')).toHaveText('Approved');
+
+  await open();
+  // Locate targets in the same viewport used by the picker.
+  const demo = await page.context().newPage();
+  await demo.setViewportSize({ width: 960, height: 800 });
+  await demo.goto('/demo');
+  const build = await demo.locator('#build').boundingBox();
+  const button = await demo.getByRole('button').boundingBox();
+  await demo.close();
+  const canvas = page.locator('#picker-page');
+  const scale = (await canvas.boundingBox()).width / 960;
+  await canvas.click({ position: { x: (build.x + 10) * scale, y: (build.y + 5) * scale } });
+  await expect(page.locator('#by')).toHaveValue('text');
+  await expect(page.locator('#loc')).toHaveValue('Healthy build');
+  await open();
+  await canvas.click({ position: { x: (button.x + 20) * scale, y: (button.y + 10) * scale } });
+  await expect(page.locator('#loc')).toHaveValue('Add driver');
+  await expect(page.locator('#role')).toHaveValue('button');
+  await page.locator('#submit').click();
+  await expect(page.locator('#badge')).toHaveText('Draft');
+  await expect(page.locator('#good')).toBeDisabled();
+  const after = await steps.allTextContents();
+  expect(after[1]).toContain('Add driver');
+  expect(after.filter((_, i) => i !== 1)).toEqual(before.filter((_, i) => i !== 1));
+});

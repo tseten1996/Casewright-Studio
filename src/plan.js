@@ -361,15 +361,19 @@ export function compilePlan(input, options) {
 // Execute only the same validated operations used by the TypeScript compiler.
 export async function performStep(page, expect, input) {
   const { action, locator, value } = validateStep(input, { allowRedacted: true });
+  const target = resolveLocator(page, locator);
+  const operation = operations[action];
+  const receiver = operation.assertion ? expect(target) : target;
+  const args = stepArguments(action, value);
+  await (operation.negate ? receiver.not : receiver)[operation.method](...args);
+}
+
+export function resolveLocator(page, locator) {
   const { by, role, name } = locator;
   const base = by === 'role' ? page.getByRole(role, name ? { name, exact: true } : {})
     : by === 'testId' ? page.getByTestId(name)
     : by === 'label' ? page.getByLabel(name, { exact: true })
     : page.getByText(name, { exact: true });
   const { position } = locator;
-  const target = position === undefined ? base : position === 'first' ? base.first() : base.nth(position);
-  const operation = operations[action];
-  const receiver = operation.assertion ? expect(target) : target;
-  const args = stepArguments(action, value);
-  await (operation.negate ? receiver.not : receiver)[operation.method](...args);
+  return position === undefined ? base : position === 'first' ? base.first() : base.nth(position);
 }

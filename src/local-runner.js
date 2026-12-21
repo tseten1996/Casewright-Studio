@@ -13,22 +13,27 @@ export function localOrigin(value, studio) {
 
 export function checkTarget(input, origin) {
   const plan = validatePlan(input, { allowRedacted: true });
-  if (!localOrigin(origin) || !(plan.url === origin || plan.url.startsWith(origin + '/')) || new URL(plan.url).origin !== origin)
+  checkLocalUrl(plan.url, origin);
+  const key = process.env.MODEL_API_KEY?.trim();
+  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ value }) =>
+    sensitive('', value?.trim() || '')
+  )) throw new Error('Remove sensitive inputs before running.');
+  return plan;
+}
+
+export function checkLocalUrl(url, origin) {
+  if (!localOrigin(origin) || !(url === origin || url.startsWith(origin + '/')) || new URL(url).origin !== origin)
     throw new Error('Choose a URL on the configured local application.');
   const key = process.env.MODEL_API_KEY?.trim();
   let path;
   try {
-    path = decodeURIComponent(new URL(plan.url).pathname);
+    path = decodeURIComponent(new URL(url).pathname);
   } catch {
     throw new Error('Check the local application URL.');
   }
   if (/(?:^|\/)(?:access[-_]?token|token|secret|api[-_]?key|password|reset[-_]?password|magic[-_]?link)(?:[=/:]|$)/i.test(path)
     || path.split('/').some(part => sensitive('', part)) || (key && path.includes(key)))
     throw new Error('Remove sensitive URL values before running.');
-  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ value }) =>
-    sensitive('', value?.trim() || '')
-  )) throw new Error('Remove sensitive inputs before running.');
-  return plan;
 }
 
 export async function runLocal(input, origin, signal, timeout = 25000, traces) {

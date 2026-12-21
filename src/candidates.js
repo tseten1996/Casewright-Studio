@@ -1,13 +1,14 @@
 import { roles, validateLocator } from './plan.js';
 import { sensitive } from './sensitive.js';
 
-function roleOf(tag, attrs) {
+export function roleOf(tag, attrs) {
   if (attrs.role) return attrs.role;
   if (tag === 'BUTTON') return 'button';
   if (tag === 'A' && Object.hasOwn(attrs, 'href')) return 'link';
   if (/^H[1-6]$/.test(tag)) return 'heading';
   if (tag === 'TEXTAREA') return 'textbox';
   if (tag === 'INPUT') {
+    if (['submit', 'button', 'reset'].includes(attrs.type)) return 'button';
     if (['radio', 'checkbox'].includes(attrs.type)) return attrs.type;
     if (!attrs.type || attrs.type === 'text') return 'textbox';
   }

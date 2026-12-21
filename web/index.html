@@ -186,6 +186,13 @@
         <span>Save a local revision or download a plan before closing.</span>
       </footer>
     </main>
+    <template id="picker-template">
+      <dialog id="element-picker" aria-label="Pick element">
+        <form method="dialog"><button>Cancel picking</button></form>
+        <p id="picker-status" role="status"></p>
+        <canvas id="picker-page" hidden></canvas>
+      </dialog>
+    </template>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="form">
         <div class="row between">
