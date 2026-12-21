@@ -223,6 +223,7 @@ function showMatches(text, matches) {
         const notes = draft.sources.map(({ id, version }) => 'Workflow ' + id + ' · v' + version);
         if (notes.length > 1)
           notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
+        if (draft.warning) notes.push(draft.warning);
         load(draft.plan, text, ['Composed from', ...notes]);
         library.markClean();
         requestMatches.replaceChildren();

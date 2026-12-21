@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import plan from '../examples/sample.json' with { type: 'json' };
-import { openProjects } from '../src/projects.js';
+import { knowledgePlan, openProjects } from '../src/projects.js';
 
 const initial = { plan, requirement: 'No drivers', notes: 'Synthetic' };
 
@@ -366,4 +366,35 @@ test('batch choices exclude changed plans even when the stored review and spec a
     db.exec(`UPDATE ${table} SET content = json_set(content, '$.plan.title', 'Different workflow')`);
   assert.deepEqual(store.saveChoices(), []);
   for (const ref of refs) assert.throws(() => store.approvedPlan(ref), { status: 409 });
+});
+
+test('workflow credential checks cover step values, parameters, row names and cells equally', () => {
+  const step = plan.steps[2];
+  for (const value of ['access_token=short', 'client_secret=short', 'mysecret: abc']) {
+    for (const candidate of [
+      { steps: [{ ...step, value }] },
+      { steps: [{ ...step, parameter: value }] },
+      { steps: [{ ...step, parameter: 'City' }], rows: [{ name: value, values: { City: 'Paris' } }] },
+      { steps: [{ ...step, parameter: 'City' }], rows: [{ name: 'Example', values: { City: value } }] },
+    ]) assert.throws(() => knowledgePlan({ ...plan, ...candidate }), /credentials|sensitive/i);
+  }
+});
+
+test('composition keeps one workflow intact and explains fixed values for multiple workflows', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const step = plan.steps[2];
+  const workflow = {
+    ...plan, title: 'Invoice', steps: [{ ...step, parameter: 'City' }],
+    rows: [{ name: 'Example', values: { City: 'Paris' } }],
+  };
+  const first = store.saveKnowledge(workflow);
+  const second = store.saveKnowledge({ ...workflow, title: 'Invoice review' });
+  const compose = selected => store.composeDraft('Invoice', selected);
+  assert.deepEqual(compose([first]).plan, workflow);
+  const combined = compose([first, second]);
+  assert.deepEqual(combined.plan.steps, [step, step]);
+  assert.equal(combined.plan.rows, undefined);
+  assert.match(combined.warning, /parameters and data rows/i);
+  assert.deepEqual(compose([second]).plan.rows, workflow.rows);
 });

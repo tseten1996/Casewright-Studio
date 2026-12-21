@@ -201,6 +201,8 @@ Edit a Fill, Select option, or text, value or count assertion step. Enter a uniq
 
 New columns start with the step’s original value. Renaming a parameter keeps its values. Clearing the parameter name or deleting the step removes its column. Removing the last column clears all rows. Parameter and row edits return the test to Draft.
 
+Composing a draft from one saved workflow keeps its parameters and rows. Combining several workflows uses their original step values and explains the omission in the draft notes. The source workflows keep their data.
+
 Plan JSON and project revisions keep up to 100 named rows within the existing size limits. Runs and Playwright exports still use the original step values.
 
 ## Scope and privacy

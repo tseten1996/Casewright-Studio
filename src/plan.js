@@ -1,4 +1,4 @@
-import { checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
+import { sensitiveWorkflowValue, checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
 
 // The compiler consumes JSON data only. Approval is checked by the caller.
 export const roles = Object.freeze([
@@ -259,7 +259,7 @@ export function expectedOutcome(plan) {
 function dataText(input, label, max, empty = false) {
   const value = string(input, label, { max, empty });
   checkSecret(label, value);
-  if (sensitive('', value.trim()) || hasCredential(value))
+  if (sensitiveWorkflowValue(value))
     throw new Error(label + ' contains sensitive data. Use synthetic data.');
   return value;
 }

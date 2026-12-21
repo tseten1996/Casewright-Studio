@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { checkSecret, credentialValue, hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
+import { sensitiveWorkflowValue, checkSecret, credentialValue, hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
 import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
@@ -110,7 +110,7 @@ export function knowledgePlan(input) {
   )]) {
     if (!value) continue;
     checkSecret('Workflow', value);
-    if (sensitive('', value.trim()) || hasCredential(value) || /(?:token|secret|api[-_]?key)\s*[:=]\s*\S/i.test(value))
+    if (sensitiveWorkflowValue(value))
       fail('Remove possible credentials before saving this workflow.');
   }
   return plan;
@@ -297,16 +297,26 @@ export function openProjects(file = defaultFile) {
     if (matches.length !== selected.length)
       fail('Choose distinct, current matches. Submit the request again to refresh the list.');
 
-    const sources = [];
-    const steps = [];
+    const sources = matches.map(({ entry: { id, version } }) => ({ id, version }));
     const first = matches[0].plan;
-    for (const { entry: { id, version }, plan } of matches) {
+    if (matches.length === 1) return { plan: first, sources };
+
+    const steps = [];
+    for (const { plan } of matches) {
       if (plan.url !== first.url) fail('Select workflows with the same start URL.');
       if (steps.length + plan.steps.length > 80) fail('Select workflows totaling at most 80 steps.');
-      sources.push({ id, version });
       steps.push(...plan.steps);
     }
-    return { plan: knowledgePlan({ title: first.title, url: first.url, steps }), sources };
+    // Independently named rows have no defined pairing across workflows.
+    const combined = { title: first.title, url: first.url, steps };
+    if (steps.some(step => step.parameter)) {
+      combined.steps = steps.map(({ parameter, ...step }) => step);
+      return {
+        plan: knowledgePlan(combined), sources,
+        warning: 'This combined draft uses original step values. Parameters and data rows remain in the source workflows.',
+      };
+    }
+    return { plan: knowledgePlan(combined), sources };
   }
 
   function searchKnowledge(text) {
