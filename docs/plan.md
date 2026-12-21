@@ -60,9 +60,14 @@ Strings have a default limit of 512 UTF-16 code units. The shorter title limit a
 | `text` | Nonblank expected text | `toHaveText(value)` |
 | `value` | Expected form control value, possibly empty | `toHaveValue(value)` |
 | `count` | Decimal digits such as `"0"` within the JavaScript safe integer range | `toHaveCount(number)` |
+| `notText` | Nonblank text to exclude | `not.toHaveText(value)` |
+| `notValue` | Form control value to exclude, possibly empty | `not.toHaveValue(value)` |
+| `notCount` | Count to exclude, same format as `count` | `not.toHaveCount(number)` |
+| `unchecked` | Omit | `not.toBeChecked()` |
+| `empty` | Omit | `toBeEmpty()` |
 | `checked` | Omit | `toBeChecked()` |
 
-The last five operations are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
+The operations from `visible` through `checked` are retrying Playwright assertions. Text comparisons follow Playwright's whitespace normalization. Include a separate visibility assertion when visibility matters. Counts are canonicalized, so `"003"` becomes `"3"` in the plan and the number `3` in the generated code.
 
 ## Request checks
 

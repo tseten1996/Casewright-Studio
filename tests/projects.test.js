@@ -136,9 +136,11 @@ test('project filters distinguish ordinary routes and prose from credential valu
     [{ plan: { ...plan, url: 'https://example.org/%74oken/opaque' } }, /Start URL/],
     [{ plan: { ...plan, url: 'https://example.org/reset-password/abcdefgh' } }, /Start URL/],
   ]) assert.throws(() => db.request('save', { ...initial, ...patch }), message);
-  for (const name of ['Email', 'Phone']) {
-    const steps = [{ action: 'fill', locator: { by: 'label', name }, value: 'synthetic' }, ...plan.steps];
-    assert.throws(() => db.request('save', { ...initial, plan: { ...plan, steps } }), /Step 1.*sensitive field/);
+  for (const name of ['Email', 'Phone', 'Password']) {
+    for (const action of ['fill', 'selectOption', 'value', 'notValue']) {
+      const steps = [{ action, locator: { by: 'label', name }, value: 'synthetic' }, ...plan.steps];
+      assert.throws(() => db.request('save', { ...initial, plan: { ...plan, steps } }), /Step 1.*sensitive field/);
+    }
   }
   assert.equal(db.request('list').projects.length, 2);
   assert.throws(() => db.request('unknown', {}), { status: 404 });

@@ -250,6 +250,11 @@ test('recorder assertions reject expressions, optional chains and extra argument
     'toBeEmpty(getSecret())',
     'toBeHidden(getSecret())',
     'not.toBeChecked(true)',
+    'not.toHaveCount("2")',
+    'not.toHaveCount(-1)',
+    'not.toHaveValue(getSecret())',
+    'not.toHaveText("x", {})',
+    'not.toContainText("x")',
     '?.not.toBeChecked()',
     'not.not.toBeChecked()',
     'toMatchAriaSnapshot(getSecret())',
@@ -365,4 +370,27 @@ test('replay accepts an empty Inspector test and rejects omitted or sensitive li
     assert.doesNotMatch(error.message, /private/);
     return true;
   });
+});
+
+test('negated checks retain literal arguments and compile with .not', () => {
+  const { warnings, ...plan } = parseRecording(`
+    await page.goto('/demo');
+    await expect(page.getByRole('alert')).not.toHaveText('Failed');
+    await expect(page.getByLabel('Item', { exact: true })).not.toHaveValue('');
+    await expect(page.getByRole('listitem')).not.toHaveCount(0);
+  `);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(plan.steps.map(({ action, value }) => [action, value]), [
+    ['notText', 'Failed'], ['notValue', ''], ['notCount', '0'],
+  ]);
+  const code = compilePlan({ ...plan, title: 'Excluded results' });
+  for (const check of ['.not.toHaveText("Failed")', '.not.toHaveValue("")', '.not.toHaveCount(0)'])
+    assert.ok(code.includes(check));
+  assert.equal(validateStep({ ...plan.steps[2], value: '003' }).value, '3');
+  for (const value of ['-1', '1.5', '9007199254740992'])
+    assert.throws(() => validateStep({ ...plan.steps[2], value }), /Count/);
+  assert.throws(() => validateStep({ ...plan.steps[0], value: '' }));
+  const masked = parseRecording("await expect(page.getByLabel('Password')).not.toHaveValue('private-input');");
+  assert.equal(masked.steps[0].value, '[REDACTED]');
+  assert.doesNotMatch(JSON.stringify(masked), /private-input/);
 });

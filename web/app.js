@@ -55,13 +55,17 @@ const actions = {
   text: 'Has text',
   value: 'Has value',
   count: 'Has count',
+  notText: 'Does not have text',
+  notValue: 'Does not have value',
+  notCount: 'Does not have count',
   checked: 'Is checked',
   unchecked: 'Is unchecked',
   empty: 'Is empty',
 };
 const requestActions = ['request', 'noRequest'];
-const checks = [...requestActions, 'visible', 'hidden', 'text', 'value', 'count', 'checked', 'unchecked', 'empty'];
-const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', 'text', 'value', 'count'];
+const valueChecks = ['text', 'value', 'count', 'notText', 'notValue', 'notCount'];
+const checks = [...requestActions, 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
+const needsValue = ['setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
 let info,
   sample,
   steps = [],
@@ -648,8 +652,8 @@ function editStep(index) {
         ? 'Upload 1 to 80 synthetic text files, or enter 0 to clear the selection.'
         : action === 'press'
           ? 'Enter, Escape, Tab, Space, ArrowDown, ArrowUp or a shortcut such as ControlOrMeta+a.'
-          : action === 'count'
-            ? 'Enter the expected number of matches.'
+          : ['count', 'notCount'].includes(action)
+            ? 'Enter a nonnegative whole number of matches.'
             : 'Use synthetic values. Do not enter passwords or personal information.';
   }
   $('pick').onclick = () => pickElement(locator => {

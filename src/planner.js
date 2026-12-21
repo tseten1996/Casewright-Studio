@@ -1,7 +1,7 @@
 // Optional provider adapter. No network calls occur until a reviewer requests drafting or ranking.
 import { comparisonObservation } from './observations.js';
 import { roles, validatePlan, validateStep, validateUrl } from './plan.js';
-import { sensitive } from './sensitive.js';
+import { isFieldValueAction, sensitive } from './sensitive.js';
 
 const MAX_RESPONSE_BYTES = 128 * 1024;
 const TIMEOUT_MS = 45_000;
@@ -41,7 +41,7 @@ function safeStep(raw) {
   const step = validateStep(raw);
   if (step.action === 'request' || step.action === 'noRequest') return step;
   const name = step.locator.name;
-  const field = ['fill', 'value', 'selectOption'].includes(step.action) ? name : '';
+  const field = isFieldValueAction(step.action) ? name : '';
   if (sensitive('', name.trim()) || sensitive(field, step.value?.trim() ?? '')) {
     throw new Error('Sensitive field');
   }

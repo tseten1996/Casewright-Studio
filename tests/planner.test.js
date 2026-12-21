@@ -120,6 +120,7 @@ test('invalid input, suspected secrets and redacted fields do not reach the mode
     { steps: [fill('Secret key', 'sample')] },
     { steps: [fill('User', 'Bearer example')] },
     { steps: [{ ...fill('API key', 'sample'), action: 'value' }] },
+    { steps: [{ ...fill('Password', 'sample'), action: 'notValue' }] },
     { steps: [{ ...click, extra: 'hidden' }] },
     { steps: Array(81).fill(click) },
   ]) {
@@ -139,6 +140,7 @@ test('model output cannot replace recorded assertions, change the URL, run JS or
     { append: [check, click] },
     { append: [{ action: 'evaluate' }, check] },
     { append: [{ action: 'fill', locator: { by: 'label', name: 'Password' }, value: 'example' }, check] },
+    { append: [{ action: 'notValue', locator: { by: 'label', name: 'Password' }, value: 'sample' }] },
     { append: Array(80).fill(check) },
     { warnings: ['synthetic-placeholder'] },
     { questions: [1] },

@@ -394,3 +394,22 @@ test('recorder opens only after the chosen prefix passes', async ({ baseURL }) =
     if (before === 3) expect(messages.at(-1)).toMatchObject({ passed: false, failedStep: 2 });
   }
 });
+
+test('negated checks fail when the fixture matches the excluded text, value or count', async () => {
+  await fixture(async ({ target }) => {
+    const input = plan(target + '/form');
+    const [field, button, saved] = input.steps;
+    const checks = [
+      { action: 'notText', locator: saved.locator, value: 'Pear' },
+      { action: 'notValue', locator: field.locator, value: 'Pear' },
+      { action: 'notCount', locator: button.locator, value: '1' },
+    ];
+    const run = steps => runLocal({ ...input, steps: [...input.steps, ...steps] }, target, new AbortController().signal);
+    expect((await run(checks.map((check, i) => ({ ...check, value: i === 2 ? '0' : 'Apple' })))).passed).toBe(true);
+    for (const check of checks) {
+      expect(await run([check]), check.action).toMatchObject({
+        passed: false, failedStep: 4, cause: 'assertion did not match',
+      });
+    }
+  });
+});

@@ -57,6 +57,9 @@ const operations = {
   text: { method: 'toHaveText', assertion: true, value: true },
   value: { method: 'toHaveValue', assertion: true, value: true },
   count: { method: 'toHaveCount', assertion: true, value: true },
+  notText: { method: 'toHaveText', assertion: true, value: true, negate: true },
+  notValue: { method: 'toHaveValue', assertion: true, value: true, negate: true },
+  notCount: { method: 'toHaveCount', assertion: true, value: true, negate: true },
   checked: { method: 'toBeChecked', assertion: true },
   unchecked: { method: 'toBeChecked', assertion: true, negate: true },
   empty: { method: 'toBeEmpty', assertion: true },
@@ -192,13 +195,13 @@ export function validateStep(input, { allowRedacted = false } = {}) {
   if (recorded) step.provenance = validateProvenance(input.provenance);
   if (!needsValue) return step;
 
-  const value = string(input.value, 'Value', { allowRedacted, empty: action === 'fill' || action === 'value' });
+  const value = string(input.value, 'Value', { allowRedacted, empty: ['fill', 'value', 'notValue'].includes(action) });
   if (action === 'press' && !supportedKey(value)) {
     throw new Error(`Choose a supported key or a shortcut such as ControlOrMeta+a.`);
   }
   if (action === 'setInputFiles' && !/^(?:[0-9]|[1-7][0-9]|80)$/.test(value))
     throw new Error('Enter a synthetic file count from 0 to 80.');
-  if (action === 'count') {
+  if (operations[action].method === 'toHaveCount') {
     if (!/^[0-9]+$/.test(value) || !Number.isSafeInteger(Number(value))) {
       throw new Error('Count must be a nonnegative safe integer written as decimal digits.');
     }
@@ -267,7 +270,7 @@ function stepArguments(action, value) {
       name: `sample-${index + 1}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Synthetic test data'),
     }))];
   }
-  return operation.value ? [action === 'count' ? Number(value) : value] : [];
+  return operation.value ? [operation.method === 'toHaveCount' ? Number(value) : value] : [];
 }
 
 function compileStep({ action, locator, value }) {

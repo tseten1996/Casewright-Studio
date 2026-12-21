@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { sensitive } from './sensitive.js';
+import { isFieldValueAction, sensitive } from './sensitive.js';
 import { compilePlan, expectedOutcome, validatePlan } from './plan.js';
 
 function fail(message, status = 400) {
@@ -107,7 +107,7 @@ export function checkSaveData(plan, requirement = '', notes = '') {
     }
     checkSecret(label + ' locator', locator.name);
     checkSecret(label + ' value', value);
-    const field = ['fill', 'selectOption', 'value'].includes(action) ? locator.name : '';
+    const field = isFieldValueAction(action) ? locator.name : '';
     if (sensitive(field, ''))
       fail(label + ' targets a sensitive field. Saved files exclude email and phone fields even with synthetic values.');
     if (!/^(?:basic|bearer)\s/i.test(value.trim()) && sensitive('', value.trim()))
