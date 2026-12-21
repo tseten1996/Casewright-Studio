@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveRowSteps, validatePlan } from './plan.js';
-import { sensitive, traceSkipReason } from './sensitive.js';
+import { configuredSecrets, sensitive, traceSkipReason } from './sensitive.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
 export function localOrigin(value, studio) {
@@ -14,8 +14,8 @@ export function localOrigin(value, studio) {
 export function checkTarget(input, origin) {
   const plan = validatePlan(input, { allowRedacted: true });
   checkLocalUrl(plan.url, origin);
-  const key = process.env.MODEL_API_KEY?.trim();
-  if ((key && JSON.stringify(plan).includes(key)) || plan.steps.some(({ value }) =>
+  const serialized = JSON.stringify(plan);
+  if (configuredSecrets().some(key => serialized.includes(key)) || plan.steps.some(({ value }) =>
     sensitive('', value?.trim() || '')
   )) throw new Error('Remove sensitive inputs before running.');
   return plan;
@@ -24,7 +24,6 @@ export function checkTarget(input, origin) {
 export function checkLocalUrl(url, origin) {
   if (!localOrigin(origin) || !(url === origin || url.startsWith(origin + '/')) || new URL(url).origin !== origin)
     throw new Error('Choose a URL on the configured local application.');
-  const key = process.env.MODEL_API_KEY?.trim();
   let path;
   try {
     path = decodeURIComponent(new URL(url).pathname);
@@ -32,7 +31,7 @@ export function checkLocalUrl(url, origin) {
     throw new Error('Check the local application URL.');
   }
   if (/(?:^|\/)(?:access[-_]?token|token|secret|api[-_]?key|password|reset[-_]?password|magic[-_]?link)(?:[=/:]|$)/i.test(path)
-    || path.split('/').some(part => sensitive('', part)) || (key && path.includes(key)))
+    || path.split('/').some(part => sensitive('', part)) || configuredSecrets().some(key => path.includes(key)))
     throw new Error('Remove sensitive URL values before running.');
 }
 

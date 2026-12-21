@@ -1,4 +1,4 @@
-import { sensitiveWorkflowValue, checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
+import { configuredSecrets, sensitiveWorkflowValue, checkSecret, hasCredential, isFieldValueAction, sensitive, sensitiveSegment } from './sensitive.js';
 
 // The compiler consumes JSON data only. Approval is checked by the caller.
 export const roles = Object.freeze([
@@ -98,6 +98,8 @@ function string(input, label, { empty = false, max = 512, allowRedacted = false 
   }
   if (input.length > max) throw new Error(`${label} exceeds ${max} characters.`);
   if (input.includes('\0') || !input.isWellFormed()) throw new Error(`${label} contains invalid text.`);
+  if (configuredSecrets().some(key => input.includes(key)))
+    throw new Error(`${label} contains a configured secret.`);
   if (!allowRedacted && /\[REDACTED\]/i.test(input)) {
     throw new Error(`${label} contains a redacted value. Replace it with synthetic test data.`);
   }
@@ -122,9 +124,7 @@ export function validateContainer(input) {
   const { role, hasText } = input;
   if (!roles.includes(role)) throw new Error('Choose a supported container role.');
   string(hasText, 'Container text');
-  const secrets = [process.env.MODEL_API_KEY, process.env.CASEWRIGHT_GITHUB_TOKEN];
-  if (sensitive('', hasText.trim()) || hasCredential(hasText) ||
-      secrets.some(key => key?.trim() && hasText.includes(key.trim())))
+  if (sensitive('', hasText.trim()) || hasCredential(hasText))
     throw new Error('Use synthetic container text without secrets.');
   return { role, hasText };
 }
@@ -159,8 +159,7 @@ export function recordingEnvironment(start) {
   if (start === '/demo') return start;
   const url = URL.parse(start);
   if (!url || !['http:', 'https:'].includes(url.protocol)) return 'unknown';
-  const key = process.env.MODEL_API_KEY?.trim().toLowerCase();
-  if ((key && url.origin.includes(key)) ||
+  if (configuredSecrets().some(key => url.origin.includes(key.toLowerCase())) ||
       url.hostname.split('.').some(part => sensitive(part, part)) ||
       /sk-[\w-]{12}|gh[pousr]_|github_pat_|eyj[\w-]+\.[\w-]+\./i.test(url.hostname))
     return 'unknown';
@@ -183,10 +182,8 @@ function validateProvenance(input) {
 
 function validatePath(path) {
   string(path, 'Path');
-  const keys = [process.env.MODEL_API_KEY?.trim(), process.env.CASEWRIGHT_GITHUB_TOKEN?.trim()];
   if (!/^\/(?!\/)[a-zA-Z0-9._~/-]*$/.test(path) ||
-      path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)) ||
-      keys.some(key => key && path.includes(key)))
+      path.split('/').some(part => part === '.' || part === '..' || sensitiveSegment(part)))
     throw new Error('Use a plain path without credentials, sensitive segments, escapes, query or fragment.');
 }
 

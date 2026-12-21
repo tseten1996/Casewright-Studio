@@ -68,6 +68,7 @@ export async function record(start, launch = spawn, signal, root = directory) {
     if (url) args.push(url.href);
     const env = { ...process.env };
     delete env.MODEL_API_KEY;
+    delete env.OPENAI_API_KEY;
     delete env.CASEWRIGHT_GITHUB_TOKEN;
     if (signal?.aborted) return;
     const child = launch(process.execPath, args, {

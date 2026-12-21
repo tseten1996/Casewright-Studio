@@ -79,9 +79,19 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     projects ??= openProjects(projectFile);
     return projects.history;
   }
-  // Both Studio entry points use the host-selected mock provider.
+  const agentProvider = process.env.CASEWRIGHT_AGENT_PROVIDER === 'openai' ? 'openai' : 'mock';
+  const agentKey = process.env.OPENAI_API_KEY?.trim();
+  async function agentOptions(data) {
+    if (agentProvider === 'mock') return { record: recordProposal };
+    if (data.consent !== true || data.agentProvider !== 'openai')
+      fail('Review the OpenAI agent request first.', 403);
+    if (!agentKey) fail('Set OPENAI_API_KEY to use the OpenAI agent.');
+    const { openAIProvider } = await import('./openai-provider.js');
+    return { provider: openAIProvider(agentKey), record: recordProposal };
+  }
+
   function recordProposal(kind, proposal, accepted, draft) {
-    return history().record('mock', kind, proposal, accepted, draft && hash(draft));
+    return history().record(agentProvider, kind, proposal, accepted, draft && hash(draft));
   }
   const server = http.createServer(async (req, res) => {
     const address = server.address();
@@ -108,7 +118,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     try {
       if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
       if (req.method === 'GET') {
-        if (path === '/api/info') return send({ roles, provider: modelInfo(), target });
+        if (path === '/api/info') return send({ roles, provider: modelInfo(), target, agentProvider });
         if (path.startsWith('/api/traces/')) {
           if ((req.headers.origin && req.headers.origin !== base) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
@@ -467,7 +477,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
           const { proposeRepair } = await import('./agent.js');
-          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, { record: recordProposal }));
+          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, await agentOptions(data)));
         } finally {
           res.off('close', cancel);
         }
@@ -584,7 +594,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             res.once('close', cancel);
             try {
               const { proposeCheck } = await import('./agent.js');
-              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision, record: recordProposal }));
+              return send(await proposeCheck(plan, controller.signal, { onRequest: consumeRevision, ...await agentOptions(data) }));
             } finally {
               res.off('close', cancel);
             }
