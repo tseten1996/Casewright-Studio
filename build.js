@@ -6,7 +6,6 @@ const compiler = fileURLToPath(import.meta.resolve('typescript/bin/tsc'));
 rmSync('dist/build', { recursive: true, force: true });
 execFileSync(process.execPath, [compiler, '-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 
-// Keep browser scripts and fixtures byte-for-byte alongside the compiled server.
-for (const path of ['web', 'examples']) {
-  cpSync(path, 'dist/build/' + path, { recursive: true });
-}
+// TypeScript emits the browser modules alongside these static assets.
+cpSync('web', 'dist/build/web', { recursive: true, filter: path => !path.endsWith('.ts') });
+cpSync('examples', 'dist/build/examples', { recursive: true });

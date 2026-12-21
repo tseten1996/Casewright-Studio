@@ -29,7 +29,7 @@ Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit 
 | Desktop recorder and TypeScript import | `src/record.js`, `src/importer.js` |
 | Plan validation and TypeScript generation | `src/plan.ts`, [plan format](docs/plan.md) |
 | Optional model requests and response validation | `src/planner.js`, [model setup](docs/model.md) |
-| Local revisions and rollback | `src/projects.js`, `web/projects.js`, [project storage](docs/projects.md) |
+| Local revisions and rollback | `src/projects.ts`, `web/projects.ts`, [project storage](docs/projects.md) |
 | Local app execution | `src/local-runner.js`, `src/local-worker.js`, `e2e/local.spec.js` |
 | Local HTTP API, approval and demo execution | `src/server.js`, `src/runner.js` |
 

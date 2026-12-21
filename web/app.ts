@@ -1,63 +1,28 @@
+import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
 // Controls in index.html and the dialog templates below.
-/** @overload
- * @param {'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
- *   | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'example'
- *   | 'export' | 'good' | 'guide' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
- *   | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
- *   | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'} id
- * @returns {HTMLElementTagNameMap['button']}
- */
-/** @overload
- * @param {'add-workflow' | 'expected-status' | 'file' | 'folder' | 'init-git' | 'loc' | 'login-state'
- *   | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
- *   | 'row-name' | 'target' | 'update-ignore' | 'value'} id
- * @returns {HTMLElementTagNameMap['input']}
- */
-/** @overload
- * @param {'container-text' | 'goal' | 'source' | 'workflow-summary'} id
- * @returns {HTMLElementTagNameMap['textarea']}
- */
-/** @overload
- * @param {'visit'} id
- * @returns {HTMLElementTagNameMap['a']}
- */
-/** @overload
- * @param {'action' | 'before' | 'by' | 'container-role' | 'request-method' | 'role' | 'run-browser'
- *   | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'} id
- * @returns {HTMLElementTagNameMap['select']}
- */
-/** @overload
- * @param {'form' | 'request-form'} id
- * @returns {HTMLElementTagNameMap['form']}
- */
-/** @overload
- * @param {'saved-requests'} id
- * @returns {HTMLElementTagNameMap['details']}
- */
-/** @overload
- * @param {'picker-template'} id
- * @returns {HTMLElementTagNameMap['template']}
- */
-/** @overload
- * @param {'dialog' | 'element-picker'} id
- * @returns {HTMLElementTagNameMap['dialog']}
- */
-/** @overload
- * @param {'picker-page'} id
- * @returns {HTMLElementTagNameMap['canvas']}
- */
-/** @overload
- * @param {'project-browsers'} id
- * @returns {HTMLElementTagNameMap['fieldset']}
- */
-/** @overload
- * @param {string} id
- * @returns {HTMLElement}
- */
-const $ = (id) => document.getElementById(id);
+function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
+    | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'example'
+    | 'export' | 'good' | 'guide' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
+    | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
+    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
+function $(id: 'add-workflow' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
+    | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
+    | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
+function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
+function $(id: 'visit'): HTMLElementTagNameMap['a'];
+function $(id: 'action' | 'before' | 'by' | 'container-role' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
+    | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
+function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
+function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
+function $(id: 'picker-template'): HTMLElementTagNameMap['template'];
+function $(id: 'dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
+function $(id: 'picker-page'): HTMLElementTagNameMap['canvas'];
+function $(id: 'project-browsers'): HTMLElementTagNameMap['fieldset'];
+function $(id: string): HTMLElement;
+function $(id: string) { return document.getElementById(id); }
 const icons = {
   book: 'M12 6c-3-2-6-2-10-1v14q5-2 10 0 5-2 10 0V5q-6-2-10 1v13',
   upload: 'M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6',
@@ -86,8 +51,8 @@ function icon(name) {
 }
 document
   .querySelectorAll('[data-icon]')
-  .forEach((e) => e.insertAdjacentHTML('afterbegin', icon(/** @type {HTMLElement} */ (e).dataset.icon)));
-const escapeHTML = (s) =>
+  .forEach((e) => e.insertAdjacentHTML('afterbegin', icon((e as HTMLElement).dataset.icon)));
+const escapeHTML = (s: unknown) =>
   String(s).replace(
     /[&<>"']/g,
     (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch],
@@ -127,9 +92,9 @@ const scopedChecks = ['accessibility', 'screenshot'];
 const checks = [...requestActions, ...scopedChecks, 'url', 'visible', 'hidden', ...valueChecks, 'checked', 'unchecked', 'empty'];
 const needsValue = ['screenshot', 'setInputFiles', 'fill', 'press', 'selectOption', ...valueChecks];
 let info,
-  sample,
-  steps = [],
-  rows = [],
+  sample: Plan,
+  steps: Step[] = [],
+  rows: Plan['rows'] = [],
   savedToken, workflowId, workflowSummary = '',
   token = '',
   code = '',
@@ -139,7 +104,7 @@ let info,
   toastTimer;
 let applyDialog,
   submitting = false;
-function plan() {
+function plan(): Plan {
   const loginStatePath = $('login-state').value;
   return {
     title: $('name').value.trim(), url: $('target').value.trim(), steps,
@@ -147,7 +112,7 @@ function plan() {
     ...(loginStatePath ? { loginStatePath } : {}),
   };
 }
-async function api(route, data) {
+async function api(route: string, data?: unknown) {
   const response = await fetch(
     route,
     data
@@ -160,8 +125,7 @@ async function api(route, data) {
   );
   const body = await response.json();
   if (!response.ok) {
-    /** @type {Error & {revisionConsumed?: boolean}} */
-    const error = new Error(body.error || 'The server could not complete the request.');
+    const error: Error & { revisionConsumed?: boolean } = new Error(body.error || 'The server could not complete the request.');
     error.revisionConsumed = body.revisionConsumed === true;
     throw error;
   }
@@ -310,7 +274,7 @@ function showMatches(text, matches) {
   };
 }
 
-function toast(text) {
+function toast(text: string) {
   // The page's live region is inert until the modal closes.
   if ($('dialog').open) {
     $('dialog').addEventListener('close', () => toast(text), { once: true });
@@ -340,7 +304,7 @@ function showModal(panel) {
 }
 
 let returnFocus;
-function dialog(title, content, submitText, fn) {
+function dialog(title: string, content: string, submitText?: string, fn?: () => unknown) {
   $('dialog-title').textContent = title;
   $('content').innerHTML = content;
   $('error').textContent = '';
@@ -500,8 +464,9 @@ function confidenceLabel({ clean = 0, failures = 0, expectedFaultyFailures = 0 }
     : 'Confidence: Not enough history';
 }
 
-/** @param {{history?: {issue?: object}, issue?: {repo: string, number: number}, runs?: object}} [details] */
-function showDetails({ history, issue = history?.issue, runs } = {}) {
+type Issue = { repo: string, number: number };
+type Details = { history?: { issue?: Issue }, issue?: Issue, runs?: object };
+function showDetails({ history, issue = history?.issue, runs }: Details = {}) {
   const container = $('workflow-issue');
 
   if (issue && /^[\w-]+\/[\w.-]+$/.test(issue.repo) && Number.isSafeInteger(issue.number) && issue.number > 0) {
@@ -534,7 +499,7 @@ function addedDraft(id, step) {
 
 $('agent-history').onclick = async () => {
   dialog('Agent history', '<p>Loading local proposals…</p>');
-  const list = /** @type {HTMLElement} */ ($('content').firstChild);
+  const list = ($('content').firstChild as HTMLElement);
   try {
     await decisions;
     const { records } = await api('/api/agent-history', {});
@@ -609,14 +574,14 @@ function changed() {
     }
   }, 140);
 }
-function requestLabel({ method, path, status }) {
+function requestLabel({ method, path, status }: Pick<Step, 'method' | 'path' | 'status'>) {
   return method + ' ' + path + (status === undefined ? ' · not sent' : ' → ' + status);
 }
 function parameters(list = steps) {
   return list.filter(step => step.parameter);
 }
 
-function updateColumns(old, next) {
+function updateColumns(old: Step, next?: Step) {
   const columns = parameters(steps.filter(step => step !== old));
   if (next?.parameter) columns.push(next);
   const updated = columns.length ? rows.map(({ name, values }) => {
@@ -654,7 +619,7 @@ function editRow(index) {
       '<textarea id="cell-' + i + '" rows="2" maxlength="512" autocomplete="off"></textarea></label>').join(''),
     old ? 'Save row' : 'Add row',
     async () => {
-      const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, /** @type {HTMLInputElement} */ ($('cell-' + i)).value]));
+      const values = Object.fromEntries(columns.map(({ parameter }, i) => [parameter, ($('cell-' + i) as HTMLInputElement).value]));
       const candidate = rows.slice();
       candidate[index] = { name: $('row-name').value, values };
       const validated = await api('/api/rows', { parameters: columns, rows: candidate });
@@ -666,13 +631,13 @@ function editRow(index) {
     });
   $('row-name').value = old?.name ?? '';
   columns.forEach(({ parameter, value }, i) => {
-    /** @type {HTMLInputElement} */ ($('cell-' + i)).value = old ? old.values[parameter] : value;
+    ($('cell-' + i) as HTMLInputElement).value = old ? old.values[parameter] : value;
   });
 }
 
 $('add-row').onclick = () => editRow(rows.length);
 $('data-rows').onclick = event => {
-  const button = /** @type {HTMLElement} */ (event.target).closest('button');
+  const button = (event.target as HTMLElement).closest('button');
   if (!button) return;
   if (button.hasAttribute('data-row')) return editRow(Number(button.dataset.row));
   rememberEdit();
@@ -708,7 +673,7 @@ function restore(from, to) {
 
 $('undo').onclick = () => restore(undoStack, redoStack);
 $('redo').onclick = () => restore(redoStack, undoStack);
-document.addEventListener('keydown', /** @param {KeyboardEvent & {target: HTMLElement}} event */ event => {
+document.addEventListener('keydown', (event: KeyboardEvent & { target: HTMLElement }) => {
   if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
   if (event.target.closest('input, textarea, select') || event.target.isContentEditable ||
       document.querySelector('dialog[open]') || $('undo').closest('[inert]')) return;
@@ -747,7 +712,7 @@ function duplicateStep(index) {
 
 function renderSteps() {
   renderRows();
-  /** @type {{textContent: string | number}} */ ($('total')).textContent = steps.length;
+  $('total').textContent = String(steps.length);
   $('steps').innerHTML =
     steps
       .map((step, i) => {
@@ -808,7 +773,7 @@ function currentNotes() {
   return $('notes').hidden ? '' : $('notes').textContent;
 }
 
-function load(data, requirement = '', notes = [], keepProject = false) {
+function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   if (!keepProject) {
     workflowId = undefined;
     workflowSummary = '';
@@ -862,17 +827,17 @@ function options(entries, selected) {
     )
     .join('');
 }
-function containerLabel({ container }) {
+function containerLabel({ container }: Step['locator']) {
   return container ? `inside ${container.role} containing ${JSON.stringify(container.hasText)}` : '';
 }
-function positionLabel({ position }) {
+function positionLabel({ position }: Step['locator']) {
   return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
 }
 
 async function pickElement(apply) {
   // A rapid reopen can overlap the previous picker's exit and reuse its IDs.
   document.querySelector('#element-picker:not([open])')?.remove();
-  const preview = /** @type {HTMLDialogElement} */ ($('picker-template').content.firstElementChild.cloneNode(true));
+  const preview = ($('picker-template').content.firstElementChild.cloneNode(true) as HTMLDialogElement);
   document.body.append(preview);
   const status = $('picker-status');
   const canvas = $('picker-page');
@@ -921,7 +886,17 @@ async function pickElement(apply) {
   }
 }
 
-function editStep(index) {
+// Form values are still unvalidated until /api/step accepts them.
+type DraftLocator = {
+  by: string, name: string, role?: string, position?: 'first' | number,
+  container?: { role: string, hasText: string },
+};
+type DraftStep = {
+  action: string, locator?: DraftLocator, path?: string, method?: string, status?: number,
+  provenance?: Step['provenance'], value?: string, parameter?: string,
+};
+
+function editStep(index: number) {
   const old = steps[index],
     loc = old?.locator || { by: 'role', role: 'button', name: '' };
   const names = { role: 'Accessible role', label: 'Field label', text: 'Exact text', testId: 'Test ID' };
@@ -956,14 +931,14 @@ function editStep(index) {
       '<p id="hint"></p>',
     old ? 'Save changes' : 'Add step',
     async () => {
-      const locator = { by: $('by').value, name: $('loc').value };
+      const locator: DraftLocator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
       if ($('container-role').value)
         locator.container = { role: $('container-role').value, hasText: $('container-text').value };
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
-      const step = scopedChecks.includes(action) && $('scan-scope').value === 'page' ? { action }
+      const step: DraftStep = scopedChecks.includes(action) && $('scan-scope').value === 'page' ? { action }
         : action === 'url' ? { action, path: $('request-path').value } : requestActions.includes(action)
         ? { action, method: $('request-method').value, path: $('request-path').value }
         : { action, locator };
@@ -984,10 +959,10 @@ function editStep(index) {
     },
   );
   $('request-path').value = old?.path ?? '';
-  $('expected-status').value = old?.status ?? 200;
+  $('expected-status').value = String(old?.status ?? 200);
   $('loc').value = loc.name;
   $('container-text').value = loc.container?.hasText ?? '';
-  $('position').value = loc.position ?? '';
+  $('position').value = String(loc.position ?? '');
   $('value').value = old?.value ?? '';
   $('parameter').value = old?.parameter ?? '';
   function update() {
@@ -1009,11 +984,11 @@ function editStep(index) {
     for (const id of ['request-method', 'request-path', 'expected-status']) {
       const hidden = id === 'request-path' ? !request && !pagePath :
         !request || (id === 'expected-status' && action === 'noRequest');
-      /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id)).disabled = hidden;
+      ($(id) as HTMLInputElement | HTMLSelectElement).disabled = hidden;
       $(id).parentElement.hidden = hidden;
     }
     for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position']) {
-      /** @type {HTMLInputElement | HTMLSelectElement} */ ($(id)).disabled = hideLocator;
+      ($(id) as HTMLInputElement | HTMLSelectElement).disabled = hideLocator;
       $(id).parentElement.hidden = hideLocator;
     }
     $('value').disabled = $('valueBox').hidden = !needsValue.includes(action);
@@ -1057,7 +1032,7 @@ function editStep(index) {
 }
 $('add').onclick = () => editStep(steps.length);
 $('steps').onclick = (e) => {
-  const b = /** @type {HTMLElement} */ (e.target).closest('button');
+  const b = (e.target as HTMLElement).closest('button');
   if (!b) return;
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
@@ -1081,7 +1056,7 @@ $('steps').onclick = (e) => {
   }
   renderSteps();
   const row = $('steps').children[Math.min(pos, steps.length - 1)];
-  /** @type {HTMLElement} */ (row?.querySelector('[data-' + cmd + ']:enabled') || row?.querySelector('[data-edit]') || $('add')).focus();
+  (row?.querySelector<HTMLElement>('[data-' + cmd + ']:enabled') || row?.querySelector<HTMLElement>('[data-edit]') || $('add')).focus();
   toast(message);
 };
 
@@ -1144,26 +1119,24 @@ function replayDialog(before = 1) {
       plan: current, token, destination, confirm: true, before: Number($('before').value),
     }));
   $('destination').textContent = destination;
-  /** @typedef {new (text: string, value: string | number) => HTMLOptionElement} NumericOption */
   current.steps.forEach((step, i) => {
     const target = step.locator
       ? [step.locator.name || step.locator.role, containerLabel(step.locator)].filter(Boolean).join(' · ')
       : step.path || '';
     // The DOM converts numeric option values to strings.
-    $('before').add(new (/** @type {NumericOption} */ (Option))(`${i + 1}. ${actions[step.action]} ${target}`, i + 1));
+    $('before').add(new Option(`${i + 1}. ${actions[step.action]} ${target}`, String(i + 1)));
   });
-  /** @type {{value: string | number}} */ ($('before')).value = before;
+  $('before').value = String(before);
 }
 
-async function recorderSession(url, replay) {
+async function recorderSession(url: string, replay?: { plan: Plan, token: string, destination: string, confirm: boolean, before: number }) {
   const id = crypto.randomUUID();
   const confirmation = replay && await api('/api/replay-confirm', { ...replay, id });
   const status = $('record-status');
   const opener = $(replay ? 'replay' : 'record');
   $('dialog').close();
   // Keep the pending import from overwriting edits while the recorder is open.
-  /** @type {NodeListOf<HTMLElement>} */
-  const controls = document.querySelectorAll(
+  const controls = document.querySelectorAll<HTMLElement>(
     'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
   );
   controls.forEach((element) => (element.inert = true));
@@ -1296,7 +1269,7 @@ function finishRevision() {
   $('submit').textContent = 'Done';
 }
 
-function model(observation) {
+function model(observation?: unknown) {
   const provider = info.provider;
   if (!provider.enabled)
     return dialog(
@@ -1487,12 +1460,14 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
     history.replaceChildren();
     for (const row of versions.filter(row => row.id === list.value))
       history.add(new Option('v' + row.version + ' · ' + row.title, row.version));
-    /** @type {() => void} */ (history.onchange)();
+    (history.onchange as () => void)();
   };
-  /** @type {() => void} */ (list.onchange)();
+  (list.onchange as () => void)();
 }
 
-const library = projectLibrary({ $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails });
+const projectControls = { $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails };
+export type ProjectControls = typeof projectControls;
+const library = projectLibrary(projectControls);
 
 let listRequest = 0;
 async function refreshWorkflows() {
@@ -1505,7 +1480,7 @@ async function refreshWorkflows() {
     const opener = list.contains(returnFocus);
     list.replaceChildren(content);
     function replacement(button) {
-      return /** @type {HTMLElement[]} */ ([...list.children]).find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
+      return ([...list.children] as HTMLElement[]).find(row => row.dataset.workflow === button.dataset.workflow) || $('projects');
     }
     if (opener) returnFocus = replacement(returnFocus);
     if (focused) replacement(active).focus();
@@ -1629,7 +1604,7 @@ $('save-suite').onclick = async () => {
         escapeHTML(title) + ' · ' + (source === 'project' ? 'Project' : 'Knowledge base') +
         ' v' + version + ' · ' + escapeHTML(id.slice(0, 6)) + '</label>').join(''),
     'Choose folder', () => {
-      const selected = Array.from($('content').querySelectorAll('input:checked'), input => choices[/** @type {HTMLInputElement} */ (input).value]);
+      const selected = Array.from($('content').querySelectorAll('input:checked'), input => choices[(input as HTMLInputElement).value]);
       if (!selected.length) throw new Error('Select at least one workflow.');
       saveDialog(selected);
       return false;
@@ -1639,7 +1614,7 @@ $('save-suite').onclick = async () => {
   }
 };
 
-function saveDialog(workflows, initialFolder = '') {
+function saveDialog(workflows?: { source: string, id: string, version: number }[], initialFolder = '') {
   const selection = () => workflows ? { workflows } : { plan: plan(), token };
   const title = workflows ? 'Save approved specs (' + workflows.length + ')' : 'Save spec to folder';
   let pending, folder;
@@ -1656,7 +1631,7 @@ function saveDialog(workflows, initialFolder = '') {
             ? '<label class="inline"><input type="radio" required name="conflict" value="' + i + '">Existing file<span class="sr-only"> ' + escapeHTML(path) + '</span></label>'
             : '') + '<code>' + escapeHTML(path) + '</code>').join(''),
         'Review update', () => {
-          saveDialog([workflows[/** @type {HTMLInputElement} */ ($('content').querySelector('input:checked')).value]], folder);
+          saveDialog([workflows[($('content').querySelector('input:checked') as HTMLInputElement).value]], folder);
           return false;
         });
         return false;
@@ -1699,7 +1674,7 @@ function saveDialog(workflows, initialFolder = '') {
           '<code>playwright.config.ts</code><pre id="config-preview" tabindex="0"></pre>');
         $('config-preview').textContent = pending.options[0].config;
         $('project-browsers').onchange = () => {
-          const browsers = [...$('project-browsers').querySelectorAll(':checked')].map(input => /** @type {HTMLInputElement} */ (input).value);
+          const browsers = [...$('project-browsers').querySelectorAll(':checked')].map(input => (input as HTMLInputElement).value);
           const selected = pending.options.find(option => option.browsers.join() === browsers.join());
           pending.browsers = selected.browsers;
           $('config-preview').textContent = selected.config;
@@ -1887,7 +1862,7 @@ async function showSnapshots(result, trace, label, run) {
               'Load repair as draft', () => {
                 if (token !== approved || busy) throw new Error('Review the run again.');
                 rememberEdit();
-                steps[draft.stepIndex] = { ...steps[draft.stepIndex], locator };
+                steps[draft.stepIndex] = { ...steps[draft.stepIndex], locator } as Step;
                 renderSteps();
                 added = true;
                 addedDraft(draft.recordId, steps[draft.stepIndex]);
