@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Casewright Studio
+Comment=Record, review and export Playwright tests
+Exec=/opt/casewright-studio/bin/studio
+Terminal=false
+Categories=Development;
