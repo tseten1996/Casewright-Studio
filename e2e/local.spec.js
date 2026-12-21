@@ -38,6 +38,10 @@ async function fixture(fn) {
       }
       if (req.url === '/token/path-private') return res.writeHead(404).end('response-private');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (req.url === '/labelled' || req.url === '/unlabelled') {
+        const fields = req.url === '/labelled' ? '<label>Item<input></label>' : '<input><input><button></button>';
+        return res.end(`<!doctype html><html lang="en"><title>Items</title><main><h1>Items</h1>${fields}</main></html>`);
+      }
       if (req.url === '/demo') return res.end(`
         <label>Item<input oninput="fetch('/save', {method:'POST'})"></label>
         <button onclick="location.assign('/form')">Save</button>`);
@@ -87,6 +91,43 @@ async function fixture(fn) {
     }
   }
 }
+
+test('approved local scans list violations as text and pass a labelled page', async ({ page }) => {
+  await fixture(async ({ studio, target, hits, visits }) => {
+    const scan = { action: 'accessibility' };
+    const draft = { title: 'Check labels', url: target + '/unlabelled', steps: [scan] };
+    await page.goto(studio);
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify(draft));
+    await page.locator('#submit').click();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await page.locator('#run-local').click();
+    await page.getByRole('checkbox').check();
+    expect(visits).toEqual([]);
+    const markup = '<img src=x onerror=alert(1)>';
+    await page.route('**/api/local', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      expect(json).toMatchObject({ passed: false, failedStep: 1 });
+      expect(json.violations).toContainEqual({ rule: 'label', impact: 'critical', count: 2 });
+      json.violations.push({ rule: markup, impact: 'unknown', count: 1 });
+      await route.fulfill({ response, json });
+    });
+    await page.locator('#submit').click();
+    const report = page.locator('#report');
+    await expect(report).toContainText('label · critical · 2 elements');
+    await expect(report).toContainText('button-name · critical · 1 element');
+    await expect(report).toContainText(markup);
+    await expect(report.locator('img')).toHaveCount(0);
+
+    const run = path => runLocal({ ...draft, url: target + path }, target, new AbortController().signal);
+    expect(await run('/labelled')).toMatchObject({ passed: true });
+    expect(await run('/image')).toMatchObject({ passed: false, cause: 'blocked network request' });
+    expect(hits).toEqual([]);
+  });
+});
 
 test('one local confirmation runs named rows in order and counts completed rows', async ({ page }) => {
   await fixture(async ({ studio, target, visits }) => {

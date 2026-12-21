@@ -485,6 +485,24 @@ function compileTest(title, url, steps, observe) {
   ];
 }
 
+export class AccessibilityFailure extends Error {
+  constructor(violations) {
+    super('Accessibility violations: ' + violations.map(v => v.rule).join(', '));
+    this.violations = violations;
+  }
+}
+
+async function checkAccessibility(builder) {
+  const { violations } = await builder.analyze();
+  if (!violations.length) return;
+  // Keep page markup, selectors and diagnostic text out of local reports.
+  throw new AccessibilityFailure(violations.map(({ id, impact, nodes }) => ({
+    rule: id,
+    impact: impact ?? 'unknown',
+    count: nodes.length,
+  })));
+}
+
 // Execute only the same validated operations used by the TypeScript compiler.
 export async function performStep(page, expect, input) {
   const { action, locator, value, path } = validateStep(input, { allowRedacted: true });
@@ -492,12 +510,12 @@ export async function performStep(page, expect, input) {
   if (action === 'accessibility') {
     const { default: AxeBuilder } = await import('@axe-core/playwright');
     const builder = new AxeBuilder({ page });
-    if (!locator) return expect((await builder.analyze()).violations).toEqual([]);
+    if (!locator) return checkAccessibility(builder);
     const target = await resolveLocator(page, locator).elementHandle();
     const marker = 'data-axe-' + crypto.randomUUID();
     try {
       await target.evaluate((el, attr) => el.setAttribute(attr, ''), marker);
-      expect((await builder.include('[' + marker + ']').analyze()).violations).toEqual([]);
+      await checkAccessibility(builder.include('[' + marker + ']'));
     } finally {
       await target.evaluate((el, attr) => el.removeAttribute(attr), marker);
       await target.dispose();

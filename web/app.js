@@ -1799,6 +1799,9 @@ function showLocalReport(result, data, environment) {
   result.textContent = (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed') +
     (data.durationMs == null ? '' : ' · ' + (data.durationMs / 1000).toFixed(1) + 's') +
     ' · ' + runEnvironment(environment) + '\n' + runMessage(data);
+  for (const { rule, impact, count } of data.violations ?? []) {
+    result.append('\n' + rule + ' · ' + impact + ' · ' + count + (count === 1 ? ' element' : ' elements'));
+  }
   if (data.requests.length) {
     const lines = data.requests.map(({ method, path, status, step }) =>
       (step === null ? 'Navigation' : 'Step ' + step) + ' · ' +
