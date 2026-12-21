@@ -1,9 +1,10 @@
+import { compareScreenshot } from './screenshot.js';
 import { launchError } from './browsers.js';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
 import { failureCause } from './failure.js';
-import { AccessibilityFailure, performStep, requestChecks, requestTimeout } from './plan.js';
+import { AccessibilityFailure, resolveLocator, performStep, requestChecks, requestTimeout } from './plan.js';
 import { checkTarget } from './local-runner.js';
 import { sensitiveSegment } from './sensitive.js';
 
@@ -34,7 +35,7 @@ async function stop() {
 }
 process.on('disconnect', stop);
 
-async function execute(input, origin, report, captureTrace, replay, viewport) {
+async function execute(input, origin, report, captureTrace, replay, viewport, baselines) {
   let context;
   let blocked = false, step = 0;
   const sink = createServer(socket => {
@@ -162,7 +163,12 @@ async function execute(input, origin, report, captureTrace, replay, viewport) {
       message = 'Step ' + step + (item.action === 'url'
         ? ' failed. The page URL path did not match.'
         : ' failed. Check the locator and expected result.');
-      await performStep(page, expect.configure({ timeout: 2000 }), item);
+      if (item.action === 'screenshot') {
+        const target = item.locator ? resolveLocator(page, item.locator) : page;
+        await compareScreenshot(target, baselines[item.value], png => {
+          if (!blocked) report.candidate = png.toString('base64');
+        });
+      } else await performStep(page, expect.configure({ timeout: 2000 }), item);
       await endStep();
     }
     if (blocked) return denied();
@@ -177,6 +183,10 @@ async function execute(input, origin, report, captureTrace, replay, viewport) {
     }
     return { passed: true, message: 'All local application steps passed.' };
   } catch (error) {
+    if (error.message === 'Screenshot did not stabilize.')
+      message = 'Step ' + step + ' failed. Screenshot did not stabilize.';
+    if (error.message === 'Screenshot differs from baseline.')
+      message = 'Step ' + step + ' failed. Screenshot differs from baseline.';
     if (!browser && !blocked) message = launchError('chromium', error.message);
     if (blocked) return denied();
     if (error instanceof AccessibilityFailure) {
@@ -199,9 +209,11 @@ async function execute(input, origin, report, captureTrace, replay, viewport) {
 process.on('message', async data => {
   if (data.stop) return stop();
   const report = { requests: [], omitted: 0 };
-  const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport);
+  const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);
   if (process.connected) {
-    process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' });
-    process.disconnect();
+    // A review PNG can exceed the IPC buffer. Drain the write before closing.
+    process.send(result ? { ...result, ...report } : { passed: false, message: 'Run cancelled.' }, () => {
+      if (process.connected) process.disconnect();
+    });
   }
 });

@@ -36,26 +36,27 @@ export function checkLocalUrl(url, origin) {
     throw new Error('Remove sensitive URL values before running.');
 }
 
-export async function runLocal(input, origin, signal, timeout, traces, viewport) {
+export async function runLocal(input, origin, signal, timeout, traces, viewport, baselines = []) {
   const { rows, ...plan } = checkTarget(input, origin);
   const options = { timeout, traces, viewport, skipTrace: traceSkipReason(plan) };
   const browser = 'Chromium';
-  if (!rows) return { ...await runWorker(plan, origin, signal, options), browser };
+  if (!rows) return { ...await runWorker(plan, origin, signal, { ...options, baselines: baselines[0] }), browser };
 
   const results = [];
   for (const { name, values } of rows) {
     if (signal.aborted) break;
     const resolved = { ...plan, steps: resolveRowSteps(plan.steps, values) };
     try {
-      const report = await runWorker(resolved, origin, signal, options);
+      const report = await runWorker(resolved, origin, signal, { ...options, baselines: baselines[results.length] });
       results.push({ name, ...report });
+      if (report.candidate) break;
     } catch (error) {
       if (signal.aborted) break;
       if (!error.workerFailure) throw error;
       results.push({ name, passed: false, message: error.message, failedStep: error.failedStep, requests: [] });
     }
   }
-  const cancelled = results.length < rows.length;
+  const cancelled = results.length < rows.length && !results.at(-1)?.candidate;
   return { browser, rows: results, cancelled, passed: !cancelled && results.every(row => row.passed) };
 }
 
@@ -64,7 +65,7 @@ export async function replayLocal(input, origin, signal, replay) {
   return { passed, message, failedStep, source };
 }
 
-async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewport, replay, skipTrace }) {
+async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewport, replay, skipTrace, baselines = {} }) {
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
   try {
@@ -111,7 +112,7 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
           }));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
-      child.send({ plan, origin, viewport, captureTrace: !replay && !skipTrace, replay });
+      child.send({ plan, origin, viewport, baselines, captureTrace: !replay && !skipTrace, replay });
     });
     if (replay) {
       // Inspector flushes its generated test on context close, before worker exit.
@@ -119,7 +120,7 @@ async function runWorker(plan, origin, signal, { timeout = 25000, traces, viewpo
       return report;
     }
     if (skipTrace) report.traceSkipReason = skipTrace;
-    else if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
+    else if (traces && !report.candidate) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
     return report;
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });

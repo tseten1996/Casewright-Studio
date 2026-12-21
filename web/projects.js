@@ -86,7 +86,22 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       return;
     }
     if (!marker.isConnected) return;
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'link small';
+    clear.textContent = 'Delete all local baselines…';
+    clear.onclick = () => dialog(
+      'Delete all local baselines?',
+      '<label class="inline"><input type="checkbox" required> Permanently delete screenshot baselines for every project and unsaved plan, including earlier edits.</label>',
+      'Delete all baselines',
+      async () => {
+        await request('delete-baselines', { confirm: true });
+        $('report').replaceChildren();
+        toast('All local baselines deleted.');
+      },
+    );
     if (!projects.length) {
+      container.append(clear);
       marker.textContent = 'No projects yet. Choose Save revision to keep this scenario on this computer.';
       return;
     }
@@ -111,6 +126,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
         toast('Opened v' + saved.revision + ' as a draft.');
       },
     );
+    container.append(clear);
     const list = $('project-list'), history = $('revision-list');
     for (const p of projects)
       list.add(new Option(p.title + ' · ' + p.id.slice(0, 6), p.id));
@@ -171,7 +187,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       const project = projects.find(p => p.id === list.value);
       dialog(
         'Delete local project?',
-        '<p id="delete-name"></p><label class="inline"><input type="checkbox" required> Permanently delete all revisions</label>',
+        '<p id="delete-name"></p><label class="inline"><input type="checkbox" required> Permanently delete all revisions and their local screenshot baselines</label>',
         'Delete project',
         async () => {
           await request('delete', { id: project.id, base: project.revision });

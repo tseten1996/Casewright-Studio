@@ -62,7 +62,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
-  let projects;
+  let projects, pendingBaseline;
   const approvals = new Map();
   const commits = new Map();
   const savedReviews = new Map();
@@ -88,6 +88,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'" +
+        (path === '/' ? "; img-src 'self' data:" : '') +
         (path === '/demo' ? "; style-src 'unsafe-inline'; script-src 'unsafe-inline'" : ''),
     );
     const send = (value, status = 200, type = 'application/json') => {
@@ -256,7 +257,16 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           }
         }
         projects ??= openProjects(projectFile);
+        if (action === 'delete-baselines') {
+          if (running) fail('Finish the run before deleting baselines.', 409);
+          if (data.confirm !== true) fail('Confirm deletion of all local baselines.', 403);
+          projects.deleteAllBaselines();
+          pendingBaseline = undefined;
+          return send({ deleted: true });
+        }
+        if (action === 'delete' && running) fail('Finish the run before deleting a project.', 409);
         const result = projects.request(action, data, review, issue, runs);
+        if (action === 'delete') pendingBaseline = undefined;
         // History previews leave the current editor intact. An actual switch retires its token.
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
@@ -312,9 +322,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
-      const allowRedacted = ['/api/preview', '/api/approve', '/api/run', '/api/compare',
+      const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/compare',
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
       const plan = validatePlan(data.plan, { allowRedacted });
       const code = compilePlan(plan, { allowRedacted });
@@ -328,13 +338,46 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
-      // Studio's temporary runs have no persistent Playwright baselines.
-      function checkRunnable(steps) {
-        if (steps.some(step => step.action === 'screenshot'))
-          fail('Run screenshot comparisons in the exported Playwright project with local baselines.');
+      const snapshots = plan.steps.filter(step => step.action === 'screenshot');
+      if (path === '/api/baseline') {
+        if (running) fail('Finish the run first.', 409);
+        if (data.action === 'delete' && data.confirm === true) {
+          projects ??= openProjects(projectFile);
+          projects.deleteBaselines(approval.digest);
+          if (pendingBaseline?.digest === approval.digest) pendingBaseline = undefined;
+          return send({ deleted: true });
+        }
+        const candidate = pendingBaseline;
+        if (!candidate || candidate.approval !== approval || candidate.id !== data.id)
+          fail('Screenshot review expired. Run again.', 409);
+        if (data.action === 'save' && data.confirm === true) projects.saveBaseline(candidate);
+        else if (data.action !== 'cancel') fail('Confirm or cancel the screenshot review.');
+        pendingBaseline = undefined;
+        approval.result = undefined;
+        return send({ saved: data.action === 'save' });
       }
-      if (['/api/run', '/api/compare', '/api/local-confirm', '/api/local'].includes(path))
-        checkRunnable(plan.steps);
+      function environment(row) {
+        return JSON.stringify([data.browser ?? 'chromium', data.screenSize ?? 'desktop', row]);
+      }
+      function baselines(row) {
+        if (!snapshots.length) return;
+        projects ??= openProjects(projectFile);
+        return projects.baselineHashes(approval.digest, environment(row));
+      }
+      function reviewScreenshot(report, row) {
+        if (report.passed && snapshots.length) report.message += ' Screenshots matched the saved baselines.';
+        if (!report.candidate) return;
+        const name = plan.steps[report.failedStep - 1].value;
+        const id = randomUUID();
+        pendingBaseline = { id, approval, digest: approval.digest, environment: environment(row),
+          name, png: Buffer.from(report.candidate, 'base64') };
+        report.review = { id, name, image: report.candidate };
+        delete report.candidate;
+        delete report.cause;
+        report.message = 'Review the captured screenshot before saving a baseline.';
+        approval.result = undefined;
+        return true;
+      }
       if (path === '/api/replay-confirm' || path === '/api/replay') {
         const { before, id } = data;
         const demo = plan.url === '/demo';
@@ -345,7 +388,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         if (!Number.isInteger(before) || before < 1 || before > plan.steps.length ||
             typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))
           fail('Choose a step and recording ID.');
-        checkRunnable(plan.steps.slice(0, before - 1));
+        if (plan.steps.slice(0, before - 1).some(step => step.action === 'screenshot'))
+          fail('Replay cannot cross a screenshot step.');
         if (running || recording) fail('Close the current run or recorder first.', 409);
         const input = checkTarget({ ...plan, url }, origin);
         if (path === '/api/replay-confirm') {
@@ -452,7 +496,8 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         res.once('close', cancel);
         approval.result = undefined;
         try {
-          const result = await runLocal(plan, target, controller.signal, undefined, traces, viewport);
+          const hashes = Array.from({ length: plan.rows?.length ?? 1 }, (_, index) => baselines(index));
+          const result = await runLocal(plan, target, controller.signal, undefined, traces, viewport, hashes);
           const reports = result.rows ?? [result];
           // Older archives can expire before the batch report reaches the editor.
           const archived = reports.filter(report => report.trace);
@@ -460,7 +505,10 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
             delete report.trace;
             report.traceSkipReason = 'Trace expired during this run.';
           }
-          for (const report of reports) recordRun(report);
+          for (const [index, report] of reports.entries()) {
+            if (reviewScreenshot(report, index)) return sendRun(result, viewport);
+            recordRun(report);
+          }
           approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
           if (reports.some(report => !report.passed)) result.history = await lookupHistory(false);
           return sendRun(result, viewport);
@@ -519,12 +567,16 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       const viewport = runViewport(data.screenSize);
       running = true;
       try {
+        const hashes = baselines(0);
         // A faulty-only run leaves the last healthy observations available for review.
         if (path === '/api/compare' || data.faulty !== true) approval.suggestions = undefined;
+        if ((path === '/api/compare' || data.faulty === true) && snapshots.some(step => !hashes[step.value]))
+          fail('Run Healthy first to review missing screenshot baselines.');
         if (path === '/api/compare') {
           approval.missed = false;
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
-            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport);
+            const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
+            reviewScreenshot(result, 0);
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -537,7 +589,9 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           return sendRun({ ...comparison, browser }, viewport);
         }
         const faulty = data.faulty === true;
-        const result = recordRun(await runDemo(plan, base, faulty, traces, data.browser, viewport));
+        const result = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
+        if (reviewScreenshot(result, 0)) return sendRun(result, viewport);
+        recordRun(result);
         if (!faulty) {
           result.suggestions = suggestedChecks(plan, result);
           approval.suggestions = result.suggestions;
