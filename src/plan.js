@@ -292,11 +292,20 @@ export function* requestChecks(steps, start) {
 export function compilePlan(input, options) {
   const { title, url, steps } = validatePlan(input, options);
   const lines = [];
+  const observe = options?.observeDemo && url === '/demo';
+  if (observe) lines.push('  const capture = demoObserver(page, test.info());');
+  function emitStep(index, statement, ...cleanup) {
+    if (!observe) return lines.push(statement, ...cleanup);
+    if (index === -1) return lines.push(statement, ...cleanup, '  await capture(0);');
+    // Preserve evidence from a failing step without swallowing its Playwright error.
+    lines.push('  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
+      '  } finally {', `    await capture(${index + 1});`, '  }');
+  }
   const relative = url === '/demo' && steps.some(step => isRequestCheck(step.action));
   const origin = relative ? 'new URL(baseURL!).origin' : quote(URL.parse(url)?.origin ?? '');
   for (let i = -1; i < steps.length; i++) {
     if (isRequestCheck(steps[i]?.action)) {
-      lines.push(steps[i].action === 'noRequest'
+      emitStep(i, steps[i].action === 'noRequest'
         ? `  expect(sent${i + 1}).toBe(false);`
         : `  expect(await status${i + 1}).toBe(${steps[i].status});`);
       continue;
@@ -327,12 +336,13 @@ export function compilePlan(input, options) {
         '    .catch(() => null);',
       );
     }
-    lines.push(i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]));
     // A trigger can resolve before its request events arrive. A locator round
     // trip also retries if navigation replaces the execution context.
-    if (cleanup.length) lines.push("  await page.locator(':root').waitFor({ state: 'attached' });", ...cleanup);
+    if (cleanup.length) cleanup.unshift("  await page.locator(':root').waitFor({ state: 'attached' });");
+    emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i]), ...cleanup);
   }
   return [
+    ...(observe ? ["import { demoObserver } from './demo-changes';"] : []),
     steps.some(step => step.action === 'noRequest')
       ? "import { test, expect, type Request } from '@playwright/test';"
       : "import { test, expect } from '@playwright/test';",
