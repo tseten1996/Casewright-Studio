@@ -47,6 +47,7 @@ test('Reject a driver without a license number', async ({ page }) => {
 | Part | Accepted input |
 | --- | --- |
 | Navigation | One optional initial `page.goto` with an absolute HTTP(S) URL or `/demo`. Review the starting page after query and fragment removal. |
+| Container | Optionally scope a target to one role with a literal text filter, as in `page.getByRole('listitem').filter({ hasText: 'Pear' }).getByRole('button', { name: 'Save', exact: true })`. Nested containers, expressions and additional filter options are rejected. |
 | Target | Direct `page.getByRole`, `getByLabel`, `getByText` or `getByTestId` with literal strings. Use a role offered in the editor. Named role, text and label lookups use exact matching when exported. Append one optional `.first()` or `.nth(2)` with a zero-based nonnegative integer literal. |
 | Actions | `click()`, `click({ button: 'right' })`, `click({ modifiers: ['Shift'] })`, `dblclick()`, `hover()`, `check()`, `uncheck()`, `fill(string)`, `selectOption(string)`, `press(key)`. Keys are Enter, Escape, Tab, Space, ArrowDown and ArrowUp. Shortcuts such as `ControlOrMeta+a` and `Shift+Tab` are also supported. See [plan fields](plan.md#fields). |
 | Uploads | `setInputFiles(string)` or an array of up to 80 literal filenames. Studio keeps only the editable count. Approved runs and exports use synthetic text files created in memory. Zero clears the selection. Review tests that depend on file type, name or contents. |

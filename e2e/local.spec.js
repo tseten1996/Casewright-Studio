@@ -40,6 +40,11 @@ async function fixture(fn) {
       if (req.url === '/demo') return res.end(`
         <label>Item<input oninput="fetch('/save', {method:'POST'})"></label>
         <button onclick="location.assign('/form')">Save</button>`);
+      if (req.url === '/rows') return res.end(`
+        <ul>
+          <li>Apple <button onclick="this.textContent='Saved'">Save</button></li>
+          <li>Pear <button onclick="this.textContent='Saved'">Save</button></li>
+        </ul>`);
       const extras = {
         '/renamed': '<script>button.textContent = "Store <img src=x onerror=alert(1)>"</script>',
         '/duplicate': '<button>Save</button>',
@@ -422,5 +427,18 @@ test('page URL check follows Save and fails on a different path', async () => {
     expect(await run()).toMatchObject({ passed: true });
     input.steps[1].path = '/for';
     expect(await run()).toMatchObject({ passed: false, failedStep: 2, message: expect.stringContaining('URL path') });
+  });
+});
+
+test('a scoped click changes only the named list item', async () => {
+  await fixture(async ({ target }) => {
+    const button = hasText => ({ by: 'role', role: 'button', name: '', container: { role: 'listitem', hasText } });
+    const input = { title: 'Save Pear', url: target + '/rows', steps: [
+      { action: 'click', locator: { ...button('Pear'), name: 'Save' } },
+      { action: 'text', locator: button('Pear'), value: 'Saved' },
+      { action: 'text', locator: button('Apple'), value: 'Save' },
+    ] };
+    const result = await runLocal(input, target, new AbortController().signal);
+    expect(result.passed, result.message).toBe(true);
   });
 });

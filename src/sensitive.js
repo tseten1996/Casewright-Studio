@@ -1,3 +1,7 @@
+export function hasCredential(text) {
+  return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
+}
+
 export function isFieldValueAction(action) {
   return ['fill', 'selectOption', 'value', 'notValue'].includes(action);
 }
@@ -23,6 +27,8 @@ export function sensitiveSegment(part) {
 export function traceSkipReason(plan) {
   if (/\[REDACTED\]/i.test(JSON.stringify(plan)) || sensitive('', plan.title.trim()) ||
       plan.steps.some(({ locator, value = '' }) =>
-        (locator && sensitive(locator.name, locator.name.trim())) || sensitive('', value.trim())))
+        (locator && sensitive(locator.name, locator.name.trim())) ||
+        (locator?.container && sensitive(locator.container.hasText, locator.container.hasText.trim())) ||
+        sensitive('', value.trim())))
     return 'Trace skipped because the plan may contain sensitive data.';
 }

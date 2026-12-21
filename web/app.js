@@ -431,7 +431,7 @@ function renderSteps() {
         const isCheck = checks.includes(action);
         const desc = actions[action] + (value !== undefined ? ' “' + value + '”' : '');
         const target = action === 'url' ? step.path : requestActions.includes(action) ? requestLabel(step)
-          : [locator.role || locator.by, locator.name, positionLabel(locator)].filter(Boolean).join(' · ');
+          : [locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator)].filter(Boolean).join(' · ');
         return (
           '<li><span class="idx">' +
           String(i + 1).padStart(2, '0') +
@@ -524,6 +524,9 @@ function options(entries, selected) {
     )
     .join('');
 }
+function containerLabel({ container }) {
+  return container ? `inside ${container.role} containing ${JSON.stringify(container.hasText)}` : '';
+}
 function positionLabel({ position }) {
   return position === undefined ? '' : position === 'first' ? 'first()' : `nth(${position})`;
 }
@@ -600,6 +603,10 @@ function editStep(index) {
       options(Object.fromEntries(info.roles.map((x) => [x, x])), loc.role) +
       '</select></label>' +
       '<label>Target name<input id="loc" maxlength="512" autocomplete="off"></label>' +
+      '<label>Inside<select id="container-role">' +
+      options({ '': 'Whole page', ...Object.fromEntries(info.roles.map(x => [x, x])) }, loc.container?.role) +
+      '</select></label>' +
+      '<label>Container text includes<textarea id="container-text" rows="2" maxlength="512" autocomplete="off" required></textarea></label>' +
       '<label>Position<input id="position" placeholder="Optional · first or zero-based index" pattern="first|[0-9]+" maxlength="16"></label>' +
       '<label id="valueBox">Value<input id="value" maxlength="512" autocomplete="off"></label>' +
       '<p id="hint"></p>',
@@ -607,6 +614,8 @@ function editStep(index) {
     async () => {
       const locator = { by: $('by').value, name: $('loc').value };
       if (locator.by === 'role') locator.role = $('role').value;
+      if ($('container-role').value)
+        locator.container = { role: $('container-role').value, hasText: $('container-text').value };
       const position = $('position').value;
       if (position) locator.position = position === 'first' ? position : Number(position);
       const action = $('action').value;
@@ -624,6 +633,7 @@ function editStep(index) {
   $('request-path').value = old?.path ?? '';
   $('expected-status').value = old?.status ?? 200;
   $('loc').value = loc.name;
+  $('container-text').value = loc.container?.hasText ?? '';
   $('position').value = loc.position ?? '';
   $('value').value = old?.value ?? '';
   function update() {
@@ -639,7 +649,7 @@ function editStep(index) {
       $(id).disabled = hidden;
       $(id).parentElement.hidden = hidden;
     }
-    for (const id of ['by', 'role', 'loc', 'position', 'value']) {
+    for (const id of ['by', 'role', 'loc', 'container-role', 'container-text', 'position', 'value']) {
       $(id).disabled = request || pagePath;
       $(id).parentElement.hidden = request || pagePath;
     }
@@ -651,6 +661,7 @@ function editStep(index) {
       $('hint').textContent = 'Place directly after the triggering action, or first for navigation. Use a same-origin path without secrets, queries or fragments.';
       return;
     }
+    $('container-text').disabled = $('container-text').parentElement.hidden = !$('container-role').value;
     $('roleBox').hidden = !role;
     $('loc').required = !role;
     $('loc').placeholder = role ? 'Optional accessible name' : 'Exact match';
@@ -669,10 +680,10 @@ function editStep(index) {
     $('by').value = locator.by;
     if (locator.role) $('role').value = locator.role;
     $('loc').value = locator.name;
-    $('position').value = '';
+    $('position').value = $('container-role').value = $('container-text').value = '';
     update();
   });
-  $('action').onchange = $('by').onchange = update;
+  $('action').onchange = $('by').onchange = $('container-role').onchange = update;
   update();
 }
 $('add').onclick = () => editStep(steps.length);
@@ -750,7 +761,9 @@ function replayDialog(before = 1) {
     }));
   $('destination').textContent = destination;
   current.steps.forEach((step, i) => {
-    const target = step.locator?.name || step.locator?.role || step.path || '';
+    const target = step.locator
+      ? [step.locator.name || step.locator.role, containerLabel(step.locator)].filter(Boolean).join(' · ')
+      : step.path || '';
     $('before').add(new Option(`${i + 1}. ${actions[step.action]} ${target}`, i + 1));
   });
   $('before').value = before;
@@ -1053,7 +1066,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       const describe = ({ action, locator, value, method, path, status }) =>
         action === 'url' ? actions.url + ' ' + path :
         requestActions.includes(action) ? requestLabel({ method, path, status }) :
-        [actions[action], locator.role || locator.by, locator.name, positionLabel(locator), JSON.stringify(value)]
+        [actions[action], locator.role || locator.by, locator.name, containerLabel(locator), positionLabel(locator), JSON.stringify(value)]
           .filter(Boolean).join(' · ');
       const preview = document.createElement('code');
       preview.textContent = [plan.title, plan.url,
