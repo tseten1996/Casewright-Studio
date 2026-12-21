@@ -363,3 +363,34 @@ test('noRequest survives a click that navigates to another document', async () =
     expect(local.passed).toBe(true);
   });
 });
+
+test('recorder opens only after the chosen prefix passes', async ({ baseURL }) => {
+  test.skip(process.platform === 'linux' && !process.env.DISPLAY, 'Inspector needs a display');
+  const { fork } = await import('node:child_process');
+  const input = {
+    title: 'Replay boundary', url: baseURL + '/demo',
+    steps: [
+      { action: 'click', locator: { by: 'role', role: 'button', name: 'Add driver' } },
+      { action: 'text', locator: { by: 'role', role: 'alert', name: '' }, value: 'Wrong message' },
+      { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
+    ],
+  };
+  for (const before of [1, 2, 3]) {
+    const child = fork(new URL('../src/local-worker.js', import.meta.url), [], { execArgv: [] });
+    const messages = [];
+    child.on('message', message => {
+      messages.push(message);
+      if (message.recording) child.send({ stop: true });
+    });
+    const limit = setTimeout(() => child.kill(), 12000);
+    try {
+      child.send({ plan: input, origin: baseURL, replay: { before, demo: true } });
+      await once(child, 'close');
+    } finally {
+      clearTimeout(limit);
+    }
+    expect(messages.filter(m => m.step).map(m => m.step)).toEqual([1, 2].slice(0, before - 1));
+    expect(messages.some(m => m.recording)).toBe(before < 3);
+    if (before === 3) expect(messages.at(-1)).toMatchObject({ passed: false, failedStep: 2 });
+  }
+});

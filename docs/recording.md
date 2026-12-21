@@ -23,6 +23,12 @@ npm run record -- http://127.0.0.1:4317/demo
 
 The command opens the [Playwright test generator](https://playwright.dev/docs/codegen) on the desktop running the command. You can also import the raw action lines printed by [Playwright CLI](https://playwright.dev/agent-cli/commands/codegen). Remove the CLI headings and add a title and starting URL in Studio if missing.
 
+## Replay before recording
+
+Approve the current plan for `/demo` or your configured local application. Choose **Replay to step**, select the first step to leave unexecuted, and confirm the displayed destination. Choosing step 1 opens the starting page without running any actions. Earlier steps can change application data even if you cancel.
+
+Wait for Playwright Inspector to open on the same browser session. If a step fails, Studio identifies it and stops before recording. Copy any new actions from Inspector before closing the browser. Replay leaves the approved plan unchanged and does not save or insert the new actions.
+
 ## Accepted recording format
 
 The importer reads the TypeScript syntax tree without loading imports or running recording code. Supply one test as shown below, or just the awaited lines inside the callback. Comments are ignored.

@@ -36,9 +36,18 @@ export function checkLocalUrl(url, origin) {
     throw new Error('Remove sensitive URL values before running.');
 }
 
-export async function runLocal(input, origin, signal, timeout = 25000, traces) {
+export async function runLocal(input, origin, signal, timeout, traces) {
+  return runWorker(input, origin, signal, { timeout, traces });
+}
+
+export async function replayLocal(input, origin, signal, replay) {
+  const { passed, message, failedStep } = await runWorker(input, origin, signal, { replay });
+  return { passed, message, failedStep };
+}
+
+async function runWorker(input, origin, signal, { timeout = 25000, traces, replay }) {
   const plan = checkTarget(input, origin);
-  const skipTrace = traceSkipReason(plan);
+  const skipTrace = !replay && traceSkipReason(plan);
   const start = performance.now();
   const cwd = await mkdtemp(join(tmpdir(), 'casewright-app-'));
   try {
@@ -46,6 +55,10 @@ export async function runLocal(input, origin, signal, timeout = 25000, traces) {
     for (const name of ['PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'SystemRoot',
       'XDG_CACHE_HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'CHROMIUM_PATH']) {
       if (process.env[name]) env[name] = process.env[name];
+    }
+    if (replay) {
+      for (const name of ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'])
+        if (process.env[name]) env[name] = process.env[name];
     }
     const report = await new Promise((resolve, reject) => {
       if (signal.aborted) return reject(new Error('Run cancelled.'));
@@ -66,7 +79,8 @@ export async function runLocal(input, origin, signal, timeout = 25000, traces) {
       signal.addEventListener('abort', cancel, { once: true });
       child.on('error', () => stop('Could not start the local worker.'));
       child.on('message', data => {
-        if (Number.isInteger(data.step)) step = data.step;
+        if (replay && data.recording) clearTimeout(limit);
+        else if (Number.isInteger(data.step)) step = data.step;
         else result = data;
       });
       child.once('close', code => {
@@ -77,8 +91,9 @@ export async function runLocal(input, origin, signal, timeout = 25000, traces) {
           reject(new Error(stopped || 'Local worker stopped unexpectedly.'));
         else resolve({ ...result, durationMs: Math.round(performance.now() - start) });
       });
-      child.send({ plan, origin, captureTrace: !skipTrace });
+      child.send({ plan, origin, captureTrace: !replay && !skipTrace, replay });
     });
+    if (replay) return report;
     if (skipTrace) report.traceSkipReason = skipTrace;
     else if (traces) report.trace = await traces.save(join(cwd, 'trace.zip')).catch(() => null);
     return report;
