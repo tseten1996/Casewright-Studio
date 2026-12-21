@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { chromium, expect } from '@playwright/test';
 import { failureCause } from './failure.js';
-import { performStep, requestChecks, requestTimeout } from './plan.js';
+import { AccessibilityFailure, performStep, requestChecks, requestTimeout } from './plan.js';
 import { checkTarget } from './local-runner.js';
 import { sensitiveSegment } from './sensitive.js';
 
@@ -178,7 +178,15 @@ async function execute(input, origin, report, captureTrace, replay, viewport) {
     return { passed: true, message: 'All local application steps passed.' };
   } catch (error) {
     if (!browser && !blocked) message = launchError('chromium', error.message);
-    return blocked ? denied() : { passed: false, failedStep: step, message, cause: failureCause(error) };
+    if (blocked) return denied();
+    if (error instanceof AccessibilityFailure) {
+      return {
+        passed: false, failedStep: step, cause: 'assertion did not match',
+        message: 'Step ' + step + ' failed. Accessibility violations found.',
+        violations: error.violations,
+      };
+    }
+    return { passed: false, failedStep: step, message, cause: failureCause(error) };
   } finally {
     if (captureTrace && !stopping && context) {
       await context.tracing.stop({ path: 'trace.zip' }).catch(() => {});
