@@ -59,6 +59,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
   const traces = traceStore(temporary);
   let projects;
   const approvals = new Map();
+  const repairs = new Map();
   let running = false;
   let active;
   let recording;
@@ -206,7 +207,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           planning = false;
         }
       }
-      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/revise'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/preview', '/api/approve', '/api/run', '/api/compare',
         '/api/local-confirm', '/api/local'].includes(path);
@@ -222,6 +223,22 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
+      if (path === '/api/repair') {
+        const repair = repairs.get(data.trace);
+        if (repair?.approval !== approval) fail('Choose a missing target from this approved run.', 403);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          const stream = await traces.download(data.trace).catch(() => undefined);
+          const pair = stream && await readSnapshots(stream).catch(() => undefined);
+          if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
+          const { proposeRepair } = await import('./agent.js');
+          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal));
+        } finally {
+          res.off('close', cancel);
+        }
+      }
       if (path === '/api/folders') return send(await listFolders(data.folder));
       if (path === '/api/knowledge/save') {
         if (approval.savedWorkflow) fail('Already saved. Approve a new version first.', 409);
@@ -271,6 +288,11 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         return send({ ...result, runs: approval.runs, issue: approval.issue });
       }
       function recordRun(result, expectedFaultyFailure = false) {
+        if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
+          // Match the trace store's ten-archive retention window.
+          if (repairs.size >= 10) repairs.delete(repairs.keys().next().value);
+          repairs.set(result.trace, { approval, stepIndex: result.failedStep - 1 });
+        }
         if (result.passed) approval.runs.clean++;
         else if (expectedFaultyFailure) approval.runs.expectedFaultyFailures++;
         else approval.runs.failures++;

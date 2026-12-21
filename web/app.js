@@ -1156,10 +1156,10 @@ function showTrace(result, run, label = '') {
   link.download = '';
   link.textContent = label + 'Download trace';
   result.append('\n', link);
-  if (!run.passed) showSnapshots(result, link.href, label, run.cause);
+  if (!run.passed) showSnapshots(result, link.href, label, run);
 }
 
-async function showSnapshots(result, trace, label, cause) {
+async function showSnapshots(result, trace, label, run) {
   const section = document.createElement('div');
   section.className = 'snapshots';
   section.textContent = label + 'Loading page snapshots…';
@@ -1169,7 +1169,7 @@ async function showSnapshots(result, trace, label, cause) {
     if (!response.ok) throw new Error();
     const { before, after, candidates } = await response.json();
     section.replaceChildren();
-    if (cause === 'target not found' && candidates?.length) {
+    if (run.cause === 'target not found' && candidates?.length) {
       const heading = document.createElement('strong');
       heading.textContent = label + 'Candidate locators for review';
       const list = document.createElement('ol');
@@ -1179,6 +1179,40 @@ async function showSnapshots(result, trace, label, cause) {
         list.append(item);
       }
       section.append(heading, list);
+      if (run.failedStep) {
+        const request = document.createElement('button');
+        request.type = 'button';
+        request.textContent = 'Ask mock agent for a repair';
+        request.onclick = async () => {
+          if (busy) return toast('Finish the current action first.');
+          const approved = token;
+          request.disabled = true;
+          try {
+            const draft = await api('/api/repair', { plan: plan(), token, trace: run.trace });
+            if (!request.isConnected || token !== approved || busy || $('dialog').open) return;
+            if (draft.status === 'refused') return toast('The agent declined to suggest a locator.');
+            const locator = candidates[draft.index];
+            if (!locator || draft.stepIndex !== run.failedStep - 1 ||
+                JSON.stringify(locator) !== JSON.stringify(draft.plan.steps[draft.stepIndex].locator))
+              throw new Error('The proposed locator does not match the listed candidate.');
+            dialog('Replace the locator for step ' + run.failedStep + '?',
+              '<p>Review the proposed change. Loading this draft resets approval.</p><pre></pre>',
+              'Load repair as draft', () => {
+                if (token !== approved || busy) throw new Error('Review the run again.');
+                steps[draft.stepIndex] = { ...steps[draft.stepIndex], locator };
+                renderSteps();
+              });
+            $('content').querySelector('pre').textContent =
+              'From ' + JSON.stringify(steps[draft.stepIndex].locator) +
+              '\nTo candidate ' + (draft.index + 1) + ' · ' + JSON.stringify(locator);
+          } catch (error) {
+            toast(error.message);
+          } finally {
+            request.disabled = false;
+          }
+        };
+        section.append(request);
+      }
     }
     for (const [title, content] of [['Before', before], ['After', after]]) {
       const heading = document.createElement('strong');

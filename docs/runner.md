@@ -49,6 +49,8 @@ Studio keeps the latest 10 traces across passing and failing runs in `~/.casewri
 
 For **target not found**, Studio lists up to five candidate locators from the after snapshot, favoring the failed role when available. Names are estimates from page markup. Check that a candidate identifies the intended element before editing the plan. Viewing suggestions makes no model call and leaves the plan, approval and saved history unchanged.
 
+Choose **Ask mock agent for a repair** to review the first ranked candidate alongside the failed step’s current locator. The local mock makes no paid API call. Cancel to keep the approved plan, or choose **Load repair as draft** to replace only that locator. Review the draft and approve it again before export or execution.
+
 Use synthetic data only. Traces can include screenshots, DOM snapshots, input values and network data including cookies, headers and bodies. The report's request filtering does not redact traces. Studio never uploads traces or sends them to a model. Never commit or share them. The runner removes its temporary working directory after completion. An abrupt shutdown may leave temporary files.
 
 Keep Studio on loopback. Never use it to run arbitrary websites or uploaded code.

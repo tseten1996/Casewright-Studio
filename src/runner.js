@@ -113,7 +113,7 @@ function summarize(report, code, source) {
   const step = lines.indexOf(result.error?.location?.line) + 1;
   const prefix = step ? `Step ${step} failed. ` : '';
   const cause = failureCause(result.error, result.status);
-  return { passed: false, message: prefix + describeFailure(result, cause), cause };
+  return { passed: false, failedStep: step, message: prefix + describeFailure(result, cause), cause };
 }
 
 export async function runDemo(plan, baseURL, faulty = false, traces) {
