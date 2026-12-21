@@ -5,6 +5,7 @@ import { makeServer } from '../src/server.js';
 import { runDemo } from '../src/runner.js';
 import { runLocal } from '../src/local-runner.js';
 
+/** @returns {{title: string, url: string, rows?: object[], steps: Array<{action: string, locator?: {name: string, by: string, role?: string}, [key: string]: unknown}>}} */
 const plan = url => ({
   title: 'Local application', url,
   steps: [
@@ -19,7 +20,7 @@ async function fixture(fn) {
   async function bind(server) {
     servers.push(server.listen(0, '127.0.0.1'));
     await once(server, 'listening');
-    return 'http://127.0.0.1:' + server.address().port;
+    return 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   }
   const hits = [], visits = [];
   try {
@@ -406,7 +407,7 @@ test('reviewed request check catches fast, missing and unexpected responses', as
     await expect(page.locator('#run-local')).toBeDisabled();
 
     const check = { action: 'request', method: 'POST', path: '/save', status: 201 };
-    for (const [change, passed] of [[{}, true], [{ status: 202 }, false], [{ method: 'GET' }, false]]) {
+    for (const [change, passed] of /** @type {const} */ ([[{}, true], [{ status: 202 }, false], [{ method: 'GET' }, false]])) {
       const result = await runLocal({ ...input, steps: [...input.steps, { ...check, ...change }] },
         target, new AbortController().signal);
       expect(result.passed).toBe(passed);
@@ -510,7 +511,7 @@ test('recorder opens only after the chosen prefix passes', async ({ baseURL }) =
     const messages = [];
     child.on('message', message => {
       messages.push(message);
-      if (message.recording) child.send({ stop: true });
+      if (/** @type {{recording?: boolean}} */ (message).recording) child.send({ stop: true });
     });
     const limit = setTimeout(() => child.kill(), 12000);
     try {

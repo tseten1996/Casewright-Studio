@@ -58,6 +58,7 @@ async function readBody(req) {
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
 // This is an editor workflow, not authentication or a service for untrusted clients.
+/** @param {(plan: object, origin: string, signal: AbortSignal, replay: object) => Promise<{passed: boolean, source?: string, message?: string, failedStep?: number}>} [replayRunner] */
 export function makeServer(projectFile, configuredOrigin, comparisonRunner, launchRecorder, recordingsDir, replayRunner = replayLocal) {
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
@@ -94,7 +95,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
     return history().record(agentProvider, kind, proposal, accepted, draft && hash(draft));
   }
   const server = http.createServer(async (req, res) => {
-    const address = server.address();
+    const address = /** @type {import('node:net').AddressInfo} */ (server.address());
     if (!address) return res.end();
     const host = '127.0.0.1:' + address.port;
     const base = 'http://' + host;
@@ -617,6 +618,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
         pendingBaselines.clear();
         if (path === '/api/compare') {
           approval.missed = false;
+          /** @type {Awaited<ReturnType<typeof compareBuilds>> & {history?: Awaited<ReturnType<typeof lookupHistory>>}} */
           const comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
             const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
             reviewScreenshot(result, 0, hashes);
@@ -632,6 +634,7 @@ export function makeServer(projectFile, configuredOrigin, comparisonRunner, laun
           return sendRun({ ...comparison, browser }, viewport);
         }
         const faulty = data.faulty === true;
+        /** @type {Awaited<ReturnType<typeof runDemo>> & {history?: Awaited<ReturnType<typeof lookupHistory>>, suggestions?: ReturnType<typeof suggestedChecks>}} */
         const result = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
         if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
         recordRun(result);
@@ -674,7 +677,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.once('SIGTERM', () => server.close());
   server.on('error', (err) => {
     console.error(
-      err.code === 'EADDRINUSE'
+      /** @type {NodeJS.ErrnoException} */ (err).code === 'EADDRINUSE'
         ? 'Port in use. Set PORT to another local port.'
         : 'Could not start the local server.',
     );
@@ -682,10 +685,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   server.listen(port, '127.0.0.1', () => {
     if (process.env.CASEWRIGHT_APP_ORIGIN) {
-      const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + server.address().port);
+      const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
       console.log(target ? 'Local test application   ' + target :
         'Local app runner disabled. Use http://127.0.0.1:PORT with a separate port from 1024 to 65535.');
     }
-    console.log('Casewright Studio   http://127.0.0.1:' + server.address().port);
+    console.log('Casewright Studio   http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
   });
 }

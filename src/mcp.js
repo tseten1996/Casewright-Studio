@@ -5,6 +5,9 @@ import { knowledgePlan, readSavedWorkflows } from './projects.js';
 
 const annotations = { readOnlyHint: true, openWorldHint: false };
 
+/** @typedef {{content: {type: 'text', text: string}[], isError?: boolean}} TextResult */
+
+/** @returns {TextResult} */
 function read(ref) {
   try {
     const data = readSavedWorkflows(ref, process.env.CASEWRIGHT_DB || undefined);
@@ -14,7 +17,9 @@ function read(ref) {
   }
 }
 
+/** @returns {Promise<TextResult>} */
 async function propose({ plan }) {
+  /** @returns {TextResult} */
   const error = text => ({ isError: true, content: [{ type: 'text', text }] });
   let body;
   try {

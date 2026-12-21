@@ -31,7 +31,7 @@ let context;
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  const origin = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   context = await chromium.launchPersistentContext('', {
     headless: false,
     chromiumSandbox: true,
@@ -55,7 +55,7 @@ try {
         'display alert "Could not save the export" message "Check your Downloads folder and try again."']);
     });
   });
-  const closed = once(page, 'close');
+  const closed = once(/** @type {typeof page & import('node:events').EventEmitter} */ (page), 'close');
   await page.goto(origin);
   await closed;
 } catch (error) {

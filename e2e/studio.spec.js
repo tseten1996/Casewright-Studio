@@ -108,7 +108,7 @@ test('the exported spec matches the preview and catches the faulty build', async
   await expect(page.locator('.snapshots pre')).toHaveText([/Missing license/, /Missing license/]);
   const links = page.getByRole('link', { name: 'Download trace' });
   await expect(links).toHaveCount(2);
-  const urls = await links.evaluateAll(items => items.map(item => item.href));
+  const urls = await links.evaluateAll(items => items.map(item => /** @type {HTMLAnchorElement} */ (item).href));
   expect(urls[0]).not.toBe(urls[1]);
   const foreign = await page.request.get(urls[1], { headers: { Origin: 'https://example.com' } });
   expect(foreign.status()).toBe(403);
@@ -321,7 +321,7 @@ const projectTest = test.extend({
     const server = makeServer(':memory:').listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-      await use('http://127.0.0.1:' + server.address().port);
+      await use('http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
     } finally {
       server.closeAllConnections();
       server.close();
@@ -545,6 +545,7 @@ test('only a consumed revision removes the suggestion and asks for another compa
     const run = { passed: true, durationMs: 100, message: 'Passed' };
     return route.fulfill({ json: { healthy: run, faulty: run, outcome: 'missed', advice: 'Both demo builds passed.' } });
   });
+  /** @type {[number, string, boolean][] } */
   const failures = [
     [403, 'Review consent first.', false],
     [409, 'Another model request is in progress.', false],
@@ -605,7 +606,7 @@ test('keyboard authoring, approval, export, run and saved workflow review', asyn
     await press('Enter');
   };
   try {
-    await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.goto('http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
     const edit = page.getByRole('button', { name: /^Edit step 1:/ });
     await activate(edit);
     await expect(page.getByRole('dialog', { name: 'Edit step 1' })).toBeVisible();
@@ -658,6 +659,7 @@ test('keyboard authoring, approval, export, run and saved workflow review', asyn
 });
 
 test('cancel preserves approval and finishing the next recording loads a draft', async ({ page }) => {
+  /** @type {EventEmitter & {kill?: (signal: string) => void}} */
   const first = new EventEmitter();
   const firstStarted = Promise.withResolvers();
   first.kill = (signal) => {
@@ -676,7 +678,7 @@ test('cancel preserves approval and finishing the next recording loads a draft',
     return child;
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  const origin = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   let file;
   try {
     await page.goto(origin);
@@ -964,8 +966,8 @@ test('closing a step editor cannot clear a newly opened step', async ({ page }) 
   await page.evaluate(async () => {
     const dialog = document.querySelector('#dialog');
     const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
-    document.querySelector('#cancel').click();
-    document.querySelector('#add').click();
+    /** @type {HTMLButtonElement} */ (document.querySelector('#cancel')).click();
+    /** @type {HTMLButtonElement} */ (document.querySelector('#add')).click();
     await closed;
   });
   await expect(page.locator('#action')).toBeVisible();
@@ -1192,7 +1194,7 @@ test('cancel keeps a raw capture and confirmation removes only that file without
     const other = 'recording-aaaaaaaa.ts';
     await writeFile(join(root, name), 'private');
     await writeFile(join(root, other), 'keep');
-    await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.goto('http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
     await approve(page);
     const before = await download(page, 'Export test');
     await page.locator('#record').click();
@@ -1586,7 +1588,7 @@ test('replay inserts a complete recording in order and requires fresh approval',
   const server = makeServer(':memory:', undefined, undefined, undefined, undefined, replay).listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
-    await page.goto('http://127.0.0.1:' + server.address().port);
+    await page.goto('http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port);
     await page.locator('#name').fill('Unsaved title');
     await page.locator('#record').click();
     await page.locator('#submit').click();
@@ -1684,7 +1686,7 @@ test('edit and review a container before export', async ({ page }) => {
   expect(await download(page, 'Export test')).toContain('getByRole("row").filter({ hasText: "Apple" }).getByTestId("edit")');
 });
 
-for (const [engine, label] of [[firefox, 'Firefox'], [webkit, 'WebKit']]) {
+for (const [engine, label] of /** @type {const} */ ([[firefox, 'Firefox'], [webkit, 'WebKit']])) {
   test('approved demo reports ' + label + ' or explains how to install it', async ({ page }) => {
     await page.goto('/');
     const choice = page.getByLabel('Run browser');

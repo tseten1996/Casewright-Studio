@@ -56,7 +56,7 @@ test('demo failures identify the scan or the later step that needs repair', asyn
   }).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');
-    const origin = 'http://127.0.0.1:' + server.address().port;
+    const origin = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
     for (const step of [scan, { ...scan, locator: { by: 'role', role: 'button', name: '' } }]) {
       const result = await run([drivers, step], origin);
       expect(result.failedStep).toBe(2);

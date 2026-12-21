@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import sample from '../examples/sample.json' with { type: 'json' };
 import { compareBuilds, suggestedChecks } from '../src/harness.js';
 
-for (const [healthy, faulty, outcome] of [
+for (const [healthy, faulty, outcome] of /** @type {const} */ ([
   [false, false, 'baseline'],
   [false, true, 'baseline'],
   [true, false, 'difference'],
   [true, true, 'missed'],
-]) {
+])) {
   test(`healthy=${healthy}, faulty=${faulty} yields ${outcome}`, async () => {
     const calls = [];
     const result = await compareBuilds(sample, 'local', async (plan, base, bad) => {

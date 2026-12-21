@@ -184,7 +184,7 @@ test('blocks redaction markers and excludes untrusted content from diagnostics',
   ]) {
     assert.throws(
       () => compilePlan(input),
-      (error) => !error.message.includes('private-example'),
+      /** @param {Error} error */ (error) => !error.message.includes('private-example'),
     );
   }
 });
@@ -197,7 +197,7 @@ test('quotes untrusted source-like text as string literals, never as instruction
     steps: [{ action: 'text', locator: { by: 'text', name: tricky }, value: tricky }],
   });
   const file = ts.createSourceFile('case.spec.ts', source, ts.ScriptTarget.Latest, true);
-  assert.equal(file.parseDiagnostics.length, 0);
+  assert.equal(/** @type {typeof file & {parseDiagnostics: readonly import('typescript').Diagnostic[]}} */ (file).parseDiagnostics.length, 0);
   assert.equal(file.statements.length, 2);
   const literals = [];
   function inspect(node) {

@@ -8,11 +8,18 @@ Follow the [local setup](README.md#start-locally). Run `npm start` for manual ch
 
 | Command | What it checks |
 | --- | --- |
+| `npm run typecheck` | TypeScript checks the existing JavaScript and JSDoc without emitting files |
 | `npm test` | Node tests, including the recording importer, plan compiler and mocked model adapter |
 | `npm run test:e2e` | The browser workflow in Chromium |
-| `npm run check` | Both suites in sequence |
+| `npm run check` | Typecheck, Node tests and Chromium tests in sequence |
 
 If port 4387 is busy, choose an unused loopback port with `CASEWRIGHT_TEST_PORT=14387 npm run check` in a POSIX shell. The suite starts its own server with an in-memory database and model access disabled.
+
+## TypeScript migration
+
+Today `npm start` runs the JavaScript directly. TypeScript checks the server, CommonJS helpers, browser modules, desktop scripts, tests and Playwright config. The `rootDirs` setting mirrors the desktop package layout, where `desktop/main.js` sits beside the copied `src/` directory.
+
+Keep Node.js 22.15 support by compiling future TypeScript to JavaScript. With the first conversion, add a build config that extends `tsconfig.json`, enables emit and writes to a separate output directory. Have `npm start` build automatically before launching the compiled server. Tests and desktop packaging should use the same output, including the required static assets. Keep `.js` import paths, serve `/app.js`, `/projects.js` and `/filename.js` as JavaScript, and preserve the two CommonJS helpers as `.cjs` (use `.cts` if converting them).
 
 ## Where to make a change
 

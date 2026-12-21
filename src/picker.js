@@ -9,7 +9,7 @@ async function pick(page, point) {
   // Inspect the hit target without dispatching any events or reading editable values.
   const element = await page.evaluateHandle(({ x, y }) => {
     const hit = document.elementFromPoint(x, y);
-    return hit?.closest('button,a[href],label,[role="button"]')?.control ||
+    return /** @type {Element & {control?: HTMLElement}} */ (hit?.closest('button,a[href],label,[role="button"]'))?.control ||
       hit?.closest('button,a[href],[role="button"]') || hit;
   }, point);
   const info = await element.evaluate(el => {
@@ -21,6 +21,7 @@ async function pick(page, point) {
     function originalText(root) {
       if (!root) return '';
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        /** @param {HTMLElement} node */
         acceptNode(node) {
           if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
           if (node.matches('script,style,input,textarea,select,[hidden],[aria-hidden="true"]') ||
@@ -31,7 +32,7 @@ async function pick(page, point) {
       });
       let result = '';
       for (let node; result.length <= 512 && (node = walker.nextNode());)
-        result += node.nodeType === Node.TEXT_NODE ? node.data : (node.alt || ' ');
+        result += node.nodeType === Node.TEXT_NODE ? /** @type {Text} */ (node).data : (/** @type {HTMLImageElement} */ (node).alt || ' ');
       return clean(result);
     }
     const label = clean(attr('aria-label') || originalText(el.labels?.[0]) ||
@@ -85,6 +86,7 @@ export function picker() {
     checkSecret('Page URL', input);
     const url = demo ? base + '/demo' : input;
     close();
+    /** @type {{id: string, timer?: NodeJS.Timeout, browser?: import('playwright').Browser, page?: import('playwright').Page}} */
     const session = active = { id: crypto.randomUUID() };
     session.timer = setTimeout(() => close(session), 90000);
     try {

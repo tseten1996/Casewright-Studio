@@ -145,7 +145,7 @@ export function readSavedWorkflows(ref, file = defaultFile) {
         try {
           checkWorkflowRef(id, version);
           const plan = source === 'project'
-            ? knowledgePlan(snapshot(JSON.parse(content)).plan)
+            ? knowledgePlan(snapshot(JSON.parse(/** @type {string} */ (content))).plan)
             : decodeKnowledge(content).plan;
           if (title !== plan.title) continue;
           if (ref) return { plan };
@@ -220,7 +220,8 @@ export function openProjects(file = defaultFile) {
     list() {
       return db.prepare(`SELECT id, created, provider, kind, proposal, accepted, decision
         FROM agent_history ORDER BY rowid DESC`).all().map(row => ({
-        ...row, accepted: Boolean(row.accepted), proposal: JSON.parse(row.proposal),
+        .../** @type {{id: string, created: string, provider: string, kind: string, decision: string | null}} */ (row),
+        accepted: Boolean(row.accepted), proposal: JSON.parse(/** @type {string} */ (row.proposal)),
       }));
     },
     decide(id, decision) {
@@ -254,7 +255,7 @@ export function openProjects(file = defaultFile) {
     const row = db.prepare('SELECT png FROM baselines WHERE plan = ? AND environment = ? AND name = ? AND digest = ?')
       .get(plan, environment, name, digest);
     if (!row) fail('Baseline changed. Run again.', 409);
-    return Buffer.from(row.png).toString('base64');
+    return Buffer.from(/** @type {Uint8Array} */ (row.png)).toString('base64');
   }
 
   function replaceBaseline({ digest, environment, name, png, expected }) {
@@ -275,7 +276,7 @@ export function openProjects(file = defaultFile) {
     const row = db.prepare('SELECT * FROM revisions WHERE id = ? AND revision = ?')
       .get(id, positive(revision));
     if (!row) fail('Revision not found. Reopen Projects.', 404);
-    const { content, ...metadata } = row;
+    const { content, ...metadata } = /** @type {Revision & {content: string}} */ (row);
     try {
       const saved = JSON.parse(content);
       return { ...metadata, ...snapshot(saved), issue: saved.issue, runs: saved.runs };
@@ -284,11 +285,39 @@ export function openProjects(file = defaultFile) {
     }
   }
 
+  /** @typedef {{id: string, revision: number, title: string, saved: string, restoredFrom: number | null, review: string}} Revision */
+  /** @typedef {{id: string, title: string, version?: number, revision?: number, review?: string, issue?: object}} Summary */
   function summaries(sql) {
-    return db.prepare(sql).all().map(({ issue, ...row }) =>
-      issue ? { ...row, issue: JSON.parse(issue) } : row);
+    return /** @type {Summary[]} */ (db.prepare(sql).all().map(({ issue, ...row }) =>
+      issue ? { ...row, issue: JSON.parse(/** @type {string} */ (issue)) } : row));
   }
 
+  /**
+   * @overload
+   * @param {'list'} action
+   * @returns {{projects: Summary[]}}
+   */
+  /**
+   * @overload
+   * @param {'history'} action
+   * @param {object} data
+   * @returns {{revisions: Revision[]}}
+   */
+  /**
+   * @overload
+   * @param {'save' | 'read' | 'open' | 'restore'} action
+   * @param {object} data
+   * @param {string} [review]
+   * @param {object} [issue]
+   * @param {object} [runs]
+   * @returns {ReturnType<typeof read>}
+   */
+  /**
+   * @overload
+   * @param {string} action
+   * @param {object} data
+   * @returns {object}
+   */
   function request(action, data, review = 'Draft', issue, runs) {
     if (!['list', 'history', 'read', 'open', 'save', 'restore', 'delete'].includes(action))
       fail('Unknown project action.', 404);
@@ -301,12 +330,12 @@ export function openProjects(file = defaultFile) {
     const id = create ? randomUUID() : data.id;
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) fail('Choose a project.');
     if (action === 'history')
-      return { revisions: db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id) };
+      return { revisions: /** @type {Revision[]} */ (db.prepare(`SELECT ${fields} FROM revisions WHERE id = ? ORDER BY revision DESC`).all(id)) };
     if (action === 'read' || action === 'open') return read(id, data.revision);
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      const head = db.prepare('SELECT max(revision) AS head FROM revisions WHERE id = ?').get(id).head;
+      const head = /** @type {number | null} */ (db.prepare('SELECT max(revision) AS head FROM revisions WHERE id = ?').get(id).head);
       if (!create && (!head || head !== data.base))
         fail('Project changed or was deleted. Save a copy or reopen Projects.', 409);
       let result;
@@ -314,7 +343,7 @@ export function openProjects(file = defaultFile) {
         // A damaged revision must not block deletion or expose its contents in an error.
         const revisions = db.prepare('SELECT content FROM revisions WHERE id = ? AND json_valid(content)');
         for (const { content } of revisions.iterate(id)) {
-          const plan = JSON.parse(content)?.plan;
+          const plan = JSON.parse(/** @type {string} */ (content))?.plan;
           if (plan) deleteBaselines(specRevision(JSON.stringify(plan)));
         }
         db.prepare('DELETE FROM revisions WHERE id = ?').run(id);
@@ -361,7 +390,7 @@ export function openProjects(file = defaultFile) {
   }
 
   function listRequests() {
-    return { requests: db.prepare('SELECT id, received, body FROM requests ORDER BY id DESC').all() };
+    return { requests: /** @type {{id: number, received: string, body: string}[]} */ (db.prepare('SELECT id, received, body FROM requests ORDER BY id DESC').all()) };
   }
 
   function deleteRequest({ id, received, body }) {
@@ -456,7 +485,7 @@ export function openProjects(file = defaultFile) {
       SELECT ?, coalesce(max(version), 0) + 1, ?, ? FROM knowledge WHERE id = ?
       HAVING ? OR count(*) > 0 RETURNING id, version`).get(id, plan.title, content, id, Number(create));
     if (!saved) fail('Workflow not found.', 404);
-    return saved;
+    return /** @type {{id: string, version: number}} */ (saved);
   }
 
   function updateRuns({ id, version }, runs) {
@@ -486,7 +515,9 @@ export function openProjects(file = defaultFile) {
     if (typeof id !== 'string') fail('Choose a workflow.');
     const stale = () => fail('Workflow changed. Select approved workflows again.', 409);
     if (source === 'project') {
-      const row = db.prepare('SELECT revision, review, content FROM revisions WHERE id = ? ORDER BY revision DESC LIMIT 1').get(id);
+      const row = /** @type {Pick<Revision, 'revision' | 'review'> & {content: string}} */ (
+        db.prepare('SELECT revision, review, content FROM revisions WHERE id = ? ORDER BY revision DESC LIMIT 1').get(id)
+      );
       if (!row || row.revision !== version || !row.review.startsWith('Approved')) stale();
       const saved = JSON.parse(row.content);
       const { plan } = snapshot(saved);

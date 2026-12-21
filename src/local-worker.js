@@ -60,7 +60,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     browser = await chromium.launch({
       headless: !replay,
       executablePath: process.env.CHROMIUM_PATH || undefined,
-      args: ['--proxy-server=http://127.0.0.1:' + sink.address().port, '--proxy-bypass-list=<-loopback>',
+      args: ['--proxy-server=http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (sink.address()).port, '--proxy-bypass-list=<-loopback>',
         '--disable-quic', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         '--host-resolver-rules=MAP * ~NOTFOUND'],
     });
@@ -71,7 +71,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
     // them up front as well as keeping the browser-level network restrictions.
     await context.exposeBinding('__casewrightBlocked', () => { blocked = true; });
     await context.addInitScript(() => {
-      const report = window.__casewrightBlocked;
+      const report = /** @type {Window & {__casewrightBlocked?: () => void}} */ (window).__casewrightBlocked;
       for (const name of ['SharedWorker', 'RTCPeerConnection', 'webkitRTCPeerConnection']) {
         if (!(name in window)) continue;
         Object.defineProperty(window, name, {
@@ -178,9 +178,9 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
       message = 'Could not open the Playwright recorder.';
       // The pinned Playwright codegen CLI uses this hook. Attach only after
       // replay so the Inspector records new actions on the existing page.
-      await context._enableRecorder({ language: 'playwright-test', mode: 'recording', outputFile: replay.outputFile, handleSIGINT: false });
+      await /** @type {typeof context & {_enableRecorder(options: object): Promise<void>}} */ (context)._enableRecorder({ language: 'playwright-test', mode: 'recording', outputFile: replay.outputFile, handleSIGINT: false });
       process.send({ recording: true });
-      if (!page.isClosed()) await once(page, 'close');
+      if (!page.isClosed()) await once(/** @type {typeof page & import('node:events').EventEmitter} */ (page), 'close');
       return blocked ? denied() : { passed: true, message: 'Recorder closed.' };
     }
     return { passed: true, message: 'All local application steps passed.' };
@@ -208,7 +208,7 @@ async function execute(input, origin, report, captureTrace, replay, viewport, ba
   }
 }
 
-process.on('message', async data => {
+process.on('message', /** @param {{stop?: boolean, plan?: object, origin?: string, captureTrace?: boolean, replay?: object, viewport?: object, baselines?: object}} data */ async data => {
   if (data.stop) return stop();
   const report = { requests: [], omitted: 0 };
   const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);

@@ -11,6 +11,11 @@ import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
 // even when the process running the suite has real provider settings.
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {string} [target]
+ * @param {{runner?: Function, provider?: object, launch?: Function, recordingsDir?: string, agent?: boolean}} [options]
+ */
 async function workspace(t, target, { runner, provider, launch, recordingsDir, agent = false } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
@@ -39,7 +44,7 @@ async function workspace(t, target, { runner, provider, launch, recordingsDir, a
   const server = makeServer(':memory:', target, runner, launch, recordingsDir).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const port = server.address().port;
+  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   const origin = 'http://127.0.0.1:' + port;
 
   // node:http lets the Host header vary without changing the connection target.
@@ -400,6 +405,7 @@ test('folder picker requires approval and lists only real directories without au
 
 test('only the matching recording can be cancelled and a stuck recorder is forced closed', async (t) => {
   const started = Promise.withResolvers();
+  /** @type {EventEmitter & {kill?: (signal: string) => void}} */
   const child = new EventEmitter();
   const signals = [];
   child.kill = (signal) => {
@@ -899,6 +905,7 @@ test('a separate one-use confirmation commits only saved bytes and preserves the
 });
 
 test('ranking sends only consented checks from the approved comparison and the requirement', async t => {
+  /** @type {{role: string, content: string}[]} */
   let messages;
   const { get, post } = await workspace(t, undefined, {
     runner: async () => ({ passed: true, stepChanges: [{
@@ -947,7 +954,7 @@ test('picker verifies local labels, excludes secrets and blocks redirects', asyn
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
-  const origin = 'http://127.0.0.1:' + app.address().port;
+  const origin = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (app.address()).port;
   const { post } = await workspace(t, origin);
   await post('/api/picker', { url: origin + '/redirect' }, 400);
   assert.ok(!visited.includes('/blocked'));
@@ -976,7 +983,7 @@ test('picker uses original text and accessible names for common controls', async
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
-  const url = 'http://127.0.0.1:' + app.address().port;
+  const url = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (app.address()).port;
   const { post } = await workspace(t, url);
   const results = [];
   for (const y of [20, 60, 100, 140, 180]) {
@@ -1100,7 +1107,7 @@ test('configured local screenshots require destination confirmation and isolate 
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
-  const url = 'http://127.0.0.1:' + app.address().port;
+  const url = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (app.address()).port;
   const { post } = await workspace(t, url);
   const plan = { title: 'Sample', url, steps: [{ action: 'screenshot', value: 'heading.png',
     locator: { by: 'role', role: 'heading', name: 'Sample heading' } }] };
@@ -1151,7 +1158,7 @@ test('large local captures survive worker shutdown and settle before comparison'
   }).listen(0, '127.0.0.1');
   await once(app, 'listening');
   t.after(() => app.close());
-  const url = 'http://127.0.0.1:' + app.address().port;
+  const url = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (app.address()).port;
   const { post } = await workspace(t, url);
   const plan = { title: 'Canvas', url, steps: [{ action: 'screenshot', value: 'canvas.png' }] };
   const { token } = await post('/api/approve', { plan, reviewed: true });
@@ -1215,6 +1222,7 @@ test('marked project saves bind .gitignore edits to a reviewed snapshot', async 
 test('OpenAI proposals require provider-specific consent and record only validated output', async t => {
   const { OpenAIResponsesModel } = await import('@openai/agents-openai');
   const { mockProvider } = await import('../src/mock-provider.js');
+  /** @type {{operation: string, approved?: boolean}} */
   let reply = { operation: 'appendEmptyDriverCheck', approved: true };
   const calls = t.mock.method(OpenAIResponsesModel.prototype, 'getResponse', () => mockProvider(reply).getResponse());
   const { get, post } = await workspace(t, undefined, { agent: true, runner: async () => ({ passed: true }) });
