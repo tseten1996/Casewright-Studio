@@ -17,7 +17,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-window=$(timeout 45 xdotool search --sync --onlyvisible --name 'Casewright Studio' | head -1)
+# Chromium can remove a temporary window while xdotool walks the X11 tree.
+window=$(timeout 45 bash -c '
+  until id=$(xdotool search --sync --onlyvisible --limit 1 --name "Casewright Studio") && [[ -n $id ]]; do
+    sleep 0.2
+  done
+  echo "$id"
+')
 test "$(readlink /proc/$studio/exe)" = "$resources/node"
 listeners=$(ss -H -ltnp | awk -v pid="pid=$studio," 'index($0, pid) {print $4}')
 if [[ ! $listeners =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
