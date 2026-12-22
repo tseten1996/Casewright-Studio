@@ -122,3 +122,33 @@ test('trace input IDs, action labels and literal secrets in object keys cannot b
   assert.doesNotMatch(result.text, /hidden|private-literal/);
   assert.deepEqual(result.report.redactions, { 'fill-value': 2, 'env-secret': 1 });
 });
+
+test('Basic and Bearer prose survives alongside real credentials', () => {
+  const prose = '<p>Basic information about the bearer of this card</p>';
+  const result = scrub.scrubHtml(prose + '<p>Basic dXNlcjpwYXNz and Bearer api_123456</p>');
+  assert.equal(result.html, prose + '<p>[REDACTED] and [REDACTED]</p>');
+  assert.deepEqual(result.report.redactions, { token: 2 });
+  assert.equal(scrub.scrubHtml('Authorization: Bearer abc').html, 'Authorization: [REDACTED]');
+});
+
+test('JSON password fields are scrubbed even when the value looks like an ordinary word', () => {
+  const body = '{"password":"hunter2","passwd":"correcthorse","pwd":"x","title":"hello"}';
+  const result = scrub.scrubHar({ postData: { text: body } });
+  assert.deepEqual(result.har, { postData: { text: '{"password":"[REDACTED]","passwd":"[REDACTED]","pwd":"[REDACTED]","title":"hello"}' } });
+  assert.deepEqual(result.report.redactions, { token: 3 });
+  assert.deepEqual(scrub.scrubHar(result.har).report, scrub.emptyReport());
+});
+
+test('network URL headers protect short query secrets and preserve unrelated parameters', () => {
+  const input = { headers: [{ name: 'Referer', value: 'https://x.test/?token=abc123&sort=date' },
+    { name: 'location', value: '/next?access_token=x#done' }] };
+  const result = scrub.scrubHar(input);
+  assert.deepEqual(result.har, { headers: [{ name: 'Referer', value: 'https://x.test/?token=[REDACTED]&sort=date' },
+    { name: 'location', value: '/next?access_token=[REDACTED]#done' }] });
+  assert.deepEqual(result.report.redactions, { 'url-param': 2 });
+  assert.deepEqual(scrub.scrubHar(result.har).report, scrub.emptyReport());
+});
+
+test('a marker followed by a hash inside a password is not a scrubbed URL fragment', () => {
+  assert.equal(scrub.scrubHtml('{"password":"[REDACTED]#private"}').html, '{"password":"[REDACTED]"}');
+});

@@ -53,7 +53,16 @@ export function scrubText(text: string, report: ScrubReport, options: ScrubOptio
     text = text.split(marker).map(part => part.replaceAll(secret, () => redact(report, 'env-secret'))).join(marker);
   const token = () => redact(report, 'token');
   text = text.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/g, token)
-    .replace(/\b(?:Bearer|Basic)\s+[\w.+/~=-]+|\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sk-[\w-]{12,}|gh[pousr]_[\w-]+|github_pat_[\w-]+)/gi, token);
+    .replace(/\b(Bearer|Basic)[ \t]+([\w.+/~=-]+)/gi, (match, scheme, value, offset, source) => {
+      const header = /\bauthorization:[ \t]*$/i.test(source.slice(Math.max(0, offset - 64), offset));
+      if (header || credentialValue(value)) return token();
+      if (scheme.toLowerCase() === 'basic')
+        return Buffer.from(value, 'base64').includes(':') ? token() : match;
+      // Short opaque bearer tokens are also valid in a standalone credential or a list of schemes.
+      return (offset === 0 && match.length === source.length) ||
+        /^[ \t]+(?:Basic|Bearer)[ \t]+/i.test(source.slice(offset + match.length)) ? token() : match;
+    })
+    .replace(/\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sk-[\w-]{12,}|gh[pousr]_[\w-]+|github_pat_[\w-]+)/gi, token);
   // Advance past a value only when removing it. A safe attribute can contain a sensitive URL.
   const assignment = /(?<![\w.-])([\w.-]+)["']?\s*[:=]\s*/g;
   const field = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&,;<>}]+/y;
@@ -66,7 +75,9 @@ export function scrubText(text: string, report: ScrubReport, options: ScrubOptio
     if (!raw) continue;
     const quote = /^["']/.test(raw) ? raw[0] : '';
     const value = quote ? raw.slice(1, -1) : raw;
-    if (value === marker || !credentialValue(value)) continue;
+    const password = quote === '"' && /^(?:password|passwd|pwd)"\s*:/i.test(match[0]);
+    const scrubbedQuery = /[?&]/.test(text[match.index - 1]) && value.startsWith(marker + '#');
+    if (value === marker || scrubbedQuery || (!password && !credentialValue(value))) continue;
     output += text.slice(start, assignment.lastIndex) + quote + token() + quote;
     start = assignment.lastIndex = field.lastIndex;
   }
@@ -130,7 +141,8 @@ function scrubObject(input: unknown, report: ScrubReport, options?: ScrubOptions
       const fill = (group === 'fieldParams' && (key === 'value' || key === 'text')) ||
         (privateInput && (key === 'value' || key === '__playwright_value_'));
       const kind = fieldKind(group, key, name) ?? (fill ? 'fill-value' : undefined);
-      const next = field && key === 'params' ? 'fieldParams' : key;
+      const urlHeader = group === 'headers' && /^(referer|location)$/i.test(key === 'value' ? name : key);
+      const next = urlHeader ? 'url' : field && key === 'params' ? 'fieldParams' : key;
       const cleaned = kind && child !== marker ? redact(report, kind) : visit(child, next);
       return [scrubText(key, report, options), cleaned];
     }));
