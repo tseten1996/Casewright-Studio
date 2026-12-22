@@ -324,6 +324,7 @@ $('form').onsubmit = async (e) => {
   if (submitting) return;
   try {
     submitting = true;
+    syncApprovalButton();
     if (document.activeElement === $('submit')) $('dialog-title').focus();
     $('submit').disabled = true;
     $('error').textContent = '';
@@ -333,6 +334,7 @@ $('form').onsubmit = async (e) => {
     $('error').textContent = error.message;
   } finally {
     submitting = false;
+    syncApprovalButton();
     $('submit').disabled = false;
   }
 };
@@ -405,11 +407,16 @@ function showCode() {
     )
     .join('');
 }
+function syncApprovalButton() {
+  // An async dialog submission can replace the draft before the modal closes.
+  // Don't advertise the previous preview as ready for approval in that window.
+  $('approve').disabled = submitting || !code;
+}
 function sync() {
   const approved = Boolean(token),
     demo = plan().url === '/demo';
   $('approve').hidden = approved;
-  $('approve').disabled = !code;
+  syncApprovalButton();
   $('save-knowledge').hidden = !approved || savedToken === token;
   $('save-spec').hidden = !approved;
   $('export').hidden = !approved;
