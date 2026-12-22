@@ -1305,7 +1305,7 @@ $('open').onclick = () => {
   );
 };
 function loadRecording(data) {
-  if (data.url === location.origin + '/demo') data.url = '/demo';
+  if (data.url === info.studioOrigin + '/demo') data.url = '/demo';
   if (!data.title) data.title = 'Imported workflow';
   loadNewPlan(data, '', data.warnings);
 }
@@ -1313,7 +1313,7 @@ $('record').onclick = () => recordingDialog(plan().url || '/demo');
 $('replay').onclick = () => replayDialog();
 function replayDialog(before = 1) {
   const current = plan();
-  const destination = current.url === '/demo' ? location.origin + '/demo' : current.url;
+  const destination = current.url === '/demo' ? info.studioOrigin + '/demo' : current.url;
   dialog('Replay to step',
     '<label>Stop before<select id="before"></select></label><code id="destination"></code>' +
     '<p>Earlier steps can change data. Use synthetic data. Close the browser to insert new actions before the selected step. Review and approve the updated draft.</p>' +

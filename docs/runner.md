@@ -58,7 +58,7 @@ Choose **Ask mock agent for a repair** to review the first ranked candidate alon
 
 Use synthetic data only. Traces can include screenshots, DOM snapshots, input values and network data including cookies, headers and bodies. The report's request filtering does not redact traces. Studio never uploads traces or sends them to a model. Never commit or share them. The runner removes its temporary working directory after completion. An abrupt shutdown may leave temporary files.
 
-Keep Studio on loopback. Never use it to run arbitrary websites or uploaded code.
+Keep Studio on loopback. `CASEWRIGHT_TRUSTED_ORIGIN` changes only which browser origin may call the API, so run destinations remain on loopback. Never use it to run arbitrary websites or uploaded code.
 
 ## Local application runs
 
