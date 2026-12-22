@@ -1317,7 +1317,7 @@ async function recorderSession(url: string, replay?: { plan: Plan, token: string
       return;
     }
     loadRecording(result);
-    void summarizeImport();
+    void summarizeImport('Recording imported as a draft.');
   } catch (error) {
     if (replay) replayDialog(replay.before);
     else recordingDialog(url);
@@ -1891,7 +1891,7 @@ $('approve').onclick = async () => {
   }
 };
 
-async function summarizeImport() {
+async function summarizeImport(message = 'Imported as a draft.') {
   const current = version;
   try {
     const findings = await lintDraft();
@@ -1900,9 +1900,9 @@ async function summarizeImport() {
       const n = findings.filter(f => f.severity === severity).length;
       return n + ' ' + severity + (n === 1 || severity === 'info' ? '' : 's');
     });
-    toast('Imported as a draft. ' + counts.join(', '));
+    toast(message + ' ' + counts.join(', '));
   } catch {
-    if (current === version) toast('Imported as a draft. Lint unavailable.');
+    if (current === version) toast(message + ' Lint unavailable.');
   }
 }
 
