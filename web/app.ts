@@ -103,7 +103,7 @@ let info,
   rows: Plan['rows'] = [],
   savedToken, workflowId, workflowSummary = '',
   token = '',
-  baselineToken = '',
+  baselineToken: string | null = '', // null means the server lost a previous approval.
   code = '',
   version = 0,
   busy = false,
@@ -261,7 +261,7 @@ function showMatches(text, matches) {
         if (notes.length > 1)
           notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
         if (draft.warning) notes.push(draft.warning);
-        load(draft.plan, text, ['Composed from', ...notes]);
+        loadNewPlan(draft.plan, text, ['Composed from', ...notes]);
         library.markClean();
         requestMatches.replaceChildren();
         toast('Draft ready. Review the steps and assertions before approving.');
@@ -528,8 +528,19 @@ function confirmDraft(open: () => unknown) {
     'Load draft', open);
 }
 
-function compareDraft(plan: Plan): Promise<GuardReport> {
-  return api('/api/guard', { plan, baseline: { token: baselineToken } });
+const expiredWarning = '<p>Comparison baseline expired. Review the full draft before approving without a comparison.</p>';
+
+async function compareDraft(plan: Plan): Promise<GuardReport | undefined> {
+  const baseline = { token: baselineToken };
+  try {
+    return await api('/api/guard', { plan, baseline });
+  } catch (error) {
+    // api exposes the server message. Only the missing approval permits fresh review.
+    if (error.message !== 'Approve the baseline version first.' || baselineToken !== baseline.token) throw error;
+    baselineToken = null;
+    token = '';
+    sync();
+  }
 }
 
 function guardTable(report: GuardReport) {
@@ -572,11 +583,12 @@ function guardTable(report: GuardReport) {
   return table;
 }
 
-function reviewDraft(item: Pick<InboxItem, 'plan' | 'id'>, report: GuardReport) {
-  dialog('Compare draft', '', 'Load draft', () => loadInboxDraft(item));
+function reviewDraft(item: Pick<InboxItem, 'plan' | 'id'>, report?: GuardReport) {
+  dialog(report ? 'Compare draft' : 'Load draft without comparison?', report ? '' : expiredWarning, 'Load draft', () => loadInboxDraft(item));
   const title = document.createElement('p');
   title.textContent = item.plan.title;
-  $('content').append(title, guardTable(report));
+  $('content').append(title);
+  if (report) $('content').append(guardTable(report));
 }
 
 $('inbox').onclick = () => {
@@ -595,9 +607,9 @@ $('inbox').onclick = () => {
     refresh.disabled = true;
     try {
       const { item }: { item: InboxItem } = await api('/api/inbox/load', { id });
-      const report = baselineToken && await compareDraft(item.plan);
+      const report = baselineToken ? await compareDraft(item.plan) : undefined;
       if (!status.isConnected || !$('dialog').open) return false;
-      if (report) {
+      if (report || baselineToken === null) {
         reviewDraft(item, report);
         return false;
       }
@@ -954,12 +966,17 @@ function currentNotes() {
 let inboxId = '';
 
 function loadInboxDraft({ plan, id }: { plan: Plan, id: string }) {
-  load(plan, '', ['Proposed by an agent. Review every step before approval.'], false, id);
+  load(plan, '', ['Proposed by an agent. Review every step before approval.']);
+  inboxId = id;
 }
 
-function load(data: Plan, requirement = '', notes = [], keepProject = false, draftId = '') {
-  inboxId = draftId;
-  if (!keepProject && !draftId) baselineToken = '';
+function loadNewPlan(data: Plan, requirement = '', notes = []) {
+  baselineToken = '';
+  load(data, requirement, notes);
+}
+
+function load(data: Plan, requirement = '', notes = [], keepProject = false) {
+  inboxId = '';
   if (!keepProject) {
     workflowId = undefined;
     workflowSummary = '';
@@ -981,7 +998,7 @@ function load(data: Plan, requirement = '', notes = [], keepProject = false, dra
   renderSteps();
 }
 function example() {
-  load(
+  loadNewPlan(
     sample,
     'Click Add driver with the license number blank. Show “Enter a license number” and keep the driver list empty.',
   );
@@ -995,7 +1012,7 @@ function replace(title, fn) {
     fn,
   );
 }
-$('new').onclick = () => replace('Start a new test?', () => load({ title: '', url: '', steps: [] }));
+$('new').onclick = () => replace('Start a new test?', () => loadNewPlan({ title: '', url: '', steps: [] }));
 $('example').onclick = () => replace('Load the sample test?', example);
 for (const id of ['name', 'target', 'login-state', 'goal']) $(id).addEventListener('input', changed);
 
@@ -1279,7 +1296,7 @@ $('open').onclick = () => {
           throw new Error('Invalid requirement or notes in the saved plan.');
         }
         const { plan: validated } = await api('/api/preview', { plan: saved, importing: true });
-        load(validated, requirement, notes ? [notes] : []);
+        loadNewPlan(validated, requirement, notes ? [notes] : []);
       } else {
         loadRecording(await api('/api/import', { source }));
       }
@@ -1290,7 +1307,7 @@ $('open').onclick = () => {
 function loadRecording(data) {
   if (data.url === location.origin + '/demo') data.url = '/demo';
   if (!data.title) data.title = 'Imported workflow';
-  load(data, '', data.warnings);
+  loadNewPlan(data, '', data.warnings);
 }
 $('record').onclick = () => recordingDialog(plan().url || '/demo');
 $('replay').onclick = () => replayDialog();
@@ -1577,7 +1594,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       (library.dirty() ? '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>' : ''),
       'Open as draft', () => {
         if (!selected) throw new Error('Choose a workflow version first.');
-        load(selected.plan);
+        loadNewPlan(selected.plan);
         workflowId = list.value;
         workflowSummary = selected.summary;
         showDetails(selected);
@@ -1651,7 +1668,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   (list.onchange as () => void)();
 }
 
-const projectControls = { $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails };
+const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, approval: () => token, refreshWorkflows, showDetails };
 export type ProjectControls = typeof projectControls;
 const library = projectLibrary(projectControls);
 
@@ -1982,6 +1999,7 @@ function reviewApproval(findings: LintFinding[], report?: GuardReport) {
   }
   dialog(
     'Approve this version?',
+    (baselineToken === null ? expiredWarning : '') +
     (/\[REDACTED\]/i.test(code)
       ? '<p>This test will use [REDACTED] literally. Studio will skip trace capture.</p>'
       : '') +
@@ -2629,7 +2647,7 @@ async function checkProposals() {
     if (!editorAvailable() || current !== version) return;
     pendingProposal = undefined;
     const open = () => {
-      if (!report) return loadInboxDraft(draft);
+      if (!report && baselineToken !== null) return loadInboxDraft(draft);
       reviewDraft(draft, report);
       return false;
     };

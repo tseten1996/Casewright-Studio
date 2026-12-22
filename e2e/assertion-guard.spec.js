@@ -59,13 +59,15 @@ test('a renamed button is a notice and requires only normal review', async ({ pa
   await approve(page);
   const steps = structuredClone(plan.steps);
   steps[0].locator.name = '<b>Save driver</b>';
-  await openProposal(page, baseURL, 'Rename button', steps);
+  const title = '<b>Rename button</b>';
+  await openProposal(page, baseURL, title, steps);
+  await expect(page.getByRole('dialog')).toContainText(title);
   const table = page.getByRole('dialog').getByRole('table');
   await expect(table).toContainText('Changed step');
   await expect(table).toContainText('<b>Save driver</b>');
-  await expect(table.locator('b')).toHaveCount(0);
+  await expect(page.locator('#dialog b')).toHaveCount(0);
   await page.locator('#submit').press('Enter');
-  await expect(page.locator('#name')).toHaveValue('Rename button');
+  await expect(page.locator('#name')).toHaveValue(title);
   await approve(page);
 });
 
@@ -115,3 +117,41 @@ test('removed data rows appear alongside weakened steps', async ({ page }) => {
   await page.locator('#approve').click();
   await expect(page.getByRole('row').filter({ hasText: 'Data row 1' })).toContainText('Weakened');
 });
+
+test('an evicted baseline allows fresh review without discarding edits', async ({ page, baseURL }) => {
+  await page.goto('/');
+  await approve(page);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  for (let i = 0; i < 64; i++) {
+    const response = await page.request.post('/api/approve', {
+      headers: { Origin: new URL(baseURL).origin, 'X-Casewright': 'studio' },
+      data: { plan, reviewed: true },
+    });
+    expect(response.ok()).toBeTruthy();
+  }
+  await page.locator('#approve').click();
+  await expect(page.getByRole('dialog')).toContainText('Comparison baseline expired');
+  await expect(page.locator('#export')).toBeHidden();
+  await page.locator('#reviewed').check();
+  await page.locator('#submit').click();
+  await expect(page.locator('#export')).toBeVisible();
+  await expect(page.locator('#steps .desc')).toHaveCount(4);
+});
+
+for (const delivery of ['inbox', 'automatic']) {
+  test(`expired baseline pauses ${delivery} delivery for confirmation`, async ({ page, baseURL }) => {
+    await page.goto('/');
+    await approve(page);
+    await page.route('**/api/guard', route => route.fulfill({
+      status: 404, json: { error: 'Approve the baseline version first.' },
+    }));
+    const deliver = delivery === 'inbox' ? (title, steps) => openProposal(page, baseURL, title, steps)
+      : (title, steps) => propose(baseURL, title, steps);
+    await deliver('Expired ' + delivery, plan.steps.slice(0, -1));
+    await expect(page.getByRole('dialog')).toContainText('Comparison baseline expired');
+    await expect(page.locator('#name')).toHaveValue(plan.title);
+    await page.locator('#submit').click();
+    await expect(page.locator('#name')).toHaveValue('Expired ' + delivery);
+    await approve(page);
+  });
+}

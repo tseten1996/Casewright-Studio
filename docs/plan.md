@@ -20,6 +20,8 @@ Check the review box and choose **Approve version**. If the server reports unres
 
 Studio keeps the last approved version as a baseline in the current tab. Edits and inbox drafts keep that baseline until you approve a replacement. **New**, **Import** and opening another project clear it.
 
+If Studio restarts or evicts the approval from memory, the tab warns that the baseline expired. You can keep your edits and review the full plan without a comparison. Studio asks before loading an inbox draft without the expired baseline. Your next approval establishes a new baseline.
+
 With a baseline, **Open as draft** in the Approval Inbox shows **Baseline** and **Proposed** side by side. Cancel to keep the editor unchanged, or choose **Load draft** to review and edit the proposal. Without a baseline, the usual draft flow applies.
 
 **Approve test** compares the current draft again. A renamed button can show **Changed step** without requiring extra consent. Review each **Weakened** row. The review checkbox explicitly states how many weakened or removed assertions you accept. **Approve version** stays disabled until you check it and resolve any lint blockers. The server verifies that sign-off matches this comparison before allowing export or execution.
