@@ -14,6 +14,8 @@ import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import project from './playwright-project.cjs';
 import { destination, listFolders, saveSpec } from './spec-save.js';
+import { integrationFromEnv } from './composio.js';
+import { deliver, deliveryText, intake, integrationErrors, type Integration } from './integrations.js';
 import { z } from 'zod';
 import { createInbox, type RunSummary } from './inbox.js';
 import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
@@ -27,6 +29,7 @@ import { traceLimit, traceStore } from './traces.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -138,6 +141,7 @@ export function makeServer(
   projectFile?: string, configuredOrigin?: string, comparisonRunner?: ComparisonRunner,
   launchRecorder?: Parameters<typeof record>[1], recordingsDir?: string, replayRunner = replayLocal,
   trustedOriginOrRunners: string | { demo?: typeof runDemo; local?: typeof runLocal } = '',
+  integration: Integration | null = integrationFromEnv(process.env).integration ?? null,
 ) {
   const evalRunners = typeof trustedOriginOrRunners === 'string' ? {} : trustedOriginOrRunners;
   const trustedOrigin = typeof trustedOriginOrRunners === 'string' ? trustedOriginOrRunners : '';
@@ -154,6 +158,22 @@ export function makeServer(
   const savedReviews = new Map<string, SaveReview>();
   const adapters = listAdapters();
   const repairs = new Map();
+  const deliveries = new Map<string, { proofId: string; destination: string; digest: string }>();
+  async function summaryText(proofId: string) {
+    const stream = await proofs.read(proofId, 'summary.md');
+    if (!stream) return fail('Proof pack unavailable or expired.', 404);
+    return deliveryText(await readText(stream));
+  }
+  let integrating = false;
+  async function connected(call: () => Promise<unknown>) {
+    if (integrating) fail('Another connected-app request is in progress.', 409);
+    integrating = true;
+    try {
+      return await call();
+    } finally {
+      integrating = false;
+    }
+  }
   let running = false;
   let active: { controller: AbortController, token: string };
   const selection = picker();
@@ -218,7 +238,9 @@ export function makeServer(
     try {
       if (!self) fail('Use the exact address printed at startup.', 403);
       if (req.method === 'GET') {
-        if (path === '/api/info') return send({ studioOrigin: base, roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
+        if (path === '/api/info') return send({ integration: integration && {
+          provider: integration.adapter.id, label: integration.adapter.label, destinations: integration.destinations.map(item => item.ref),
+        }, studioOrigin: base, roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
         if (path.startsWith('/api/proof/')) {
           if ((req.headers.origin && req.headers.origin !== self) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
@@ -504,6 +526,36 @@ export function makeServer(
         } finally {
           planning = false;
         }
+      }
+      if (['/api/integrations/intake', '/api/integrations/deliver-confirm', '/api/integrations/deliver'].includes(path)) {
+        if (!integration) fail('Connected apps are not configured.', 404);
+        if (path === '/api/integrations/intake') {
+          const input = z.strictObject({ source: z.string().max(160) }).safeParse(data);
+          if (!input.success) return fail(integrationErrors.ref);
+          return send(await connected(() => intake(integration.adapter, input.data.source)));
+        }
+        const target = z.strictObject({ proofId: z.string().max(128), destination: z.string().max(160) });
+        if (path === '/api/integrations/deliver-confirm') {
+          const input = target.safeParse(data);
+          if (!input.success) return fail(integrationErrors.destination, 403);
+          const { proofId, destination } = input.data;
+          const text = await summaryText(proofId);
+          if (!integration.destinations.some(item => item.ref === destination)) fail(integrationErrors.destination, 403);
+          const confirmation = randomUUID();
+          deliveries.set(confirmation, { proofId, destination, digest: hash(text) });
+          if (deliveries.size > 16) deliveries.delete(deliveries.keys().next().value);
+          return send({ confirmation, destination, text });
+        }
+        const input = target.extend({ confirmation: z.uuid(), confirm: z.literal(true) }).safeParse(data);
+        const retry = 'Review and confirm this delivery again.';
+        if (!input.success) return fail(retry, 403);
+        const { confirmation, proofId, destination } = input.data;
+        const pending = deliveries.get(confirmation);
+        if (!pending || pending.proofId !== proofId || pending.destination !== destination) return fail(retry, 403);
+        deliveries.delete(confirmation);
+        const text = await summaryText(proofId);
+        if (hash(text) !== pending.digest) fail('The summary changed. Review it again.', 409);
+        return send(await connected(() => deliver(integration, destination, text)));
       }
       if (path === '/api/proof/list') return send(await proofs.list());
       if (!['/api/guard', '/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/proof', '/api/proof-confirm', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
@@ -1022,8 +1074,9 @@ export function makeServer(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 4317);
   const trusted = trustedOrigin(process.env.CASEWRIGHT_TRUSTED_ORIGIN);
+  const { integration, warning } = integrationFromEnv(process.env);
   const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN,
-    undefined, undefined, undefined, undefined, trusted);
+    undefined, undefined, undefined, undefined, trusted, integration ?? null);
   process.once('SIGTERM', () => server.close());
   server.on('error', (err) => {
     console.error(
@@ -1034,6 +1087,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   });
   server.listen(port, '127.0.0.1', () => {
+    if (integration) console.log('Connected apps   Composio (' + integration.destinations.length + ' destinations)');
+    if (warning) console.warn(warning);
     if (process.env.CASEWRIGHT_TRUSTED_ORIGIN !== undefined) {
       if (trusted) console.log('Trusted origin   ' + trusted);
       else console.warn('Trusted origin ignored. Use exactly https://HOST (no path, slash, query or credentials). Studio stays loopback-only.');
