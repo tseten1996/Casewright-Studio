@@ -988,3 +988,23 @@ dialog:not([open])::backdrop,
 .findings p {
   margin: 4px 0 8px;
 }
+
+.guard {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.guard :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 0.5rem;
+  vertical-align: top;
+}
+.guard .weakened {
+  background: #fff1df;
+  color: #753800;
+}
+.guard strong {
+  display: block;
+}

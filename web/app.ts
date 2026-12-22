@@ -1,7 +1,8 @@
 import type { LintFinding } from '../src/drift-lint.js';
 import type { EvalReport } from '../src/eval.js';
 import type { AdapterInfo } from '../src/agent-adapters.js';
-import type { InboxSummary } from '../src/inbox.js';
+import type { GuardReport, GuardRow } from '../src/assertion-guard.js';
+import type { InboxItem, InboxSummary } from '../src/inbox.js';
 import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
@@ -102,6 +103,7 @@ let info,
   rows: Plan['rows'] = [],
   savedToken, workflowId, workflowSummary = '',
   token = '',
+  baselineToken: string | null = '', // null means the server lost a previous approval.
   code = '',
   version = 0,
   busy = false,
@@ -259,7 +261,7 @@ function showMatches(text, matches) {
         if (notes.length > 1)
           notes.push('These workflows run in sequence without resetting the page. Check the transitions.');
         if (draft.warning) notes.push(draft.warning);
-        load(draft.plan, text, ['Composed from', ...notes]);
+        loadNewPlan(draft.plan, text, ['Composed from', ...notes]);
         library.markClean();
         requestMatches.replaceChildren();
         toast('Draft ready. Review the steps and assertions before approving.');
@@ -526,6 +528,69 @@ function confirmDraft(open: () => unknown) {
     'Load draft', open);
 }
 
+const expiredWarning = '<p>Comparison baseline expired. Review the full draft before approving without a comparison.</p>';
+
+async function compareDraft(plan: Plan): Promise<GuardReport | undefined> {
+  const baseline = { token: baselineToken };
+  try {
+    return await api('/api/guard', { plan, baseline });
+  } catch (error) {
+    // api exposes the server message. Only the missing approval permits fresh review.
+    if (error.message !== 'Approve the baseline version first.' || baselineToken !== baseline.token) throw error;
+    baselineToken = null;
+    token = '';
+    sync();
+  }
+}
+
+function guardTable(report: GuardReport) {
+  const table = document.createElement('table');
+  table.className = 'guard';
+  const header = table.createTHead().insertRow();
+  for (const title of ['Baseline', 'Proposed']) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = title;
+    header.append(th);
+  }
+  const body = table.createTBody();
+  function addRow({ baseline, proposed }: GuardRow, finding?: GuardReport['findings'][number]) {
+    const row = body.insertRow();
+    for (const side of [baseline, proposed]) {
+      const cell = row.insertCell();
+      if (!side) cell.textContent = baseline ? 'Removed' : '—';
+      else if (finding?.kind === 'removed-row') cell.textContent = 'Data row ' + (side.index + 1);
+      else cell.textContent = (side.index + 1) + '. ' + side.summary;
+    }
+    if (!finding) return;
+    const label = document.createElement('strong');
+    if (finding.severity === 'weakening') {
+      row.className = 'weakened';
+      label.textContent = 'Weakened';
+    } else {
+      label.textContent = finding.kind === 'changed-step' ? 'Changed step' : 'Added assertion';
+    }
+    row.cells[1].prepend(label);
+  }
+  for (const row of report.rows) {
+    addRow(row, report.findings.find(f => f.kind !== 'removed-row' &&
+      f.baseline?.index === row.baseline?.index && f.proposed?.index === row.proposed?.index));
+  }
+  // Removed data rows have their own index space and no matching step.
+  for (const finding of report.findings) {
+    if (finding.kind === 'removed-row') addRow({ kind: 'removed', baseline: finding.baseline }, finding);
+  }
+  return table;
+}
+
+function reviewDraft(item: Pick<InboxItem, 'plan' | 'id'>, report?: GuardReport) {
+  dialog(report ? 'Compare draft' : 'Load draft without comparison?', report ? '' : expiredWarning, 'Load draft', () => loadInboxDraft(item));
+  const title = document.createElement('p');
+  title.textContent = item.plan.title;
+  $('content').append(title);
+  if (report) $('content').append(guardTable(report));
+}
+
 $('inbox').onclick = () => {
   dialog('Approval inbox', '');
   const refresh = document.createElement('button');
@@ -541,8 +606,13 @@ $('inbox').onclick = () => {
     list.inert = true;
     refresh.disabled = true;
     try {
-      const { item } = await api('/api/inbox/load', { id });
+      const { item }: { item: InboxItem } = await api('/api/inbox/load', { id });
+      const report = baselineToken ? await compareDraft(item.plan) : undefined;
       if (!status.isConnected || !$('dialog').open) return false;
+      if (report || baselineToken === null) {
+        reviewDraft(item, report);
+        return false;
+      }
       loadInboxDraft(item);
       toast('Opened as draft.');
     } catch (error) {
@@ -900,6 +970,11 @@ function loadInboxDraft({ plan, id }: { plan: Plan, id: string }) {
   inboxId = id;
 }
 
+function loadNewPlan(data: Plan, requirement = '', notes = []) {
+  baselineToken = '';
+  load(data, requirement, notes);
+}
+
 function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   inboxId = '';
   if (!keepProject) {
@@ -923,7 +998,7 @@ function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   renderSteps();
 }
 function example() {
-  load(
+  loadNewPlan(
     sample,
     'Click Add driver with the license number blank. Show “Enter a license number” and keep the driver list empty.',
   );
@@ -937,7 +1012,7 @@ function replace(title, fn) {
     fn,
   );
 }
-$('new').onclick = () => replace('Start a new test?', () => load({ title: '', url: '', steps: [] }));
+$('new').onclick = () => replace('Start a new test?', () => loadNewPlan({ title: '', url: '', steps: [] }));
 $('example').onclick = () => replace('Load the sample test?', example);
 for (const id of ['name', 'target', 'login-state', 'goal']) $(id).addEventListener('input', changed);
 
@@ -1221,7 +1296,7 @@ $('open').onclick = () => {
           throw new Error('Invalid requirement or notes in the saved plan.');
         }
         const { plan: validated } = await api('/api/preview', { plan: saved, importing: true });
-        load(validated, requirement, notes ? [notes] : []);
+        loadNewPlan(validated, requirement, notes ? [notes] : []);
       } else {
         loadRecording(await api('/api/import', { source }));
       }
@@ -1232,7 +1307,7 @@ $('open').onclick = () => {
 function loadRecording(data) {
   if (data.url === location.origin + '/demo') data.url = '/demo';
   if (!data.title) data.title = 'Imported workflow';
-  load(data, '', data.warnings);
+  loadNewPlan(data, '', data.warnings);
 }
 $('record').onclick = () => recordingDialog(plan().url || '/demo');
 $('replay').onclick = () => replayDialog();
@@ -1519,7 +1594,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
       (library.dirty() ? '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>' : ''),
       'Open as draft', () => {
         if (!selected) throw new Error('Choose a workflow version first.');
-        load(selected.plan);
+        loadNewPlan(selected.plan);
         workflowId = list.value;
         workflowSummary = selected.summary;
         showDetails(selected);
@@ -1593,7 +1668,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   (list.onchange as () => void)();
 }
 
-const projectControls = { $, api, dialog, toast, snapshot, load, approval: () => token, refreshWorkflows, showDetails };
+const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, approval: () => token, refreshWorkflows, showDetails };
 export type ProjectControls = typeof projectControls;
 const library = projectLibrary(projectControls);
 
@@ -1884,8 +1959,8 @@ async function lintDraft(): Promise<LintFinding[]> {
 $('approve').onclick = async () => {
   const current = version;
   try {
-    const findings = await lintDraft();
-    if (current === version && !$('dialog').open) reviewApproval(findings);
+    const [findings, report] = await Promise.all([lintDraft(), baselineToken ? compareDraft(plan()) : undefined]);
+    if (current === version && !$('dialog').open) reviewApproval(findings, report);
   } catch (error) {
     toast(error.message);
   }
@@ -1906,7 +1981,8 @@ async function summarizeImport(message = 'Imported as a draft.') {
   }
 }
 
-function reviewApproval(findings: LintFinding[]) {
+function reviewApproval(findings: LintFinding[], report?: GuardReport) {
+  const weakened = report?.findings.filter(f => f.severity === 'weakening') ?? [];
   const blockers = findings.filter(f => f.severity === 'blocker');
   function group(title: string, items: LintFinding[]) {
     if (!items.length) return '';
@@ -1923,6 +1999,7 @@ function reviewApproval(findings: LintFinding[]) {
   }
   dialog(
     'Approve this version?',
+    (baselineToken === null ? expiredWarning : '') +
     (/\[REDACTED\]/i.test(code)
       ? '<p>This test will use [REDACTED] literally. Studio will skip trace capture.</p>'
       : '') +
@@ -1931,7 +2008,7 @@ function reviewApproval(findings: LintFinding[]) {
     group('Warnings', findings.filter(f => f.severity === 'warning')) +
     group('Info', findings.filter(f => f.severity === 'info')) +
     '<p>Confirm that the final assertions reflect your requirement. Editing the plan later will reset approval.</p>' +
-      '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
+      '<label class="inline"><input id="reviewed" type="checkbox" required><span>I reviewed the steps, expected results and any open questions.</span></label>',
     'Approve version',
     async () => {
       await decisions;
@@ -1940,18 +2017,20 @@ function reviewApproval(findings: LintFinding[]) {
       let data;
       try {
         data = await api('/api/approve', {
+          baseline: report ? { token: baselineToken } : undefined,
+          acceptWeakening: report?.weakening && $('reviewed').checked ? report.digest : undefined,
           waivers, plan: plan(), inboxId: inboxId || undefined,
           reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id,
         });
       } catch (error) {
         if (!error.lint) throw error;
-        reviewApproval(error.lint);
+        reviewApproval(error.lint, report);
         $('error').textContent = 'Review the updated findings before approving.';
         return false;
       }
       draftRecords.delete(proposal);
       returnFocus = $('export');
-      token = data.token;
+      baselineToken = token = data.token;
       code = data.code;
       if (missingAssertion) {
         showCode();
@@ -1961,6 +2040,16 @@ function reviewApproval(findings: LintFinding[]) {
       toast('Approved. Your Playwright test is ready to export.');
     },
   );
+  if (report) {
+    $('content').prepend(guardTable(report));
+    if (report.weakening) {
+      const reviewed = $('reviewed');
+      reviewed.className = 'accept-weakening';
+      const signOff = document.createElement('strong');
+      signOff.textContent = 'I accept ' + weakened.length + ' weakened or removed assertions';
+      reviewed.nextElementSibling.prepend(signOff, document.createElement('br'));
+    }
+  }
   const reasons = $('content').querySelectorAll<HTMLInputElement>('.findings input[type=text]');
   $('content').querySelectorAll('input').forEach(input => input.addEventListener('input', syncWaivers));
   syncWaivers();
@@ -1968,7 +2057,7 @@ function reviewApproval(findings: LintFinding[]) {
 
 function syncWaivers() {
   const reasons = $('content').querySelectorAll<HTMLInputElement>('.findings input[type=text]');
-  $('submit').disabled = submitting || !!$('content').querySelector('.findings input:invalid') ||
+  $('submit').disabled = submitting || !!$('content').querySelector('.findings input:invalid, .accept-weakening:invalid') ||
     Array.from(reasons).some(input => input.value.trim().length < 10);
 }
 
@@ -2551,8 +2640,17 @@ async function checkProposals() {
     }
     if (!pendingProposal || !editorAvailable()) return;
     const draft = pendingProposal;
+    // Preserve automatic delivery for title-only proposals.
+    const current = version;
+    const changed = JSON.stringify([steps, rows]) !== JSON.stringify([draft.plan.steps, draft.plan.rows ?? []]);
+    const report = baselineToken && changed ? await compareDraft(draft.plan) : undefined;
+    if (!editorAvailable() || current !== version) return;
     pendingProposal = undefined;
-    const open = () => loadInboxDraft(draft);
+    const open = () => {
+      if (!report && baselineToken !== null) return loadInboxDraft(draft);
+      reviewDraft(draft, report);
+      return false;
+    };
     if (library.dirty()) confirmDraft(open);
     else open();
   } catch {
