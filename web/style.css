@@ -974,3 +974,17 @@ dialog:not([open])::backdrop,
     transition: none;
   }
 }
+
+.findings {
+  list-style: none;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.findings li {
+  border-left: 3px solid var(--line);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+.findings p {
+  margin: 4px 0 8px;
+}
