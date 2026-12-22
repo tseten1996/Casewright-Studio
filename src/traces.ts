@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, constants, copyFile, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
+import { chmod, constants, link, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { secretsFromEnv, type ScrubReport } from './scrubber.js';
+import { scrubTraceZip } from './trace-scrub.js';
 
 const archive = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.zip$/;
 export const traceLimit = 10;
 
 export function traceStore(root = join(homedir(), '.casewright')) {
+  const reports = new Map<string, ScrubReport>();
   const folder = join(root, 'traces');
   async function prepare() {
     for (const directory of [root, folder]) {
@@ -20,8 +23,16 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     await prepare();
     const name = randomUUID() + '.zip';
     const path = join(folder, name);
-    await copyFile(source, path, constants.COPYFILE_EXCL);
-    await chmod(path, 0o600);
+    const temporary = path + '.tmp';
+    try {
+      const { report } = await scrubTraceZip(source, temporary, { secrets: secretsFromEnv([]) });
+      // Publish the complete private file exclusively under the download allowlist.
+      await link(temporary, path);
+      reports.set(name, report);
+      if (reports.size > traceLimit) reports.delete(reports.keys().next().value);
+    } finally {
+      await rm(temporary, { force: true });
+    }
     const older = [];
     for (const entry of await readdir(folder, { withFileTypes: true })) {
       if (entry.name === name || !entry.isFile() || !archive.test(entry.name)) continue;
@@ -29,10 +40,13 @@ export function traceStore(root = join(homedir(), '.casewright')) {
       const info = await lstat(file).catch(error => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (info) older.push({ file, time: info.mtimeMs });
+      if (info) older.push({ name: entry.name, file, time: info.mtimeMs });
     }
     older.sort((a, b) => b.time - a.time);
-    for (const { file } of older.slice(traceLimit - 1)) await rm(file, { force: true });
+    for (const { name, file } of older.slice(traceLimit - 1)) {
+      await rm(file, { force: true });
+      reports.delete(name);
+    }
     return name;
   }
 
@@ -46,5 +60,5 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     await file.close();
   }
 
-  return { save, download };
+  return { save, download, scrubReport: (name: string) => reports.get(name) };
 }
