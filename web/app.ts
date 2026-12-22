@@ -1,3 +1,4 @@
+import type { LintFinding } from '../src/drift-lint.js';
 import type { EvalReport } from '../src/eval.js';
 import type { AdapterInfo } from '../src/agent-adapters.js';
 import type { InboxSummary } from '../src/inbox.js';
@@ -129,7 +130,8 @@ async function api(route: string, data?: unknown) {
   );
   const body = await response.json();
   if (!response.ok) {
-    const error: Error & { revisionConsumed?: boolean } = new Error(body.error || 'The server could not complete the request.');
+    const error: Error & { revisionConsumed?: boolean; lint?: LintFinding[] } = new Error(body.error || 'The server could not complete the request.');
+    if (response.status === 409 && Array.isArray(body.lint)) error.lint = body.lint;
     error.revisionConsumed = body.revisionConsumed === true;
     throw error;
   }
@@ -340,7 +342,7 @@ $('form').onsubmit = async (e) => {
   } finally {
     submitting = false;
     syncApprovalButton();
-    $('submit').disabled = false;
+    syncWaivers();
   }
 };
 $('close').onclick = $('cancel').onclick = () => {
@@ -412,10 +414,11 @@ function showCode() {
     )
     .join('');
 }
+let missingAssertion = false;
 function syncApprovalButton() {
   // An async dialog submission can replace the draft before the modal closes.
   // Don't advertise the previous preview as ready for approval in that window.
-  $('approve').disabled = submitting || !code;
+  $('approve').disabled = submitting || (!code && !missingAssertion);
 }
 function sync() {
   const approved = Boolean(token),
@@ -656,6 +659,7 @@ function changed() {
   showDetails();
   const current = ++version;
   library.changed();
+  missingAssertion = false;
   code = '';
   token = '';
   $('report').replaceChildren();
@@ -678,7 +682,15 @@ function changed() {
       $('validation').textContent = 'Preview ready for review.';
       sync();
     } catch (e) {
-      if (current === version) $('validation').textContent = $('preview').textContent = e.message;
+      if (current !== version) return;
+      $('validation').textContent = $('preview').textContent = e.message;
+      // Incomplete recordings need a step edit before review.
+      if (!undoStack.length) return;
+      const findings = await lintDraft().catch(() => []);
+      if (current === version && findings.some(f => f.rule === 'plan/no-assertion')) {
+        missingAssertion = true;
+        syncApprovalButton();
+      }
     }
   }, 140);
 }
@@ -1213,7 +1225,7 @@ $('open').onclick = () => {
       } else {
         loadRecording(await api('/api/import', { source }));
       }
-      toast('Imported as a draft. Review each step.');
+      void summarizeImport();
     },
   );
 };
@@ -1305,7 +1317,7 @@ async function recorderSession(url: string, replay?: { plan: Plan, token: string
       return;
     }
     loadRecording(result);
-    toast('Recording imported as a draft. Review each step.');
+    void summarizeImport();
   } catch (error) {
     if (replay) replayDialog(replay.before);
     else recordingDialog(url);
@@ -1865,28 +1877,101 @@ $('copy').onclick = async () => {
     toast('Clipboard unavailable. Use Export test instead.');
   }
 };
-$('approve').onclick = () =>
+async function lintDraft(): Promise<LintFinding[]> {
+  return (await api('/api/lint', { plan: plan() })).findings;
+}
+
+$('approve').onclick = async () => {
+  const current = version;
+  try {
+    const findings = await lintDraft();
+    if (current === version && !$('dialog').open) reviewApproval(findings);
+  } catch (error) {
+    toast(error.message);
+  }
+};
+
+async function summarizeImport() {
+  const current = version;
+  try {
+    const findings = await lintDraft();
+    if (current !== version) return;
+    const counts = ['blocker', 'warning', 'info'].map(severity => {
+      const n = findings.filter(f => f.severity === severity).length;
+      return n + ' ' + severity + (n === 1 || severity === 'info' ? '' : 's');
+    });
+    toast('Imported as a draft. ' + counts.join(', '));
+  } catch {
+    if (current === version) toast('Imported as a draft. Lint unavailable.');
+  }
+}
+
+function reviewApproval(findings: LintFinding[]) {
+  const blockers = findings.filter(f => f.severity === 'blocker');
+  function group(title: string, items: LintFinding[]) {
+    if (!items.length) return '';
+    return `<h3>${title}</h3><ul class="findings">` + items.map(f => {
+      const location = f.step ? 'Step ' + f.step : 'Line ' + f.line;
+      const waiver = f.severity === 'blocker' ? `
+        <label class="inline"><input type="checkbox" required> Waive ${escapeHTML(f.id)}</label>
+        <label>Waiver reason for ${escapeHTML(f.id)} (10–500 characters)
+          <input type="text" required maxlength="500" autocomplete="off">
+        </label>` : '';
+      return `<li tabindex="0" aria-label="${escapeHTML(f.rule)} · ${escapeHTML(location)}"><strong>${escapeHTML(f.rule)}</strong> · ${escapeHTML(location)}
+        <p>${escapeHTML(f.message)}</p>${waiver}</li>`;
+    }).join('') + '</ul>';
+  }
   dialog(
     'Approve this version?',
     (/\[REDACTED\]/i.test(code)
       ? '<p>This test will use [REDACTED] literally. Studio will skip trace capture.</p>'
       : '') +
     (plan().loginStatePath ? '<p>Login state required for export · ' + escapeHTML(plan().loginStatePath) + '</p>' : '') +
+    (group('Blockers', blockers) || '<p>No blockers</p>') +
+    group('Warnings', findings.filter(f => f.severity === 'warning')) +
+    group('Info', findings.filter(f => f.severity === 'info')) +
     '<p>Confirm that the final assertions reflect your requirement. Editing the plan later will reset approval.</p>' +
       '<label class="inline"><input id="reviewed" type="checkbox" required> I reviewed the steps, expected results and any open questions.</label>',
     'Approve version',
     async () => {
       await decisions;
       const proposal = steps.find(step => draftRecords.has(step));
-      const data = await api('/api/approve', { plan: plan(), inboxId: inboxId || undefined, reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id });
+      const waivers = blockers.map(({ id }, i) => ({ id, reason: reasons[i].value.trim() }));
+      let data;
+      try {
+        data = await api('/api/approve', {
+          waivers, plan: plan(), inboxId: inboxId || undefined,
+          reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id,
+        });
+      } catch (error) {
+        if (!error.lint) throw error;
+        reviewApproval(error.lint);
+        $('error').textContent = 'Review the updated findings before approving.';
+        return false;
+      }
       draftRecords.delete(proposal);
       returnFocus = $('export');
       token = data.token;
       code = data.code;
+      if (missingAssertion) {
+        showCode();
+        $('validation').textContent = 'Approved with a missing assertion waiver.';
+      }
       sync();
       toast('Approved. Your Playwright test is ready to export.');
     },
   );
+  const reasons = $('content').querySelectorAll<HTMLInputElement>('.findings input[type=text]');
+  $('content').querySelectorAll('input').forEach(input => input.addEventListener('input', syncWaivers));
+  syncWaivers();
+}
+
+function syncWaivers() {
+  const reasons = $('content').querySelectorAll<HTMLInputElement>('.findings input[type=text]');
+  $('submit').disabled = submitting || !!$('content').querySelector('.findings input:invalid') ||
+    Array.from(reasons).some(input => input.value.trim().length < 10);
+}
+
 function showHistory(result, history) {
   if (!history) return;
   if (history.issue) refreshWorkflows();

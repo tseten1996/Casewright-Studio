@@ -2,6 +2,20 @@
 
 One plan describes one Playwright test. It starts at a URL and runs an ordered list of interactions and assertions. The tester supplies the business rule. A recording can supply actions and candidate targets, but the current behavior may be wrong.
 
+## Drift lint and approval
+
+After import, a toast counts findings by severity. Choose **Approve test** to review the plan by step. The server also checks the generated Playwright spec by line when you submit.
+
+| Severity | Plan rules | Generated spec rules |
+| --- | --- | --- |
+| Blocker | No assertion (`plan/no-assertion`) or an empty expected value | Missing or tautological assertions, fixed delays, focused or skipped tests, or code that cannot be parsed |
+| Warning | Hardcoded data, checking the value just entered, only negative assertions, or positional locators | CSS chains, index-based selectors, XPath, or hardcoded fill data |
+| Info | Locators that depend on visible text | None |
+
+Warnings and info allow approval. For each blocker, fix the draft or check **Waive** and explain why the exception is acceptable in 10–500 characters after trimming whitespace. Keep secrets out of reasons. For example, a navigation smoke test might intentionally check only that the page opens. A waiver does not add an assertion or override plan validation.
+
+Check the review box and choose **Approve version**. If the server reports unresolved blockers, Studio replaces the checklist and requires a fresh review. Export and execution require the server’s approval token. Waivers apply only to that version and are never saved in the project. Editing the plan resets approval.
+
 ## Example
 
 A blank license number should show a validation message and leave the driver list empty. Both versions of the sample form display the same message. Only the faulty version adds a row.
