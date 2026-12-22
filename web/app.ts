@@ -1,3 +1,4 @@
+import type { EvalReport } from '../src/eval.js';
 import type { AdapterInfo } from '../src/agent-adapters.js';
 import type { InboxSummary } from '../src/inbox.js';
 import type { Plan, Step } from '../src/plan.js';
@@ -6,16 +7,16 @@ import { projectLibrary } from './projects.js';
 
 // Controls in index.html and the dialog templates below.
 function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
-    | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'example'
+    | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
-function $(id: 'add-workflow' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
+function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
 function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
 function $(id: 'visit'): HTMLElementTagNameMap['a'];
-function $(id: 'action' | 'before' | 'by' | 'container-role' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
+function $(id: 'action' | 'before' | 'by' | 'container-role' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
 function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
 function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
@@ -445,6 +446,13 @@ function sync() {
   $('replay').disabled = !approved || busy;
   $('run-local').hidden = !local;
   const screenshots = steps.some(step => step.action === 'screenshot');
+  const target = $('eval-target');
+  target.replaceChildren();
+  if (demo) target.add(new Option('Demo', 'demo'));
+  if (local) target.add(new Option('Local app', 'local'));
+  target.disabled = busy || !target.value;
+  $('eval-k').disabled = busy;
+  $('evaluate').disabled = !approved || busy || !target.value || rows.length > 0 || screenshots;
   $('delete-baselines').hidden = !approved || !screenshots;
   $('delete-baselines').disabled = busy;
   $('run-local').disabled = !approved || busy;
@@ -2155,9 +2163,44 @@ function showComparison(result, data) {
     offer('Suggest assertions with AI', () => model(data.advice)).id = 'suggest-assertions';
 }
 
-$('run-local').onclick = () => {
-  const input = { plan: plan(), token, confirm: true,
-    browser: $('run-browser').value, screenSize: $('run-screen').value };
+$('evaluate').onclick = () => {
+  if (!token || busy || $('evaluate').disabled) return;
+  if (!$('eval-k').reportValidity()) return;
+  const k = $('eval-k').valueAsNumber;
+  const target = $('eval-target').value;
+  if (target === 'local') confirmLocalRun(k);
+  if (target === 'demo') void runApplication({ plan: plan(), token, k, target });
+};
+
+function showEvalReport(result: HTMLElement, report: EvalReport) {
+  const duration = report.durationMs;
+  const lines = [
+    (report.cancelled ? 'Evaluation cancelled · ' : '') + report.attempts.length +
+      (report.attempts.length === 1 ? ' attempt' : ' attempts'),
+    report.passes + (report.passes === 1 ? ' pass' : ' passes') + ' · ' + report.failures +
+      (report.failures === 1 ? ' failure' : ' failures') + ' · Pass rate: ' + Math.round(report.passRate * 100) + '%',
+    'pass@k: ' + (report.passAtK ? 'yes' : 'no') + ' · Flaky: ' + (report.flaky ? 'yes' : 'no'),
+    duration ? 'Duration (ms): min ' + duration.min + ' · median ' + duration.median +
+      ' · max ' + duration.max + ' · mean ' + duration.mean : 'Duration unavailable',
+    'Slow attempts: ' + (report.slowAttempts.join(', ') || 'none'),
+    'HTTP errors: ' + report.httpErrors.responses + ' · Page errors: ' + report.pageErrors.total,
+    ...report.attempts.map(a => 'Attempt ' + a.attempt + ': ' + (a.passed ? 'pass' :
+      'fail · Failed step: ' + (a.failedStep ?? 'unknown') + ' · Cause: ' + (a.cause ?? 'unknown'))),
+  ];
+  result.replaceChildren(...lines.map(line => {
+    const entry = document.createElement('div');
+    entry.textContent = line;
+    return entry;
+  }));
+}
+
+$('run-local').onclick = () => confirmLocalRun();
+
+function confirmLocalRun(k?: number) {
+  const input = { plan: plan(), token, confirm: true };
+  const options = k === undefined
+    ? { browser: $('run-browser').value, screenSize: $('run-screen').value }
+    : { k, target: 'local' };
   dialog(
     'Run against this local app?',
     '<code id="run-target"></code><p>This can change application data. Use a disposable test environment. Cancelling cannot undo actions already taken.</p>' +
@@ -2165,13 +2208,15 @@ $('run-local').onclick = () => {
     'Start run',
     async () => {
       const { confirmation } = await api('/api/local-confirm', input);
+      if (busy || token !== input.token) throw new Error('Review the run again.');
       returnFocus = $('cancel-local');
-      void runApplication({ ...input, confirmation });
+      void runApplication({ ...input, ...options, confirmation });
     },
   );
   $('run-target').textContent = input.plan.url +
+    (k ? ' · Attempts: ' + k : '') +
     (input.plan.rows?.length ? ' · All ' + input.plan.rows.length + ' data rows' : '');
-};
+}
 
 $('delete-baselines').onclick = () => {
   dialog('Delete local baselines?', '<p>Remove every saved screenshot for this exact plan across all browsers, screen sizes and rows?</p>',
@@ -2303,7 +2348,7 @@ async function runApplication(input) {
   busy = true;
   sync();
   result.className = 'result';
-  result.textContent = 'Local app · Launching Chromium…';
+  result.textContent = input.k !== undefined ? 'Evaluating…' : 'Local app · Launching Chromium…';
   $('report').append(result);
   cancel.hidden = false;
   cancel.disabled = false;
@@ -2317,6 +2362,11 @@ async function runApplication(input) {
     }
   };
   try {
+    if (input.k !== undefined) {
+      const { report } = await api('/api/eval', input);
+      if (current === version) showEvalReport(result, report);
+      return;
+    }
     const data = await api('/api/local', input);
     if (current !== version) return;
     showDetails(data);
