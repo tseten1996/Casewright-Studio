@@ -150,3 +150,12 @@ test('inputs, details and summaries cannot mutate stored plans or runs', () => {
   assert.equal(item.title, sample.title);
   assert.deepEqual(item.runs, [{ passed: true }]);
 });
+
+test('approved drafts retain blocked network failures', () => {
+  const inbox = createInbox();
+  const { id } = inbox.add(sample);
+  inbox.markLoaded(id);
+  inbox.markApproved(id, digest);
+  const run = { passed: false, cause: 'blocked network request' };
+  assert.deepEqual(inbox.recordRun(id, run).runs, [run]);
+});

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { failureCause } from './failure.js';
 import type { Plan } from './plan.js';
 import { knowledgePlan } from './projects.js';
 
@@ -26,12 +25,12 @@ export type InboxItem = {
 export type InboxSummary = Omit<InboxItem, 'plan'>;
 
 // Strip extra report fields, especially diagnostics containing page text.
-const runSummary = z.object({
+export const runSummary = z.object({
   passed: z.boolean(),
   failedStep: z.int().positive().optional(),
   cause: z.enum([
-    'target not unique', 'target not found', 'assertion did not match', 'timed out', 'unknown',
-  ] satisfies ReturnType<typeof failureCause>[]).optional(),
+    'target not unique', 'target not found', 'assertion did not match', 'timed out', 'blocked network request', 'unknown',
+  ]).optional(),
   durationMs: z.number().nonnegative().optional(),
   browser: z.enum(['chromium', 'firefox', 'webkit']).optional(),
 });

@@ -7,7 +7,8 @@ import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import project from './playwright-project.cjs';
 import { destination, listFolders, saveSpec } from './spec-save.js';
-import { createInbox } from './inbox.js';
+import { z } from 'zod';
+import { createInbox, type RunSummary } from './inbox.js';
 import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
@@ -64,6 +65,7 @@ type SaveReview = {
 };
 
 type Approval = {
+  inboxId?: string,
   digest: string, missed: boolean, runs: { clean: number, failures: number, expectedFaultyFailures: number },
   result?: string, confirmation?: string, save?: SaveReview,
   replay?: { confirmation: string, before: number, id: string },
@@ -100,6 +102,19 @@ export function makeServer(
   let recording: { controller: AbortController, id: string };
   let planning = false;
   const inbox = createInbox();
+
+  function recordInboxRun(approval: Approval, result: RunSummary & { cancelled?: boolean }, browserId: string) {
+    if (!approval.inboxId || result.cancelled) return;
+    const { passed, failedStep, cause, durationMs } = result;
+    try {
+      inbox.recordRun(approval.inboxId, {
+        passed, failedStep: failedStep > 0 ? failedStep : undefined, cause, durationMs, browser: browserId,
+      });
+    } catch {
+      // An invalid summary must never interrupt the Studio report.
+    }
+  }
+
   function history() {
     projects ??= openProjects(projectFile);
     return projects.history;
@@ -206,6 +221,13 @@ export function makeServer(
         return send({ plan: item?.plan, id: item?.id, pending });
       }
       if (path === '/api/inbox/list') return send({ items: inbox.list() });
+      if (path === '/api/inbox/status') {
+        const parsed = z.strictObject({ id: z.uuid() }).safeParse(data);
+        if (!parsed.success) return fail('Choose an inbox item.');
+        const item = inbox.list().find(entry => entry.id === parsed.data.id);
+        if (!item) return fail('Unknown approval inbox item.', 404);
+        return send({ item });
+      }
       if (path === '/api/inbox/load' || path === '/api/inbox/discard') {
         const { id } = data;
         if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) fail('Choose an inbox item.');
@@ -411,9 +433,18 @@ export function makeServer(
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
         const token = randomUUID();
-        if (typeof data.recordId === 'string') history().approve(data.recordId, hash(plan));
+        const digest = hash(plan);
+        if (typeof data.recordId === 'string') history().approve(data.recordId, digest);
+        const approval: Approval = { digest, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
+        const id = z.uuid().safeParse(data.inboxId).data;
+        const item = id && inbox.get(id);
+        if (item && (item.status === 'loaded' || (item.status === 'approved' && item.digest === digest))
+            && hash(validatePlan(item.plan, { allowRedacted: true })) === digest) {
+          inbox.markApproved(id, digest);
+          approval.inboxId = id;
+        }
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
-        approvals.set(token, { digest: hash(plan), missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } });
+        approvals.set(token, approval);
         return send({ token, code });
       }
       const approval = approvals.get(data.token);
@@ -636,6 +667,7 @@ export function makeServer(
             if (reviewScreenshot(report, index, hashes[index])) return sendRun(result, viewport);
             recordRun(report);
           }
+          if (!result.cancelled) for (const report of reports) recordInboxRun(approval, report, 'chromium');
           approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
           if (reports.some(report => !report.passed)) result.history = await lookupHistory(false);
           return sendRun(result, viewport);
@@ -704,7 +736,8 @@ export function makeServer(
           approval.missed = false;
           const comparison: Comparison = await compareBuilds(plan, base, async (plan, base, faulty) => {
             const result = await (comparisonRunner ?? runDemo)(plan, base, faulty, traces, data.browser, viewport, hashes);
-            reviewScreenshot(result, 0, hashes);
+            const waiting = reviewScreenshot(result, 0, hashes);
+            if (!faulty && !waiting) recordInboxRun(approval, result, data.browser ?? 'chromium');
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result);
           });
@@ -721,6 +754,7 @@ export function makeServer(
         if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
         recordRun(result);
         if (!faulty) {
+          recordInboxRun(approval, result, data.browser ?? 'chromium');
           result.suggestions = suggestedChecks(plan, result);
           approval.suggestions = result.suggestions;
         }
