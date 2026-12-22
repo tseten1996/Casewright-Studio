@@ -22,6 +22,34 @@ async function download(page, button) {
   return readFile(await file.path(), 'utf8');
 }
 
+test('approval waits for import and keeps the review checkbox after the dialog closes', async ({ page }) => {
+  await page.goto('/');
+  const button = page.locator('#approve');
+  await expect(button).toBeEnabled();
+
+  // Hold the import while the previous draft still has a valid preview.
+  const release = Promise.withResolvers();
+  await page.route('**/api/preview', async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.locator('#open').click();
+  await page.locator('#source').fill(JSON.stringify({
+    title: 'Check labels', url: '/demo', steps: [{ action: 'accessibility' }],
+  }));
+  const importing = page.waitForRequest('**/api/preview');
+  await page.locator('#submit').click();
+  await importing;
+  const disabledDuringImport = await button.isDisabled();
+  release.resolve();
+  await button.click();
+  const reviewed = page.locator('#reviewed');
+  await expect(reviewed).toBeVisible();
+  await reviewed.check();
+  await expect(reviewed).toBeChecked();
+  expect(disabledDuringImport).toBe(true);
+});
+
 test('step history restores edits, moves and deletions without restoring approval', async ({ page }) => {
   await page.goto('/');
   const undo = page.getByRole('button', { name: 'Undo', exact: true });
