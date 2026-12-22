@@ -116,6 +116,29 @@ See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
 Choose **Download trace** in a demo or local app report to inspect the run in Playwright Trace Viewer. Studio keeps the [10 most recent traces locally](docs/runner.md#local-files-and-data). They can include screenshots and network data. Use synthetic data only.
 
+## Open Studio from your phone (Tailscale)
+
+Studio has no authentication. Anyone who can reach the URL can control the workspace. First restrict access to your own devices with tailnet ACLs or grants. Never use Tailscale Funnel or a public tunnel.
+
+On the Mac, replace the example hostname with your Mac’s full Tailscale name. Use one lowercase HTTPS origin without a trailing slash, path, query, credentials or explicit `:443`. Check that Studio prints **Trusted origin** at startup.
+
+```sh
+PORT=4317 CASEWRIGHT_TRUSTED_ORIGIN=https://mac.tailnet.ts.net npm start
+```
+
+In another terminal, check for existing Serve routes before assigning the HTTPS endpoint to Studio.
+
+```sh
+tailscale serve status
+tailscale serve --bg 4317
+tailscale serve status
+lsof -nP -iTCP:4317 -sTCP:LISTEN
+```
+
+Verify **tailnet only** and a Studio listener on `127.0.0.1:4317` only. With Tailscale on, open the printed HTTPS URL on your phone. The Mac can still use `http://127.0.0.1:4317`. Recorder, picker and replay windows open on the Mac. Exports keep the loopback `baseURL`.
+
+Run `tailscale serve reset` to clear **all** Serve routes on this Mac. Restart Studio without `CASEWRIGHT_TRUSTED_ORIGIN` to disable proxy access.
+
 ## Run against your own local app
 
 Start a trusted, disposable test build on a separate port. If it listens on `127.0.0.1:3000`, launch Studio like this in a POSIX shell.

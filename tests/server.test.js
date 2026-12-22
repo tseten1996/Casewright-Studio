@@ -7,6 +7,7 @@ import { renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
+import { trustedOrigin } from '../src/trusted-origin.js';
 import { makeServer } from '../src/server.js';
 
 // Use a fresh loopback port and approval store per test. Model calls stay disabled
@@ -14,9 +15,9 @@ import { makeServer } from '../src/server.js';
 /**
  * @param {import('node:test').TestContext} t
  * @param {string} [target]
- * @param {{runner?: Parameters<typeof makeServer>[2], provider?: object, launch?: Parameters<typeof makeServer>[3], recordingsDir?: string, agent?: boolean}} [options]
+ * @param {{runner?: Parameters<typeof makeServer>[2], provider?: object, launch?: Parameters<typeof makeServer>[3], recordingsDir?: string, trusted?: string, agent?: boolean}} [options]
  */
-async function workspace(t, target, { runner, provider, launch, recordingsDir, agent = false } = {}) {
+async function workspace(t, target, { runner, provider, launch, recordingsDir, trusted, agent = false } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
   delete process.env.MODEL_BASE_URL;
@@ -41,10 +42,12 @@ async function workspace(t, target, { runner, provider, launch, recordingsDir, a
     assert.equal(outbound.mock.callCount(), provider ? 1 : 0);
   });
 
-  const server = makeServer(':memory:', target, runner, launch, recordingsDir).listen(0, '127.0.0.1');
+  const server = makeServer(':memory:', target, runner, launch, recordingsDir, undefined, trusted).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+  const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+  if (trusted) assert.equal(address.address, '127.0.0.1');
+  const port = address.port;
   const origin = 'http://127.0.0.1:' + port;
 
   // node:http lets the Host header vary without changing the connection target.
@@ -64,6 +67,7 @@ async function workspace(t, target, { runner, provider, launch, recordingsDir, a
     assert.equal(res.statusCode, expected, method + ' ' + path);
     assert.equal(res.headers['cache-control'], 'no-store');
     assert.equal(res.headers['cross-origin-resource-policy'], 'same-origin');
+    if (expected === 200 && (path === '/' || path === '/app.js')) return text.join('');
     assert.match(res.headers['content-type'], /^application\/json/);
     const result = JSON.parse(text.join(''));
     if (expected >= 400) assert.equal(typeof result.error, 'string');
@@ -1258,4 +1262,73 @@ test('OpenAI proposals require provider-specific consent and record only validat
   assert.deepEqual(request.tools, []);
   assert.equal(request.modelSettings.store, false);
   await post('/api/run', { plan: draft.plan, token }, 403);
+});
+
+const proxyHost = 'mac.tailnet.ts.net';
+const trusted = 'https://' + proxyHost;
+const proxyHeaders = { host: proxyHost, origin: trusted };
+const importBody = { source: 'await page.goto("/demo");' };
+
+test('trusted origin is ignored unless configured', async t => {
+  const { get } = await workspace(t);
+  await get('/api/info', 403, { host: proxyHost });
+});
+
+test('invalid trusted origin leaves Studio loopback-only', async t => {
+  const { get } = await workspace(t, undefined, { trusted: trustedOrigin(trusted + '/') });
+  await get('/api/info', 403, { host: proxyHost });
+  await get('/api/info');
+});
+
+test('trusted origin accepts its exact host and origin while loopback keeps working', async t => {
+  const { get, post } = await workspace(t, undefined, { trusted });
+  for (const headers of [{ host: proxyHost }, {}]) {
+    await get('/api/info', 200, headers);
+    assert.ok(await get('/', 200, headers));
+    assert.ok(await get('/app.js', 200, headers));
+  }
+  await post('/api/import', importBody, 200, proxyHeaders);
+  await post('/api/import', importBody);
+});
+
+test('trusted origin rejects mismatched, forwarded and foreign headers', async t => {
+  const { get, post, origin } = await workspace(t, undefined, { trusted });
+  const forwarded = { host: 'evil.test', 'x-forwarded-host': proxyHost, origin: trusted };
+  await get('/api/info', 403, forwarded);
+  for (const headers of [
+    { host: proxyHost, origin }, { origin: trusted },
+    { host: proxyHost, origin: 'http://' + proxyHost },
+    { host: proxyHost, origin: 'https://evil.test' },
+    { ...proxyHeaders, host: proxyHost + ':444' }, forwarded,
+    { ...proxyHeaders, origin: null }, { ...proxyHeaders, 'x-casewright': null },
+    { ...proxyHeaders, 'content-type': 'text/plain' },
+  ]) await post('/api/import', importBody, 403, headers);
+});
+
+test('trace downloads accept only same-origin requests from the matching host', async t => {
+  const { get, origin } = await workspace(t, undefined, { trusted });
+  const path = '/api/traces/missing.zip';
+  await get(path, 404, { ...proxyHeaders, 'sec-fetch-site': 'same-origin' });
+  await get(path, 404, { host: proxyHost });
+  for (const headers of [
+    { origin: 'https://evil.test' }, { origin },
+    { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' },
+  ]) await get(path, 403, { host: proxyHost, ...headers });
+});
+
+test('demo replay confirmation and exported baseURL stay on loopback through the trusted origin', async t => {
+  const { get, post, origin } = await workspace(t, undefined, { trusted });
+  const info = await get('/api/info', 200, proxyHeaders);
+  assert.equal(info.studioOrigin, origin);
+  const plan = await get('/sample.json', 200, proxyHeaders);
+  const { token } = await post('/api/approve', { plan, reviewed: true }, 200, proxyHeaders);
+  const input = { plan, token, before: 2, confirm: true, id: crypto.randomUUID() };
+  await post('/api/replay-confirm', { ...input, destination: trusted + '/demo' }, 403, proxyHeaders);
+  await post('/api/replay-confirm', { ...input, destination: origin + '/demo' }, 200, proxyHeaders);
+
+  const folder = await temporaryFolder(t);
+  const { confirmation } = await post('/api/spec-path', { plan, token, folder }, 200, proxyHeaders);
+  await post('/api/save-spec', { plan, token, confirmation, confirm: true, createProject: true }, 200, proxyHeaders);
+  const config = await readFile(join(folder, 'playwright.config.ts'), 'utf8');
+  assert.ok(config.includes(`baseURL: ${JSON.stringify(origin)}`));
 });

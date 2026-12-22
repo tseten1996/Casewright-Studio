@@ -1,6 +1,8 @@
 # Local use and responsible reporting
 
-Casewright Studio is a single-user development tool. Keep the server bound to `127.0.0.1`. Do not publish it through a tunnel, proxy or shared host. Local processes and other software with access to this account are inside the trust boundary. The review token links an action to a plan revision and does not authenticate a person.
+Casewright Studio is a single-user development tool. Keep the server bound to `127.0.0.1`. Local processes and other software with access to this account are inside the trust boundary. The review token links an action to a plan revision and does not authenticate a person.
+
+The only supported remote access is through one private HTTPS proxy you control, such as `tailscale serve`, named in `CASEWRIGHT_TRUSTED_ORIGIN`. Never use `tailscale funnel` or any public tunnel. Studio has no authentication. Anyone who can reach that URL can drive the workspace. Restrict access to your own devices with tailnet ACLs or grants before enabling Serve. Turn it off with `tailscale serve reset` (this clears all Serve routes on the device).
 
 ## Before recording or exporting
 

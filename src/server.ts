@@ -12,6 +12,7 @@ import { destination, listFolders, saveSpec } from './spec-save.js';
 import { z } from 'zod';
 import { createInbox, type RunSummary } from './inbox.js';
 import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
+import { trustedOrigin } from './trusted-origin.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { mockProvider } from './mock-provider.js';
 import { proposeHeal } from './self-heal.js';
@@ -130,8 +131,11 @@ type DemoResult = WithHistory<ReturnType<typeof runDemo>> & { suggestions?: Retu
 export function makeServer(
   projectFile?: string, configuredOrigin?: string, comparisonRunner?: ComparisonRunner,
   launchRecorder?: Parameters<typeof record>[1], recordingsDir?: string, replayRunner = replayLocal,
-  evalRunners: { demo?: typeof runDemo; local?: typeof runLocal } = {},
+  trustedOriginOrRunners: string | { demo?: typeof runDemo; local?: typeof runLocal } = '',
 ) {
+  const evalRunners = typeof trustedOriginOrRunners === 'string' ? {} : trustedOriginOrRunners;
+  const trustedOrigin = typeof trustedOriginOrRunners === 'string' ? trustedOriginOrRunners : '';
+  const trustedHost = trustedOrigin && new URL(trustedOrigin).host;
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
@@ -185,6 +189,8 @@ export function makeServer(
     if (!address) return res.end();
     const host = '127.0.0.1:' + address.port;
     const base = 'http://' + host;
+    const self = req.headers.host === host ? base :
+      trustedOrigin && req.headers.host === trustedHost ? trustedOrigin : '';
     const path = req.url;
     let revisionConsumed = false;
     const target = localOrigin(configuredOrigin, base);
@@ -203,11 +209,11 @@ export function makeServer(
       res.end(type === 'application/json' ? JSON.stringify(value) : value);
     };
     try {
-      if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
+      if (!self) fail('Use the exact address printed at startup.', 403);
       if (req.method === 'GET') {
-        if (path === '/api/info') return send({ roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
+        if (path === '/api/info') return send({ studioOrigin: base, roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
         if (path.startsWith('/api/traces/')) {
-          if ((req.headers.origin && req.headers.origin !== base) ||
+          if ((req.headers.origin && req.headers.origin !== self) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
             fail('Use the run report to download traces.', 403);
           const snapshots = path.endsWith('/snapshots');
@@ -237,7 +243,7 @@ export function makeServer(
       }
       if (req.method !== 'POST') fail('Method not allowed.', 405);
       if (
-        req.headers.origin !== base ||
+        req.headers.origin !== self ||
         req.headers['x-casewright'] !== 'studio' ||
         req.headers['content-type']?.split(';')[0] !== 'application/json'
       )
@@ -909,7 +915,9 @@ export function makeServer(
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 4317);
-  const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN);
+  const trusted = trustedOrigin(process.env.CASEWRIGHT_TRUSTED_ORIGIN);
+  const server = makeServer(process.env.CASEWRIGHT_DB || undefined, process.env.CASEWRIGHT_APP_ORIGIN,
+    undefined, undefined, undefined, undefined, trusted);
   process.once('SIGTERM', () => server.close());
   server.on('error', (err) => {
     console.error(
@@ -920,6 +928,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1;
   });
   server.listen(port, '127.0.0.1', () => {
+    if (process.env.CASEWRIGHT_TRUSTED_ORIGIN !== undefined) {
+      if (trusted) console.log('Trusted origin   ' + trusted);
+      else console.warn('Trusted origin ignored. Use exactly https://HOST (no path, slash, query or credentials). Studio stays loopback-only.');
+    }
     if (process.env.CASEWRIGHT_APP_ORIGIN) {
       const target = localOrigin(process.env.CASEWRIGHT_APP_ORIGIN, 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port);
       console.log(target ? 'Local test application   ' + target :
