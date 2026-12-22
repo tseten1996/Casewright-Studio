@@ -1,3 +1,8 @@
+import { traceSkipReason } from './sensitive.js';
+import { buildProof } from './proof.js';
+import { emptyReport, mergeReports, scrubText, secretsFromEnv } from './scrubber.js';
+import { scrubTraceZip, type TraceScrubResult } from './trace-scrub.js';
+import { proofArchive, proofFiles, proofStore, shortRedactor } from './proof-store.js';
 import { guardPlan, type GuardReport } from './assertion-guard.js';
 import { isDeepStrictEqual } from 'node:util';
 import { browserLabel, runViewport } from './browsers.js';
@@ -110,11 +115,12 @@ function comparePlans(before: Plan, after: Plan): GuardReport {
 
 type Approval = {
   plan: Plan,
-  guard?: { baselineDigest: string; reportDigest: string },
+  guard?: { baselineDigest: string; reportDigest: string; signOffs: number },
   waivers?: LintWaiver[],
   inboxId?: string,
   digest: string, missed: boolean, runs: { clean: number, failures: number, expectedFaultyFailures: number },
   result?: string, confirmation?: string, save?: SaveReview,
+  proofConfirmation?: string,
   replay?: { confirmation: string, before: number, id: string },
   issue?: Awaited<ReturnType<typeof githubHistory>>['issue'],
   savedWorkflow?: { id: string, version: number }, suggestions?: ReturnType<typeof suggestedChecks>,
@@ -139,6 +145,7 @@ export function makeServer(
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
   const traces = traceStore(temporary);
+  const proofs = proofStore(temporary);
   let projects: ReturnType<typeof openProjects>;
   // The latest comparison can produce a candidate for each build.
   const pendingBaselines = new Map();
@@ -212,6 +219,21 @@ export function makeServer(
       if (!self) fail('Use the exact address printed at startup.', 403);
       if (req.method === 'GET') {
         if (path === '/api/info') return send({ studioOrigin: base, roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
+        if (path.startsWith('/api/proof/')) {
+          if ((req.headers.origin && req.headers.origin !== self) ||
+              (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
+            fail('Download proof from Studio.', 403);
+          const [, , , id, ...parts] = path.split('/');
+          const file = parts.join('/');
+          const stream = await proofs.read(id, file);
+          if (!stream) fail('Proof unavailable or expired.', 404);
+          res.writeHead(200, {
+            'Content-Type': file.endsWith('.json') ? 'application/json' : file.endsWith('.zip') ? 'application/zip'
+              : file.endsWith('.md') ? 'text/markdown' : file.endsWith('.png') ? 'image/png' : 'image/jpeg',
+            'Content-Disposition': 'attachment; filename="' + parts.at(-1) + '"',
+          });
+          return await pipeline(stream, res);
+        }
         if (path.startsWith('/api/traces/')) {
           if ((req.headers.origin && req.headers.origin !== self) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
@@ -483,10 +505,11 @@ export function makeServer(
           planning = false;
         }
       }
-      if (!['/api/guard', '/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (path === '/api/proof/list') return send(await proofs.list());
+      if (!['/api/guard', '/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/proof', '/api/proof-confirm', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/guard', '/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
-        '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
+        '/api/replay-confirm', '/api/replay', '/api/proof', '/api/proof-confirm', '/api/local-confirm', '/api/local'].includes(path);
       let plan: Plan;
       let code: string;
       try {
@@ -535,7 +558,10 @@ export function makeServer(
         const digest = hash(plan);
         if (typeof data.recordId === 'string') history().approve(data.recordId, digest);
         const approval: Approval = { plan, digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
-        if (guard) approval.guard = { baselineDigest: baseline.digest, reportDigest: guard.digest };
+        if (guard) approval.guard = {
+          baselineDigest: baseline.digest, reportDigest: guard.digest,
+          signOffs: guard.findings.filter(finding => finding.severity === 'weakening').length,
+        };
         const id = z.uuid().safeParse(data.inboxId).data;
         const item = id && inbox.get(id);
         if (item && (item.status === 'loaded' || (item.status === 'approved' && item.digest === digest))
@@ -550,6 +576,86 @@ export function makeServer(
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
       const snapshots = plan.steps.filter(step => step.action === 'screenshot');
+      if (path === '/api/proof-confirm' || path === '/api/proof') {
+        if (traceSkipReason(plan)) fail('Proof packs need a trace. Remove sensitive data first.');
+        if (plan.rows) fail('Proof packs need a single trace. Choose a plan without data rows.');
+        const local = target && (plan.url === target || plan.url.startsWith(target + '/'));
+        if (local) checkTarget(plan, target);
+        const destination = local ? target : base + '/demo';
+        if (path === '/api/proof-confirm') {
+          approval.proofConfirmation = randomUUID();
+          return send({ confirmation: approval.proofConfirmation, target: destination,
+            planDigest: approval.digest, files: [...proofFiles, 'screenshots/'] });
+        }
+        if (!approval.proofConfirmation || data.confirmation !== approval.proofConfirmation)
+          fail('Confirm this proof request again.', 403);
+        if (running) fail('A test is already running.', 409);
+        delete approval.proofConfirmation;
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        const secrets = secretsFromEnv(data.scrubEnv === undefined ? [] : data.scrubEnv);
+        const fills = plan.steps.flatMap(step => step.action === 'fill' ? [step.value] : []);
+        const extra = emptyReport();
+        const clean = shortRedactor(fills, secrets, extra);
+        const title = scrubText(String(clean ? clean('title', plan.title) : plan.title), extra, { secrets });
+        const viewport = runViewport('desktop');
+        const hashes = baselines(0);
+        const staging = mkdtempSync(join(tmpdir(), 'casewright-proof-'));
+        const archive = join(staging, 'trace.zip');
+        let cleaned: TraceScrubResult;
+        const capture = {
+          async save(source: string) {
+            if (controller.signal.aborted) throw new Error('Proof cancelled.');
+            cleaned = await scrubTraceZip(source, archive, { secrets: [...secrets, ...fills], collectImages: 10 });
+            return 'trace.zip';
+          },
+        };
+        running = true;
+        active = { controller, token: data.token };
+        res.once('close', cancel);
+        try {
+          const result = local
+            ? await (evalRunners.local ?? runLocal)(plan, target, controller.signal, undefined, capture, viewport, [hashes])
+            : await (evalRunners.demo ?? runDemo)({ ...plan, url: '/demo' }, base, false, capture, 'chromium', viewport, hashes);
+          if (controller.signal.aborted) fail('Proof cancelled.');
+          if (!cleaned) fail('Proof packs need a trace. No scrubbed trace was available.');
+          const images = new Map<string, Buffer>();
+          for (const image of cleaned.images) {
+            if (!/\.(png|jpe?g)$/i.test(image.path)) continue;
+            const ext = /\.png$/i.test(image.path) ? 'png' : 'jpeg';
+            const path = 'screenshots/' + String(images.size + 1).padStart(2, '0') + '.' + ext;
+            images.set(path, image.data);
+            extra.flagged.push({ path, reason: 'screenshot' });
+          }
+          const trace = await proofArchive(archive, clean);
+          if (controller.signal.aborted) fail('Proof cancelled.');
+          const scrub = mergeReports(cleaned.report, extra);
+          const { verdict, markdown } = buildProof({
+            title, planDigest: approval.digest, target: destination, createdAt: new Date().toISOString(),
+            run: { ...result, browser: browserLabel('chromium'), failedStep: result.failedStep > 0 ? result.failedStep : undefined },
+            scrub, files: [...proofFiles, ...images.keys()],
+            guardSignOff: approval.guard?.signOffs, lintWaivers: approval.waivers?.length,
+          });
+          const { id, dir } = await proofs.create();
+          try {
+            await proofs.write(id, 'trace.zip', trace);
+            for (const [file, bytes] of images) await proofs.write(id, file, bytes);
+            await proofs.write(id, 'summary.md', markdown);
+            await proofs.write(id, 'scrub-report.json', JSON.stringify(scrub));
+            await proofs.write(id, 'verdict.json', JSON.stringify(verdict));
+            if (controller.signal.aborted) fail('Proof cancelled.');
+          } catch (error) {
+            rmSync(dir, { recursive: true, force: true });
+            throw error;
+          }
+          return send({ id, verdict, markdown, scrub });
+        } finally {
+          res.off('close', cancel);
+          active = undefined;
+          running = false;
+          rmSync(staging, { recursive: true, force: true });
+        }
+      }
       function requireLocalTarget() {
         if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
           fail('Confirm the configured local application before running.', 403);
