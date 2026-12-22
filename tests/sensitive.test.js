@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { browserEnvironment, traceSkipReason } from '../src/sensitive.js';
+import { browserEnvironment, checkSecret, traceSkipReason } from '../src/sensitive.js';
 import sample from '../examples/sample.json' with { type: 'json' };
 
 test('trace screening covers the whole plan without echoing flagged text', () => {
@@ -26,4 +26,16 @@ test('browser launches omit server credentials without changing the server envir
     CASEWRIGHT_GITHUB_TOKEN: 'github',
   });
   assert.deepEqual(browserEnvironment(env), { PATH: '/bin' });
+});
+
+test('Composio credentials stay out of browsers and summaries', t => {
+  const previous = process.env.COMPOSIO_API_KEY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = previous;
+  });
+  const key = 'synthetic-composio-key';
+  process.env.COMPOSIO_API_KEY = key;
+  assert.deepEqual(browserEnvironment({ COMPOSIO_API_KEY: 'x', composio_api_key: 'y', PATH: '/bin' }), { PATH: '/bin' });
+  assert.throws(() => checkSecret('Summary', 'see ' + key), { status: 400 });
 });
