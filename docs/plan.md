@@ -16,6 +16,14 @@ Warnings and info allow approval. For each blocker, fix the draft or check **Wai
 
 Check the review box and choose **Approve version**. If the server reports unresolved blockers, Studio replaces the checklist and requires a fresh review. Export and execution require the server’s approval token. Waivers apply only to that version and are never saved in the project. Editing the plan resets approval.
 
+### Comparing drafts with the last approval
+
+Studio keeps the last approved version as a baseline in the current tab. Edits and inbox drafts keep that baseline until you approve a replacement. **New**, **Import** and opening another project clear it.
+
+With a baseline, **Open as draft** in the Approval Inbox shows **Baseline** and **Proposed** side by side. Cancel to keep the editor unchanged, or choose **Load draft** to review and edit the proposal. Without a baseline, the usual draft flow applies.
+
+**Approve test** compares the current draft again. A renamed button can show **Changed step** without requiring extra consent. Review each **Weakened** row. The review checkbox explicitly states how many weakened or removed assertions you accept. **Approve version** stays disabled until you check it and resolve any lint blockers. The server verifies that sign-off matches this comparison before allowing export or execution.
+
 ## Example
 
 A blank license number should show a validation message and leave the driver list empty. Both versions of the sample form display the same message. Only the faulty version adds a row.
