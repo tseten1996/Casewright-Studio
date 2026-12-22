@@ -1,3 +1,4 @@
+import { guardPlan, type GuardReport } from './assertion-guard.js';
 import { isDeepStrictEqual } from 'node:util';
 import { browserLabel, runViewport } from './browsers.js';
 import { type LintFinding, type LintWaiver, lintPlan, lintSpec, unresolvedBlockers } from './drift-lint.js';
@@ -27,7 +28,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { type Plan, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
+import { type Plan, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './eval.js';
 import { runDemo } from './runner.js';
@@ -79,7 +80,36 @@ function acceptedWaivers(lint: LintFinding[], submitted: unknown = []): LintWaiv
   return accepted;
 }
 
+function comparePlans(before: Plan, after: Plan): GuardReport {
+  if (isAssertion(before.steps.at(-1)) && isAssertion(after.steps.at(-1))) return guardPlan(before, after);
+
+  // Lint waivers permit assertion-free drafts. Give the guard a unique terminal
+  // check only where required, then exclude it from the review and its digest.
+  const names = new Set([...before.steps, ...after.steps].map(step => step.locator?.name));
+  let name = 'draft-end';
+  while (names.has(name)) name += '-';
+  function checked(plan: Plan, action: string) {
+    if (isAssertion(plan.steps.at(-1))) return plan;
+    return { ...plan, steps: [...plan.steps, { action, locator: { by: 'text', name } }] };
+  }
+  const compare = (action: string) => guardPlan(checked(before, action), checked(after, action));
+  let report = compare('visible');
+  // The diff may pair a replacement with the same action. Change the marker
+  // so filtering it out never hides a real assertion on the opposite side.
+  if (report.rows.some(row => row.kind === 'changed' &&
+      (row.baseline?.index === before.steps.length || row.proposed?.index === after.steps.length)))
+    report = compare('hidden');
+  const real = ({ baseline, proposed }: GuardReport['rows'][number] | GuardReport['findings'][number]) =>
+    baseline?.index !== before.steps.length && proposed?.index !== after.steps.length;
+  const rows = report.rows.filter(real);
+  const findings = report.findings.filter(f => f.kind === 'removed-row' || real(f));
+  return { rows, findings, weakening: findings.some(f => f.severity === 'weakening'),
+    digest: hash([hash(before), hash(after), findings]) };
+}
+
 type Approval = {
+  plan: Plan,
+  guard?: { baselineDigest: string; reportDigest: string },
   waivers?: LintWaiver[],
   inboxId?: string,
   digest: string, missed: boolean, runs: { clean: number, failures: number, expectedFaultyFailures: number },
@@ -447,9 +477,9 @@ export function makeServer(
           planning = false;
         }
       }
-      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/guard', '/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
-      const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
+      const allowRedacted = ['/api/guard', '/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
       let plan: Plan;
       let code: string;
@@ -457,7 +487,7 @@ export function makeServer(
         plan = validatePlan(data.plan, { allowRedacted });
         code = compilePlan(plan, { allowRedacted });
       } catch (error) {
-        if (path !== '/api/approve' && path !== '/api/preview') throw error;
+        if (path !== '/api/guard' && path !== '/api/approve' && path !== '/api/preview') throw error;
         if (!lintPlan(data.plan).some(f => f.rule === 'plan/no-assertion')) throw error;
         // The compiler requires a final assertion. Remove the temporary URL check
         // from every compiled row and the normalized plan before hashing or export.
@@ -471,21 +501,35 @@ export function makeServer(
         plan.steps.pop();
         if (path === '/api/preview' && approvals.get(data.token)?.digest !== hash(plan)) throw error;
       }
+      if (path === '/api/guard') {
+        const baseline = approvals.get(data.baseline?.token);
+        if (!baseline) fail('Approve the baseline version first.', 404);
+        return send(comparePlans(baseline.plan, plan));
+      }
       if (path === '/api/preview') return send(data.importing === true ? { plan } : { code });
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
+        if (data.acceptWeakening !== undefined &&
+            (typeof data.acceptWeakening !== 'string' || !/^[a-f0-9]{64}$/i.test(data.acceptWeakening)))
+          fail('Expected a 64-character hexadecimal weakening digest.');
         const lint = [...lintPlan(plan), ...lintSpec(code)];
         const waivers = acceptedWaivers(lint, data.waivers);
         // Each generated row repeats the same missing assertion. Require the
         // plan waiver for that omission and keep the full report for review.
         const missing = lint.find(f => f.rule === 'plan/no-assertion');
         const pending = unresolvedBlockers(lint, waivers);
-        if (pending.some(f => !missing || f.rule !== 'spec/no-assertion'))
-          return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
+        const blocked = pending.some(f => !missing || f.rule !== 'spec/no-assertion');
+        const baseline = approvals.get(data.baseline?.token);
+        if (data.baseline !== undefined && !baseline) fail('Approve the baseline version first.', 409);
+        const guard = baseline && comparePlans(baseline.plan, plan);
+        if (guard?.weakening && data.acceptWeakening !== guard.digest)
+          return send({ error: 'Sign off on weakened assertions before approval.', guard, lint: blocked ? lint : undefined }, 409);
+        if (blocked) return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
         const token = randomUUID();
         const digest = hash(plan);
         if (typeof data.recordId === 'string') history().approve(data.recordId, digest);
-        const approval: Approval = { digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
+        const approval: Approval = { plan, digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
+        if (guard) approval.guard = { baselineDigest: baseline.digest, reportDigest: guard.digest };
         const id = z.uuid().safeParse(data.inboxId).data;
         const item = id && inbox.get(id);
         if (item && (item.status === 'loaded' || (item.status === 'approved' && item.digest === digest))
