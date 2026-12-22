@@ -11,6 +11,9 @@ import { z } from 'zod';
 import { createInbox, type RunSummary } from './inbox.js';
 import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
+import { mockProvider } from './mock-provider.js';
+import { proposeHeal } from './self-heal.js';
+import { createProvider, listAdapters } from './agent-adapters.js';
 import { readSnapshots } from './snapshots.js';
 import { traceLimit, traceStore } from './traces.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -95,6 +98,7 @@ export function makeServer(
   const approvals = new Map<string, Approval>();
   const commits = new Map<string, Awaited<ReturnType<typeof reviewCommit>>>();
   const savedReviews = new Map<string, SaveReview>();
+  const adapters = listAdapters();
   const repairs = new Map();
   let running = false;
   let active: { controller: AbortController, token: string };
@@ -158,7 +162,7 @@ export function makeServer(
     try {
       if (req.headers.host !== host) fail('Use the exact 127.0.0.1 address printed at startup.', 403);
       if (req.method === 'GET') {
-        if (path === '/api/info') return send({ roles, provider: modelInfo(), target, agentProvider });
+        if (path === '/api/info') return send({ roles, provider: modelInfo(), target, agentProvider, adapters: await adapters });
         if (path.startsWith('/api/traces/')) {
           if ((req.headers.origin && req.headers.origin !== base) ||
               (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))
@@ -423,7 +427,7 @@ export function makeServer(
           planning = false;
         }
       }
-      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/heal', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
@@ -583,6 +587,32 @@ export function makeServer(
           res.off('close', disconnect);
           recording = undefined;
           running = false;
+        }
+      }
+      if (path === '/api/heal') {
+        const repair = repairs.get(data.trace);
+        if (repair?.approval !== approval) fail('Choose a missing target from this approved run.', 403);
+        const adapter = (await adapters).find(item => item.id === data.adapter);
+        if (!adapter) fail('Unknown agent adapter.');
+        if (!adapter.available) fail('Agent adapter unavailable.');
+        if (adapter.remote && data.consent !== true) fail('Review the agent request first.', 403);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          // The registry mock defaults to a check proposal. Repairs use the first ranked candidate.
+          const provider = adapter.id === 'mock' ? mockProvider({ choice: 0 }) : await createProvider(adapter.id);
+          const stream = await traces.download(data.trace).catch(() => undefined);
+          const pair = stream && await readSnapshots(stream).catch(() => undefined);
+          if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
+          return send(await proposeHeal({
+            plan, failedStep: repair.stepIndex + 1, cause: 'target not found', candidates: pair.candidates,
+          }, provider, controller.signal, {
+            record: (kind, proposal, accepted, draft) =>
+              history().record(adapter.id, kind, proposal, accepted, draft && hash(draft)),
+          }));
+        } finally {
+          res.off('close', cancel);
         }
       }
       if (path === '/api/repair') {
