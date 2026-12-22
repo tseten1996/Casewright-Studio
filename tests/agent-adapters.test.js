@@ -29,12 +29,14 @@ test('OpenAI requires both explicit selection and a nonblank key', async () => {
   assert.equal(typeof (await createProvider('openai', { env: configured })).propose, 'function');
 });
 
-test('installed SDKs alone cannot enable unfinished adapters', async () => {
+test('installed SDKs alone cannot enable optional adapters', async () => {
   const loaded = [];
   const options = { env: configured, load: async specifier => { loaded.push(specifier); return {}; } };
   const adapters = await listAdapters(options);
-  assert.deepEqual(loaded, ['@anthropic-ai/claude-agent-sdk', '@github/copilot-sdk']);
+  assert.deepEqual(loaded, []);
   for (const id of ['claude', 'copilot']) {
+    assert.equal(adapters.find(a => a.id === id).reason,
+      id === 'claude' ? 'Claude is not configured.' : 'GitHub Copilot is not configured.');
     assert.equal(adapters.find(a => a.id === id).available, false);
     await assert.rejects(createProvider(id, options), { message: 'Agent adapter unavailable.' });
   }
