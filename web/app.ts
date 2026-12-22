@@ -530,7 +530,7 @@ $('inbox').onclick = () => {
     try {
       const { item } = await api('/api/inbox/load', { id });
       if (!status.isConnected || !$('dialog').open) return false;
-      load(item.plan, '', ['Proposed by an agent. Review every step before approval.']);
+      loadInboxDraft(item);
       toast('Opened as draft.');
     } catch (error) {
       status.textContent = error.message;
@@ -871,7 +871,15 @@ function currentNotes() {
   return $('notes').hidden ? '' : $('notes').textContent;
 }
 
+let inboxId = '';
+
+function loadInboxDraft({ plan, id }: { plan: Plan, id: string }) {
+  load(plan, '', ['Proposed by an agent. Review every step before approval.']);
+  inboxId = id;
+}
+
 function load(data: Plan, requirement = '', notes = [], keepProject = false) {
+  inboxId = '';
   if (!keepProject) {
     workflowId = undefined;
     workflowSummary = '';
@@ -1860,7 +1868,7 @@ $('approve').onclick = () =>
     async () => {
       await decisions;
       const proposal = steps.find(step => draftRecords.has(step));
-      const data = await api('/api/approve', { plan: plan(), reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id });
+      const data = await api('/api/approve', { plan: plan(), inboxId: inboxId || undefined, reviewed: $('reviewed').checked, recordId: draftRecords.get(proposal)?.id });
       draftRecords.delete(proposal);
       returnFocus = $('export');
       token = data.token;
@@ -2370,7 +2378,7 @@ async function run(faulty, compare = false) {
 }
 
 // Keep a claimed proposal in this tab if a dialog or run started during the request.
-let pendingProposal;
+let pendingProposal: { plan: Plan, id: string } | undefined;
 function editorAvailable() {
   return !document.hidden && !busy && !submitting && !$('dialog').open &&
     !$('record-status').classList.contains('active');
@@ -2380,14 +2388,14 @@ async function checkProposals() {
   try {
     if (!editorAvailable()) return;
     if (!pendingProposal) {
-      const { plan, pending } = await api('/api/proposals/take', {});
+      const { plan, id, pending } = await api('/api/proposals/take', {});
       $('inbox-count').textContent = String(pending);
-      pendingProposal = plan;
+      if (plan) pendingProposal = { plan, id };
     }
     if (!pendingProposal || !editorAvailable()) return;
     const draft = pendingProposal;
     pendingProposal = undefined;
-    const open = () => load(draft, '', ['Proposed by an agent. Review every step before approval.']);
+    const open = () => loadInboxDraft(draft);
     if (library.dirty()) confirmDraft(open);
     else open();
   } catch {

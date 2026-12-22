@@ -16,11 +16,20 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
   const inboxId = crypto.randomUUID();
   /** @type {{status: number, body: object}} */
   let reply = { status: 202, body: { queued: true, id: inboxId } };
+  const entry = { id: inboxId, created: new Date().toISOString(), source: 'mcp', status: 'approved', title: plan.title };
+  const summary = { ...entry, digest: 'a'.repeat(64), runs: [{ passed: true, browser: 'chromium' }] };
+  const item = { ...summary, plan, runs: [{ ...summary.runs[0], trace: 'private', message: 'private' }] };
+  let failure = 0;
   const studio = createServer(async (req, res) => {
     const body = (await req.setEncoding('utf8').toArray()).join('');
     requests.push({ method: req.method, path: req.url, body });
-    res.writeHead(reply.status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(reply.body));
+    const response = req.url === '/api/proposals' ? reply
+      : failure ? { status: failure, body: { error: 'private' } }
+      : req.url === '/api/inbox/list' ? { status: 200, body: { items: [item] } }
+      : req.url === '/api/inbox/status' && JSON.parse(body).id === inboxId ? { status: 200, body: { item } }
+      : { status: 404, body: { error: 'private' } };
+    res.writeHead(response.status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(response.body));
   }).listen(0, '127.0.0.1');
   await once(studio, 'listening');
   t.after(() => new Promise(resolve => studio.close(resolve)));
@@ -38,8 +47,10 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
   }));
   const { tools, nextCursor } = await client.listTools();
   assert.equal(nextCursor, undefined, 'The safety test must cover every page of tools');
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['list_workflows', 'propose_plan', 'read_plan']);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['inbox_status', 'list_inbox', 'list_workflows', 'propose_plan', 'read_plan']);
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, tool.name !== 'propose_plan');
+  for (const tool of tools)
+    assert.doesNotMatch(tool.name + ' ' + tool.description, /\b(approve|export|save|run)\b/i);
   const list = () => client.callTool({ name: 'list_workflows', arguments: {} });
   const read = ref => client.callTool({ name: 'read_plan', arguments: ref });
   assert.equal((await list()).isError, true);
@@ -102,6 +113,20 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
   const full = await propose({ plan });
   assert.equal(full.isError, true);
   assert.deepEqual(full.content, [{ type: 'text', text: 'The approval inbox is full. Review pending drafts in Studio.' }]);
+
+  const status = id => client.callTool({ name: 'inbox_status', arguments: { id } });
+  const listInbox = () => client.callTool({ name: 'list_inbox', arguments: {} });
+  const count = requests.length;
+  assert.equal((await status('x')).isError, true);
+  assert.equal(requests.length, count);
+  assert.deepEqual(data(await listInbox()), { items: [entry] });
+  assert.deepEqual(data(await status(inboxId)), summary);
+  assert.deepEqual((await status(crypto.randomUUID())).content, [{ type: 'text', text: 'Unknown inbox item.' }]);
+  failure = 500;
+  for (const result of [await listInbox(), await status(inboxId)]) {
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.content, [{ type: 'text', text: 'Inbox unavailable. Check that Studio is running on the configured PORT.' }]);
+  }
 
   assert.deepEqual(readFileSync(file), before);
   assert.equal(statSync(file).mtimeMs, modified);
