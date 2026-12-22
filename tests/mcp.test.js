@@ -13,11 +13,14 @@ import { openProjects } from '../src/projects.js';
 
 test('MCP tools can only read validated workflows and queue drafts, never approve, export, save or run', async t => {
   const requests = [];
+  const inboxId = crypto.randomUUID();
+  /** @type {{status: number, body: object}} */
+  let reply = { status: 202, body: { queued: true, id: inboxId } };
   const studio = createServer(async (req, res) => {
     const body = (await req.setEncoding('utf8').toArray()).join('');
     requests.push({ method: req.method, path: req.url, body });
-    res.writeHead(202, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ queued: true }));
+    res.writeHead(reply.status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(reply.body));
   }).listen(0, '127.0.0.1');
   await once(studio, 'listening');
   t.after(() => new Promise(resolve => studio.close(resolve)));
@@ -81,12 +84,24 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
     assert.equal((await propose({ plan: { ...plan, ...field } })).isError, true);
   }
   assert.deepEqual(requests, []);
-  assert.ok(!(await propose({ plan })).isError);
+  const queued = 'Draft queued for human review in Studio.';
+  const result = await propose({ plan });
+  assert.ok(!result.isError);
+  assert.deepEqual(result.content, [{ type: 'text', text: queued + ' Inbox id: ' + inboxId }]);
   assert.equal(requests.length, 1);
   const [{ method, path, body }] = requests;
   assert.equal(method, 'POST');
   assert.equal(path, '/api/proposals');
   assert.deepEqual(JSON.parse(body), { plan });
+  for (const body of [{ queued: true }, { queued: true, id: 'untrusted text' }]) {
+    reply = { status: 202, body };
+    assert.deepEqual((await propose({ plan })).content, [{ type: 'text', text: queued }]);
+  }
+
+  reply = { status: 409, body: { error: 'untrusted text' } };
+  const full = await propose({ plan });
+  assert.equal(full.isError, true);
+  assert.deepEqual(full.content, [{ type: 'text', text: 'The approval inbox is full. Review pending drafts in Studio.' }]);
 
   assert.deepEqual(readFileSync(file), before);
   assert.equal(statSync(file).mtimeMs, modified);
