@@ -3,19 +3,20 @@ import type { EvalReport } from '../src/eval.js';
 import type { AdapterInfo } from '../src/agent-adapters.js';
 import type { GuardReport, GuardRow } from '../src/assertion-guard.js';
 import type { InboxItem, InboxSummary } from '../src/inbox.js';
+import type { ProofScrubSummary, ProofVerdict } from '../src/proof.js';
 import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
 // Controls in index.html and the dialog templates below.
 function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
-    | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'evaluate' | 'example'
+    | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
-    | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
+    | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
-    | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
+    | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
 function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
 function $(id: 'visit'): HTMLElementTagNameMap['a'];
 function $(id: 'action' | 'before' | 'by' | 'container-role' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
@@ -429,6 +430,8 @@ function sync() {
   syncApprovalButton();
   $('save-knowledge').hidden = !approved || savedToken === token;
   $('save-spec').hidden = !approved;
+  $('request-proof').hidden = !approved;
+  $('request-proof').disabled = !approved || busy;
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
@@ -2367,6 +2370,102 @@ function showEvalReport(result: HTMLElement, report: EvalReport) {
     return entry;
   }));
 }
+
+function showProof({ id, verdict, markdown, scrub }: {
+  id: string; verdict: ProofVerdict; markdown: string; scrub: ProofScrubSummary;
+}) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('Invalid proof ID.');
+  dialog('Proof pack',
+    '<strong id="proof-status"></strong><p id="proof-counts"></p>' +
+    '<h3>Bundle downloads</h3><div id="proof-files"></div>' +
+    '<h3>Flagged screenshots</h3><p>Check images in the trace too. Text scrubbing cannot hide sensitive pixels.</p>' +
+    '<ul id="proof-flags"></ul>' +
+    '<h3>PR summary</h3><pre tabindex="0" id="proof-summary"></pre>' +
+    '<label class="inline"><input type="checkbox" id="proof-reviewed"> I reviewed every flagged screenshot</label>' +
+    '<button type="button" id="copy-proof" disabled>Copy PR summary</button>' +
+    '<p role="status" id="proof-message"></p>');
+  $('proof-status').textContent = verdict.verdict.charAt(0).toUpperCase() + verdict.verdict.slice(1);
+  $('proof-counts').textContent = 'Redactions: ' +
+    (Object.entries(verdict.redactions).map(([kind, count]) => kind + ': ' + count).join(', ') || '0');
+  const bundle = $('proof-files');
+  const flags = $('proof-flags');
+  const screenshot = /^screenshots\/\d{2}\.(png|jpeg)$/;
+  for (const file of verdict.files) {
+    if (!['trace.zip', 'summary.md', 'verdict.json', 'scrub-report.json'].includes(file) && !screenshot.test(file)) continue;
+    const link = document.createElement('a');
+    link.href = '/api/proof/' + id + '/' + file;
+    link.download = '';
+    link.textContent = file;
+    if (screenshot.test(file)) {
+      const image = document.createElement('img');
+      image.src = link.pathname;
+      image.alt = 'Preview of ' + file;
+      link.prepend(image);
+    }
+    bundle.append(link);
+  }
+  for (const flag of scrub.flagged) {
+    if (flag.reason !== 'screenshot') continue;
+    const item = document.createElement('li');
+    item.textContent = (screenshot.test(flag.path) ? '' : 'trace.zip · ') + flag.path;
+    flags.append(item);
+  }
+  if (!flags.childElementCount) flags.replaceWith('None');
+  $('proof-summary').textContent = markdown;
+  const review = $('proof-reviewed');
+  const copy = $('copy-proof');
+  review.onchange = () => { copy.disabled = !review.checked; };
+  const message = $('proof-message');
+  copy.onclick = async () => {
+    if (!review.checked) return;
+    try {
+      await navigator.clipboard.writeText(markdown);
+      message.textContent = 'PR summary copied.';
+    } catch {
+      message.textContent = 'Clipboard unavailable. Select the summary and copy it manually.';
+    }
+  };
+}
+
+$('request-proof').onclick = async () => {
+  if (!token || busy) return;
+  const input = { plan: plan(), token };
+  busy = true;
+  sync();
+  try {
+    const offer = await api('/api/proof-confirm', input);
+    if (token !== input.token || $('dialog').open) return;
+    dialog('Request proof?',
+      '<p>Run <strong id="proof-title"></strong> once in desktop Chromium against <code>' +
+      escapeHTML(offer.target) + '</code> (plan <code>' + escapeHTML(offer.planDigest.slice(0, 12)) +
+      '</code>). This can change application data.</p>' +
+      '<p>Write to <code>~/.casewright/proof/&lt;id&gt;/</code> including ' + escapeHTML(offer.files.join(', ')) + '.</p>' +
+      '<label>Environment variable names to scrub (optional, comma separated)' +
+      '<input id="scrub-env" autocomplete="off" placeholder="API_KEY, TEST_PASSWORD"></label>' +
+      '<p>Enter names only. Never paste secret values.</p>',
+      'Run proof', async () => {
+        if (busy || token !== input.token) throw new Error('Review the plan again.');
+        const scrubEnv = $('scrub-env').value.split(',').map(name => name.trim()).filter(Boolean);
+        if (scrubEnv.length > 32 || scrubEnv.some(name => !/^[A-Z][A-Z0-9_]{1,63}$/.test(name)))
+          throw new Error('Use up to 32 names of 2–64 uppercase letters, digits or underscores starting with a letter.');
+        busy = true;
+        sync();
+        try {
+          showProof(await api('/api/proof', { ...input, confirmation: offer.confirmation, scrubEnv }));
+          return false;
+        } finally {
+          busy = false;
+          sync();
+        }
+      });
+    $('proof-title').textContent = input.plan.title;
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    busy = false;
+    sync();
+  }
+};
 
 $('run-local').onclick = () => confirmLocalRun();
 

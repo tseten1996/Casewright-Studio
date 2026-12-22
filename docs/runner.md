@@ -106,3 +106,21 @@ After a failure, Studio makes read-only requests to api.github.com for the lates
 Public repositories work anonymously within GitHub's rate limits. For private history, supply a read-only `CASEWRIGHT_GITHUB_TOKEN` through the server environment. Keep it out of plans, notes and recordings. GitHub receives repository names, the configured file path and revision, commit and reference identifiers. Studio does not send plan contents or test reports.
 
 When a lookup finds an issue, Studio saves the repository, issue number and title in plaintext with a project revision or knowledge-base version saved under that approval. If the knowledge-base version was already saved, Studio updates its issue after the lookup. Project revisions keep their status and issue as of the save. The sidebar reads these details locally, so older entries without issue metadata show **No GitHub issue linked**.
+
+## PR proof packs
+
+Approve a single test without data rows, then choose **Request proof**. Proof requires a trace. Check the target and the first 12 characters of the plan digest before continuing. Studio runs desktop Chromium once against the configured local app or the healthy demo. A local run can change app data.
+
+To scrub additional values, enter comma-separated environment variable names such as `API_KEY, TEST_PASSWORD`. Set the variables in the environment that starts Studio. Never enter their values in the plan or dialog. **Cancel** leaves the test unrun. **Run proof** creates a local folder under `~/.casewright/proof/<id>/`. Studio retains the ten newest packs.
+
+| File | Contents |
+| --- | --- |
+| `verdict.json` | Verdict, plan digest, target and review counts |
+| `summary.md` | Markdown for a pull request |
+| `scrub-report.json` | Redactions by category and flagged paths |
+| `trace.zip` | Scrubbed Playwright trace, including images that may contain sensitive information |
+| `screenshots/` | Up to ten extracted PNG or JPEG previews, when available |
+
+Review the redaction counts and every flagged screenshot, including images inside the trace. Text scrubbing cannot remove secrets from pixels. Download the trace to check files without previews. If anything sensitive remains, keep the pack private and rerun with safe test data.
+
+Check **I reviewed every flagged screenshot** to enable **Copy PR summary**. This copies Markdown to your clipboard. You decide what to paste or attach. Studio never posts the pack to GitHub.
