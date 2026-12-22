@@ -1008,3 +1008,26 @@ dialog:not([open])::backdrop,
 .guard strong {
   display: block;
 }
+
+#proof-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+}
+#proof-files a {
+  color: var(--accent);
+}
+#proof-files img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#proof-flags, #proof-title {
+  overflow-wrap: anywhere;
+}
+#proof-summary {
+  min-height: 0;
+  max-height: 32vh;
+  background: var(--mist);
+}
