@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { browserLabel, runViewport } from './browsers.js';
+import { type LintFinding, type LintWaiver, lintPlan, lintSpec, unresolvedBlockers } from './drift-lint.js';
 import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
@@ -67,7 +68,19 @@ type SaveReview = {
   options?: ReturnType<typeof project.projectOptions>, updateIgnore: boolean,
 };
 
+function acceptedWaivers(lint: LintFinding[], submitted: unknown = []): LintWaiver[] {
+  if (!Array.isArray(submitted) || submitted.length > 50) return fail('Provide at most 50 waivers.');
+  const accepted: LintWaiver[] = [];
+  for (const waiver of submitted) {
+    if (typeof waiver?.reason === 'string') checkSecret('Waiver reason', waiver.reason);
+    const blocker = lint.find(f => f.severity === 'blocker' && f.id === waiver?.id);
+    if (blocker && !unresolvedBlockers([blocker], [waiver]).length) accepted.push(waiver);
+  }
+  return accepted;
+}
+
 type Approval = {
+  waivers?: LintWaiver[],
   inboxId?: string,
   digest: string, missed: boolean, runs: { clean: number, failures: number, expectedFaultyFailures: number },
   result?: string, confirmation?: string, save?: SaveReview,
@@ -413,9 +426,16 @@ export function makeServer(
           recording = undefined;
         }
       }
+      if (path === '/api/lint') return send({ findings: lintPlan(data.plan) });
       if (path === '/api/import') {
         if (typeof data.source !== 'string') fail('Choose a TypeScript recording.');
-        return send(parseRecording(data.source));
+        const lint = lintSpec(data.source);
+        try {
+          return send({ ...parseRecording(data.source), lint });
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith('Line ')) throw error;
+          return send({ error: error.message, lint }, 400);
+        }
       }
       if (path === '/api/draft') {
         if (data.consent !== true) fail('Review what will be sent to the model first.', 403);
@@ -431,15 +451,41 @@ export function makeServer(
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
       const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
-      const plan = validatePlan(data.plan, { allowRedacted });
-      const code = compilePlan(plan, { allowRedacted });
+      let plan: Plan;
+      let code: string;
+      try {
+        plan = validatePlan(data.plan, { allowRedacted });
+        code = compilePlan(plan, { allowRedacted });
+      } catch (error) {
+        if (path !== '/api/approve' && path !== '/api/preview') throw error;
+        if (!lintPlan(data.plan).some(f => f.rule === 'plan/no-assertion')) throw error;
+        // The compiler requires a final assertion. Remove the temporary URL check
+        // from every compiled row and the normalized plan before hashing or export.
+        const steps = [...data.plan.steps, { action: 'url', path: '/draft-end' }];
+        plan = validatePlan({ ...data.plan, steps }, { allowRedacted });
+        const lines = compilePlan(plan, { allowRedacted }).split('\n');
+        const check = 'await expect(page).toHaveURL(url => url.pathname === "/draft-end");';
+        const kept = lines.filter(line => line.trim() !== check);
+        if (lines.length - kept.length !== (plan.rows?.length ?? 1)) throw error;
+        code = kept.join('\n');
+        plan.steps.pop();
+        if (path === '/api/preview' && approvals.get(data.token)?.digest !== hash(plan)) throw error;
+      }
       if (path === '/api/preview') return send(data.importing === true ? { plan } : { code });
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
+        const lint = [...lintPlan(plan), ...lintSpec(code)];
+        const waivers = acceptedWaivers(lint, data.waivers);
+        // Each generated row repeats the same missing assertion. Require the
+        // plan waiver for that omission and keep the full report for review.
+        const missing = lint.find(f => f.rule === 'plan/no-assertion');
+        const pending = unresolvedBlockers(lint, waivers);
+        if (pending.some(f => !missing || f.rule !== 'spec/no-assertion'))
+          return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
         const token = randomUUID();
         const digest = hash(plan);
         if (typeof data.recordId === 'string') history().approve(data.recordId, digest);
-        const approval: Approval = { digest, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
+        const approval: Approval = { digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
         const id = z.uuid().safeParse(data.inboxId).data;
         const item = id && inbox.get(id);
         if (item && (item.status === 'loaded' || (item.status === 'approved' && item.digest === digest))
@@ -449,7 +495,7 @@ export function makeServer(
         }
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
         approvals.set(token, approval);
-        return send({ token, code });
+        return send({ token, code, lint });
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
