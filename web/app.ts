@@ -1,3 +1,4 @@
+import type { InboxSummary } from '../src/inbox.js';
 import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
@@ -5,7 +6,7 @@ import { projectLibrary } from './projects.js';
 // Controls in index.html and the dialog templates below.
 function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'delete-baselines' | 'example'
-    | 'export' | 'good' | 'guide' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
+    | 'export' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'record' | 'redo' | 'replay' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
@@ -21,6 +22,7 @@ function $(id: 'picker-template'): HTMLElementTagNameMap['template'];
 function $(id: 'dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
 function $(id: 'picker-page'): HTMLElementTagNameMap['canvas'];
 function $(id: 'project-browsers'): HTMLElementTagNameMap['fieldset'];
+function $(id: 'inbox-count'): HTMLSpanElement;
 function $(id: string): HTMLElement;
 function $(id: string) { return document.getElementById(id); }
 const icons = {
@@ -422,7 +424,7 @@ function sync() {
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
-  $('record').disabled = $('projects').disabled = $('knowledge').disabled = busy;
+  $('record').disabled = $('projects').disabled = $('knowledge').disabled = $('inbox').disabled = busy;
   $('workflow-list').inert = busy;
   $('copy').disabled = !approved;
   const state = approved ? 'Approved' : 'Draft';
@@ -503,6 +505,95 @@ function addedDraft(id, step) {
   draftRecords.set(step, { id, inPlan: true });
   decide(id, 'added');
 }
+
+function confirmDraft(open: () => unknown) {
+  dialog('Load the agent’s draft?',
+    '<p>This replaces the current plan and resets approval.</p>' +
+    '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>',
+    'Load draft', open);
+}
+
+$('inbox').onclick = () => {
+  dialog('Approval inbox', '');
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.textContent = 'Refresh';
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const list = document.createElement('ul');
+  $('content').append(refresh, status, list);
+
+  async function openDraft(id: string) {
+    status.textContent = 'Opening draft…';
+    list.inert = true;
+    refresh.disabled = true;
+    try {
+      const { item } = await api('/api/inbox/load', { id });
+      if (!status.isConnected || !$('dialog').open) return false;
+      load(item.plan, '', ['Proposed by an agent. Review every step before approval.']);
+      toast('Opened as draft.');
+    } catch (error) {
+      status.textContent = error.message;
+      return false;
+    } finally {
+      list.inert = false;
+      refresh.disabled = false;
+    }
+  }
+
+  async function update(discardId?: string) {
+    status.textContent = discardId ? 'Discarding proposal…' : 'Refreshing inbox…';
+    if (discardId) refresh.focus();
+    list.inert = true;
+    refresh.setAttribute('aria-disabled', 'true');
+    try {
+      if (discardId) await api('/api/inbox/discard', { id: discardId });
+      const { items }: { items: InboxSummary[] } = await api('/api/inbox/list', {});
+      if (!list.isConnected) return;
+      const pending = items.filter(item => item.status === 'pending').length;
+      $('inbox-count').textContent = String(pending);
+      status.textContent = (discardId ? 'Proposal discarded. ' : '') + pending + ' pending';
+      list.replaceChildren();
+      for (const item of items) {
+        const row = document.createElement('li');
+        const title = document.createElement('strong');
+        title.textContent = item.title;
+        const details = document.createElement('p');
+        details.textContent = [new Date(item.created).toLocaleString(), item.source, item.status].join(' · ');
+        row.append(title, details);
+        if (item.status === 'pending' || item.status === 'loaded') {
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.textContent = 'Open as draft';
+          open.onclick = async () => {
+            if (library.dirty()) {
+              confirmDraft(() => openDraft(item.id));
+              status.textContent = '';
+              $('content').append(status);
+            } else if (await openDraft(item.id) !== false) {
+              $('dialog').close();
+            }
+          };
+          const discard = document.createElement('button');
+          discard.type = 'button';
+          discard.textContent = 'Discard';
+          discard.onclick = () => update(item.id);
+          row.append(open, discard);
+        }
+        list.append(row);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      list.inert = false;
+      refresh.removeAttribute('aria-disabled');
+    }
+  }
+  refresh.onclick = () => {
+    if (!refresh.hasAttribute('aria-disabled')) void update();
+  };
+  void update();
+};
 
 $('agent-history').onclick = async () => {
   dialog('Agent history', '<p>Loading local proposals…</p>');
@@ -2288,19 +2379,17 @@ function editorAvailable() {
 async function checkProposals() {
   try {
     if (!editorAvailable()) return;
-    pendingProposal ??= (await api('/api/proposals/take', {})).plan;
+    if (!pendingProposal) {
+      const { plan, pending } = await api('/api/proposals/take', {});
+      $('inbox-count').textContent = String(pending);
+      pendingProposal = plan;
+    }
     if (!pendingProposal || !editorAvailable()) return;
     const draft = pendingProposal;
     pendingProposal = undefined;
     const open = () => load(draft, '', ['Proposed by an agent. Review every step before approval.']);
-    if (library.dirty()) {
-      dialog('Load the agent’s draft?',
-        '<p>This replaces the current plan and resets approval.</p>' +
-        '<label class="inline"><input type="checkbox" required> Discard my unsaved changes</label>',
-        'Load draft', open);
-    } else {
-      open();
-    }
+    if (library.dirty()) confirmDraft(open);
+    else open();
   } catch {
     // Studio may be temporarily offline. Retry without interrupting editing.
   } finally {
