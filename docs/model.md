@@ -93,3 +93,18 @@ Load the sample, delete step 5, approve the shortened plan and choose **Compare 
 ### Locator repair
 
 For a missing target, `POST /api/repair` verifies the trace belongs to the approved run and reads the candidates again from that trace. The agent receives only the action and each candidate’s index, locator type and optional role. Names, values and page text stay local. The mock picks index zero. Both providers must return only `choice`, either a zero-based integer within the list or `"refuse"`. Studio validates the proposed plan and checks it for secrets before showing the change for review. The reviewer decides whether to load the draft.
+
+## Agent adapters and self-healing
+
+After an approved run reports **target not found**, choose a **Repair adapter** beside the trace candidates and select **Suggest repair with agent**. Studio checks availability at startup. Restart Studio after changing the server environment.
+
+| Adapter | Setup |
+| --- | --- |
+| Offline mock | Always available. Picks the first ranked candidate locally. |
+| OpenAI | Set `CASEWRIGHT_AGENT_PROVIDER=openai` and `OPENAI_API_KEY`. The SDK ships with Studio. |
+| Claude | Install the optional `@anthropic-ai/claude-agent-sdk` package and set `CASEWRIGHT_AGENT_PROVIDER=claude` and `ANTHROPIC_API_KEY`. |
+| GitHub Copilot | Install the optional `@github/copilot-sdk` package, set `CASEWRIGHT_AGENT_PROVIDER=copilot` and authenticate with Copilot, for example through `COPILOT_GITHUB_TOKEN`. |
+
+Keep credentials in the server environment. For each remote repair, Studio asks for confirmation before sending the action, candidate indexes, locator types and roles. Locator names, field values, page text, the plan and the trace stay local. The adapter can choose a listed index or refuse.
+
+Studio checks the approval and trace, validates the choice and shows the failed step’s before and after locators. **Dismiss** leaves the plan unchanged. **Load repair as draft** replaces only that locator and clears approval. Review and approve the draft before exporting or running it. Studio never applies a suggestion or reruns the plan automatically.

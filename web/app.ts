@@ -1,3 +1,4 @@
+import type { AdapterInfo } from '../src/agent-adapters.js';
 import type { InboxSummary } from '../src/inbox.js';
 import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
@@ -18,7 +19,7 @@ function $(id: 'action' | 'before' | 'by' | 'container-role' | 'project-list' | 
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
 function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
 function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
-function $(id: 'picker-template'): HTMLElementTagNameMap['template'];
+function $(id: 'picker-template' | 'repair-template'): HTMLElementTagNameMap['template'];
 function $(id: 'dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
 function $(id: 'picker-page'): HTMLElementTagNameMap['canvas'];
 function $(id: 'project-browsers'): HTMLElementTagNameMap['fieldset'];
@@ -312,6 +313,7 @@ function dialog(title: string, content: string, submitText?: string, fn?: () => 
   $('error').textContent = '';
   $('submit').disabled = false;
   $('submit').textContent = submitText || 'Done';
+  $('cancel').textContent = 'Cancel';
   $('cancel').hidden = !fn;
   applyDialog = fn;
   if (!$('dialog').open) {
@@ -1944,19 +1946,35 @@ async function showSnapshots(result, trace, label, run) {
         request.type = 'button';
         const remote = info.agentProvider === 'openai';
         request.textContent = remote ? 'Ask OpenAI for a repair' : 'Ask mock agent for a repair';
-        request.onclick = async () => {
+        const controls = $('repair-template').content.cloneNode(true) as DocumentFragment;
+        const select = controls.querySelector('select');
+        const suggest = controls.querySelector('button');
+        const available = (info.adapters as AdapterInfo[]).filter(adapter => adapter.available);
+        for (const adapter of available) select.add(new Option(adapter.label, adapter.id));
+        request.onclick = () => reviewRepair(request);
+        suggest.onclick = () => reviewRepair(suggest, available[select.selectedIndex]);
+        section.append(request, controls);
+
+        async function reviewRepair(button: HTMLButtonElement, adapter?: AdapterInfo) {
           if (busy) return toast('Finish the current action first.');
-          if (remote && !window.confirm('Send the action and ranked candidate indexes, locator types and roles to OpenAI for one repair proposal? API charges may apply.')) return;
+          const consent = adapter?.remote ?? remote;
+          if (consent && !window.confirm('Send the action and ranked candidate indexes, locator types and roles to ' +
+              (adapter?.label ?? 'OpenAI') + ' for one repair proposal? API charges may apply.')) return;
           const approved = token;
-          request.disabled = true;
+          button.disabled = true;
           try {
-            const draft = await api('/api/repair', { plan: plan(), token, trace: run.trace,
-              consent: remote, agentProvider: info.agentProvider });
+            const input = { plan: plan(), token, trace: run.trace, consent };
+            const draft = adapter
+              ? await api('/api/heal', { ...input, adapter: adapter.id })
+              : await api('/api/repair', { ...input, agentProvider: info.agentProvider });
+            if (draft.status === 'unavailable') return toast('No repair available.');
             if (!request.isConnected || token !== approved || busy || $('dialog').open)
               return decide(draft.recordId, 'discarded');
             if (draft.status === 'refused') return toast('The agent declined to suggest a locator.');
             const locator = candidates[draft.index];
             if (!locator || draft.stepIndex !== run.failedStep - 1 ||
+                (adapter && (draft.status !== 'draft' || draft.diff?.stepIndex !== draft.stepIndex ||
+                  JSON.stringify(draft.diff.after) !== JSON.stringify(locator))) ||
                 JSON.stringify(locator) !== JSON.stringify(draft.plan.steps[draft.stepIndex].locator))
               throw new Error('The proposed locator does not match the listed candidate.');
             let added = false;
@@ -1973,16 +1991,20 @@ async function showSnapshots(result, trace, label, run) {
                 added = true;
                 addedDraft(draft.recordId, steps[draft.stepIndex]);
               });
-            $('content').querySelector('pre').textContent =
-              'From ' + JSON.stringify(steps[draft.stepIndex].locator) +
+            const diff = $('content').querySelector('pre');
+            if (adapter) {
+              $('cancel').textContent = 'Dismiss';
+              diff.setAttribute('role', 'status');
+              diff.textContent = 'Before ' + JSON.stringify(steps[draft.stepIndex].locator) +
+                '\nAfter ' + JSON.stringify(draft.diff.after);
+            } else diff.textContent = 'From ' + JSON.stringify(steps[draft.stepIndex].locator) +
               '\nTo candidate ' + (draft.index + 1) + ' · ' + JSON.stringify(locator);
           } catch (error) {
             toast(error.message);
           } finally {
-            request.disabled = false;
+            button.disabled = false;
           }
-        };
-        section.append(request);
+        }
       }
     }
     for (const [title, content] of [['Before', before], ['After', after]]) {
