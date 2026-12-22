@@ -107,6 +107,9 @@ async function reviewSummary(page, destinations = [destination]) {
   });
   await configure(page, destinations);
   await openProof(page);
+  await expect(sendButton(page)).toBeDisabled();
+  await page.getByLabel('I reviewed every flagged screenshot').check();
+  await expect(sendButton(page)).toBeEnabled();
   await sendButton(page).click();
   const dialog = page.getByRole('dialog', { name: 'Send PR summary' });
   const select = dialog.getByLabel('Destination');
@@ -130,6 +133,8 @@ test('only explicit Send delivers the reviewed summary once', async ({ page }) =
   expect(deliveries).toEqual([{ confirmation, proofId, destination, confirm: true }]);
   await page.keyboard.press('Escape');
   await expect(sendButton(page)).toBeFocused();
+  await page.getByLabel('I reviewed every flagged screenshot').uncheck();
+  await expect(sendButton(page)).toBeDisabled();
 });
 
 test('changing destination discards the review even when switching back', async ({ page }) => {

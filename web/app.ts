@@ -13,7 +13,7 @@ function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
-    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
+    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
@@ -2472,12 +2472,8 @@ function showProof({ id, verdict, markdown, scrub }: {
     '<h3>PR summary</h3><pre tabindex="0" id="proof-summary"></pre>' +
     '<label class="inline"><input type="checkbox" id="proof-reviewed"> I reviewed every flagged screenshot</label>' +
     '<button type="button" id="copy-proof" disabled>Copy PR summary</button>' +
-    '<button type="button" id="send-summary" hidden>Send summary…</button>' +
+    '<button type="button" id="send-summary" hidden disabled>Send summary…</button>' +
     '<p role="status" id="proof-message"></p>');
-  if (info.integration) {
-    $('send-summary').hidden = false;
-    $('send-summary').onclick = () => openDelivery(id, info.integration.destinations);
-  }
   $('proof-status').textContent = verdict.verdict.charAt(0).toUpperCase() + verdict.verdict.slice(1);
   $('proof-counts').textContent = 'Redactions: ' +
     (Object.entries(verdict.redactions).map(([kind, count]) => kind + ': ' + count).join(', ') || '0');
@@ -2508,7 +2504,15 @@ function showProof({ id, verdict, markdown, scrub }: {
   $('proof-summary').textContent = markdown;
   const review = $('proof-reviewed');
   const copy = $('copy-proof');
-  review.onchange = () => { copy.disabled = !review.checked; };
+  const send = $('send-summary');
+  review.onchange = () => { copy.disabled = send.disabled = !review.checked; };
+  if (info.integration) {
+    send.hidden = false;
+    send.onclick = () => {
+      if (!review.checked) return;
+      openDelivery(id, info.integration.destinations);
+    };
+  }
   const message = $('proof-message');
   copy.onclick = async () => {
     if (!review.checked) return;
