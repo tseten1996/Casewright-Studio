@@ -19,7 +19,7 @@ function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
 function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
 function $(id: 'visit'): HTMLElementTagNameMap['a'];
-function $(id: 'action' | 'before' | 'by' | 'container-role' | 'destination' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
+function $(id: 'action' | 'before' | 'by' | 'container-role' | 'delivery-destination' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
 function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
 function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
@@ -2414,7 +2414,7 @@ let deliverySession = 0;
 function openDelivery(proofId: string, destinations: string[]) {
   const session = ++deliverySession;
   const modal = $('send-dialog');
-  const select = $('destination');
+  const select = $('delivery-destination');
   const review = $('review-summary');
   const preview = $('delivery-text');
   const send = $('deliver-summary');
