@@ -104,7 +104,8 @@ function callName(expression: ts.Expression) {
 
 function parse(source: string) {
   const file = ts.createSourceFile('guard.spec.ts', source, ts.ScriptTarget.Latest, true);
-  if ((file as ts.SourceFile & { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics.length)
+  // TypeScript exposes parseDiagnostics internally. Fail closed if an upgrade removes it.
+  if ((file as ts.SourceFile & { parseDiagnostics?: ts.Diagnostic[] }).parseDiagnostics?.length !== 0)
     throw new Error('Invalid syntax');
   const limits = new Map<string, { kind: GuardKind; side: GuardSide; value: number; text: string }>();
   const signals: { kind: GuardKind; text: string; side: GuardSide }[] = [];
@@ -119,9 +120,16 @@ function parse(source: string) {
     const key = JSON.stringify([scope, name]);
     const index = counts.get(key) ?? 0;
     counts.set(key, index + 1);
+    let numeric = ts.isNumericLiteral(value) ? Number(value.text) : NaN;
+    if (name === 'timeout') {
+      if (ts.isPrefixUnaryExpression(value) && value.operator === ts.SyntaxKind.MinusToken &&
+          ts.isNumericLiteral(value.operand)) numeric = -Number(value.operand.text);
+      // Disabling the timeout removes the upper bound.
+      if (numeric <= 0) numeric = Infinity;
+    }
     limits.set(key + index, {
       kind: name === 'retries' ? 'added-retries' : 'raised-timeout',
-      side: location(node, name), value: ts.isNumericLiteral(value) ? Number(value.text) : NaN,
+      side: location(node, name), value: numeric,
       text: value.getText(file),
     });
   }

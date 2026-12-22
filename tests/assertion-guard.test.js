@@ -125,11 +125,19 @@ test('retry and timeout limits are compared numerically within their scopes', ()
     assert.equal(guardSpec(spec, source).findings[0].kind, 'added-retries');
     assert.equal(guardSpec(source.replace('3', '1'), source).weakening, true);
     assert.equal(guardSpec(source, source.replace('3', '1')).weakening, false);
+    assert.equal(guardSpec(source, source.replace('3', '0')).weakening, false);
   }
   for (const source of ['export default { timeout: 900 };', 'test.setTimeout(900);']) {
     const raised = guardSpec(source, source.replace('900', '1_000'));
     assert.equal(raised.findings[0].kind, 'raised-timeout');
     assert.equal(raised.findings[0].proposed.index, 1);
+    for (const value of ['0', '-1']) {
+      const disabled = source.replace('900', value);
+      const result = guardSpec(source, disabled);
+      assert.equal(result.weakening, true);
+      assert.equal(result.findings[0].kind, 'raised-timeout');
+      assert.equal(guardSpec(disabled, source).weakening, false);
+    }
   }
 });
 
