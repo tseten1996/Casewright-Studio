@@ -13,6 +13,8 @@ The only supported remote access is through one private HTTPS proxy you control,
 - Only enable `CASEWRIGHT_APP_ORIGIN` for an app you control on a dedicated loopback port. Confirm the process listening there before each run. Another process could reuse the port. The entire origin is in scope, including its APIs.
 - Use a disposable database and disable live integrations, outbound proxies and production access in the target app. The browser controls cannot restrict the app’s own server-side actions. A worker is not a VM or a firewall. Never use it to inspect hostile sites. See the [runner limits](docs/runner.md#local-application-runs).
 
+Treat connected-app intake as untrusted even after screening. Review the text before submitting it. Confirming delivery deliberately sends data outside your machine through Composio. Check the configured issue, who can read it, and the exact PR Proof Pack summary for sensitive details before each send. Only the reviewed summary text is posted. A change to that text requires fresh confirmation.
+
 ## Report a concern
 
 Use the repository's private vulnerability reporting channel if enabled. If it is unavailable, ask the maintainers for a private contact method without posting the details publicly. Remove tokens, private URLs, recordings and personal information from reproductions.

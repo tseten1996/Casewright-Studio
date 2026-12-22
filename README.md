@@ -112,6 +112,8 @@ Agent proposals use a local mock by default. To enable the [OpenAI Agents SDK](d
 
 Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Restoring the step with Undo or Redo marks it as added again. Approved decisions are final. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
 
+**Connected apps (optional)** are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup. Intake returns screened GitHub or Linear issue text to fill the request box. Review it and choose **Submit** to save the request. For delivery, set `CASEWRIGHT_COMPOSIO_DESTINATIONS` to a comma-separated list of up to 16 issue references such as `acme/store/issues/3,TEAM-42`. Only listed destinations can receive comments. Each send requires confirmation of the destination and exact PR Proof Pack summary text (`summary.md`). No other files are sent. Remote calls may incur Composio charges.
+
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
 Choose **Download trace** in a demo or local app report to inspect the run in Playwright Trace Viewer. Studio keeps the [10 most recent traces locally](docs/runner.md#local-files-and-data). They can include screenshots and network data. Use synthetic data only.

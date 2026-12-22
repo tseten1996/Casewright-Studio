@@ -15,7 +15,7 @@ export default defineConfig({
   webServer: {
     command: 'node src/server.js',
     url: baseURL,
-    env: { CASEWRIGHT_AGENT_PROVIDER: '', CASEWRIGHT_GITHUB_REPO: '', CASEWRIGHT_GITHUB_TOKEN: '', CASEWRIGHT_APP_ORIGIN: '', CASEWRIGHT_DB: ':memory:', PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
+    env: { COMPOSIO_API_KEY: '', CASEWRIGHT_COMPOSIO_USER_ID: '', CASEWRIGHT_AGENT_PROVIDER: '', CASEWRIGHT_GITHUB_REPO: '', CASEWRIGHT_GITHUB_TOKEN: '', CASEWRIGHT_APP_ORIGIN: '', CASEWRIGHT_DB: ':memory:', PORT: String(port), MODEL_BASE_URL: '', MODEL_NAME: '', MODEL_API_KEY: '' },
     gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
     reuseExistingServer: false,
   },

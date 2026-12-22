@@ -20,6 +20,8 @@ import { makeServer } from '../src/server.js';
 async function workspace(t, target, { runner, provider, launch, recordingsDir, trusted, agent = false } = {}) {
   const previous = { ...process.env };
   delete process.env.CASEWRIGHT_GITHUB_REPO;
+  delete process.env.COMPOSIO_API_KEY;
+  delete process.env.CASEWRIGHT_COMPOSIO_USER_ID;
   delete process.env.MODEL_BASE_URL;
   delete process.env.CASEWRIGHT_AGENT_PROVIDER;
   if (agent) {
@@ -35,7 +37,7 @@ async function workspace(t, target, { runner, provider, launch, recordingsDir, t
     throw new Error('Unexpected fetch');
   }));
   t.after(() => {
-    for (const key of ['CASEWRIGHT_AGENT_PROVIDER', 'OPENAI_API_KEY', 'MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CASEWRIGHT_GITHUB_REPO']) {
+    for (const key of ['CASEWRIGHT_AGENT_PROVIDER', 'OPENAI_API_KEY', 'MODEL_BASE_URL', 'MODEL_NAME', 'MODEL_API_KEY', 'CASEWRIGHT_GITHUB_REPO', 'COMPOSIO_API_KEY', 'CASEWRIGHT_COMPOSIO_USER_ID']) {
       if (key in previous) process.env[key] = previous[key];
       else delete process.env[key];
     }
