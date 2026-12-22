@@ -11,20 +11,20 @@ import { projectLibrary } from './projects.js';
 // Controls in index.html and the dialog templates below.
 function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
-    | 'export' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
-    | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'run-local' | 'save' | 'save-knowledge'
+    | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
+    | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
-function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'loc' | 'login-state'
+function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
 function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
 function $(id: 'visit'): HTMLElementTagNameMap['a'];
-function $(id: 'action' | 'before' | 'by' | 'container-role' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
+function $(id: 'action' | 'before' | 'by' | 'container-role' | 'destination' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
 function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
 function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
 function $(id: 'picker-template' | 'repair-template'): HTMLElementTagNameMap['template'];
-function $(id: 'dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
+function $(id: 'dialog' | 'send-dialog' | 'import-dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
 function $(id: 'picker-page'): HTMLElementTagNameMap['canvas'];
 function $(id: 'project-browsers'): HTMLElementTagNameMap['fieldset'];
 function $(id: 'inbox-count'): HTMLSpanElement;
@@ -193,6 +193,45 @@ async function refreshRequests() {
     if (version === historyVersion) historyList.textContent = error.message;
   }
 }
+let importSession = 0;
+function openImport() {
+  const session = ++importSession;
+  const modal = $('import-dialog');
+  const ref = $('issue-ref');
+  const fetchIssue = $('fetch-issue');
+  const result = $('issue-result');
+  const alert = $('issue-error');
+  alert.textContent = '';
+  ref.value = '';
+  fetchIssue.disabled = ref.readOnly = false;
+  result.hidden = true;
+  ref.oninput = () => { result.hidden = true; };
+  fetchIssue.onclick = async () => {
+    result.hidden = true;
+    alert.textContent = '';
+    fetchIssue.disabled = ref.readOnly = true;
+    try {
+      const { source, text } = await api('/api/integrations/intake', { source: ref.value });
+      if (session !== importSession || !modal.open) return;
+      $('issue-source').textContent = source.ref;
+      $('issue-text').textContent = text;
+      result.hidden = false;
+      $('use-issue').onclick = () => {
+        clearRequestResult();
+        requestInput.value = text;
+        modal.close();
+        requestInput.focus();
+        requestStatus.textContent = 'Imported from ' + source.ref + '. Review, then submit.';
+      };
+    } catch (error) {
+      if (session === importSession) alert.textContent = error.message;
+    } finally {
+      if (session === importSession) fetchIssue.disabled = ref.readOnly = false;
+    }
+  };
+  modal.showModal();
+}
+
 requestInput.oninput = clearRequestResult;
 $('request-form').onsubmit = async (event) => {
   event.preventDefault();
@@ -2371,6 +2410,56 @@ function showEvalReport(result: HTMLElement, report: EvalReport) {
   }));
 }
 
+let deliverySession = 0;
+function openDelivery(proofId: string, destinations: string[]) {
+  const session = ++deliverySession;
+  const modal = $('send-dialog');
+  const select = $('destination');
+  const review = $('review-summary');
+  const preview = $('delivery-text');
+  const send = $('deliver-summary');
+  const status = $('delivery-status');
+  const alert = $('delivery-error');
+  select.replaceChildren(...destinations.map(ref => new Option(ref, ref)));
+  review.disabled = !destinations.length;
+  select.disabled = false;
+  function reset() {
+    preview.hidden = send.hidden = true;
+    send.onclick = null;
+    preview.textContent = status.textContent = alert.textContent = '';
+  }
+  reset();
+  select.onchange = reset;
+  async function run(action: () => Promise<void>) {
+    review.disabled = select.disabled = send.disabled = true;
+    try {
+      await action();
+    } catch (error) {
+      if (session === deliverySession) alert.textContent = error.message;
+    } finally {
+      if (session === deliverySession) {
+        review.disabled = select.disabled = send.disabled = false;
+        send.hidden = !send.onclick;
+      }
+    }
+  }
+  review.onclick = () => run(async () => {
+    reset();
+    const destination = select.value;
+    const { confirmation, text } = await api('/api/integrations/deliver-confirm', { proofId, destination });
+    if (session !== deliverySession || !modal.open) return;
+    preview.textContent = text;
+    preview.hidden = false;
+    send.textContent = 'Send to ' + destination;
+    send.onclick = () => run(async () => {
+      send.onclick = null;
+      await api('/api/integrations/deliver', { confirmation, proofId, destination, confirm: true });
+      if (session === deliverySession) status.textContent = 'Sent to ' + destination + '.';
+    });
+  });
+  modal.showModal();
+}
+
 function showProof({ id, verdict, markdown, scrub }: {
   id: string; verdict: ProofVerdict; markdown: string; scrub: ProofScrubSummary;
 }) {
@@ -2383,7 +2472,12 @@ function showProof({ id, verdict, markdown, scrub }: {
     '<h3>PR summary</h3><pre tabindex="0" id="proof-summary"></pre>' +
     '<label class="inline"><input type="checkbox" id="proof-reviewed"> I reviewed every flagged screenshot</label>' +
     '<button type="button" id="copy-proof" disabled>Copy PR summary</button>' +
+    '<button type="button" id="send-summary" hidden>Send summary…</button>' +
     '<p role="status" id="proof-message"></p>');
+  if (info.integration) {
+    $('send-summary').hidden = false;
+    $('send-summary').onclick = () => openDelivery(id, info.integration.destinations);
+  }
   $('proof-status').textContent = verdict.verdict.charAt(0).toUpperCase() + verdict.verdict.slice(1);
   $('proof-counts').textContent = 'Redactions: ' +
     (Object.entries(verdict.redactions).map(([kind, count]) => kind + ': ' + count).join(', ') || '0');
@@ -2764,6 +2858,10 @@ $('bad').onclick = () => run(true);
 $('good').onclick = () => run(false);
 try {
   [info, sample] = await Promise.all([api('/api/info'), api('/sample.json')]);
+  if (info.integration) {
+    $('import-issue').hidden = false;
+    $('import-issue').onclick = openImport;
+  }
   $('mode').textContent = info.agentProvider === 'openai' ? 'OpenAI agent enabled' : info.provider.enabled ? 'Model configured' : 'Local mode';
   $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
   example();

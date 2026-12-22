@@ -210,6 +210,7 @@
           <input id="request" maxlength="1000" autocomplete="off" aria-describedby="request-help"
             placeholder="Test the invoice approval flow" />
           <button type="submit" class="soft" id="send-request">Submit request</button>
+          <button type="button" id="import-issue" hidden>Import from connected app…</button>
         </div>
         <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
         <div role="status" aria-label="Request results">
@@ -239,6 +240,31 @@
         <button type="button">Suggest repair with agent</button>
       </div>
     </template>
+    <dialog id="import-dialog" aria-labelledby="import-title">
+      <h2 id="import-title">Import from connected app</h2>
+      <label>Issue reference
+        <input id="issue-ref" maxlength="160" placeholder="acme/store/issues/12 or ENG-12" autofocus />
+      </label>
+      <button type="button" id="fetch-issue">Fetch</button>
+      <p id="issue-error" class="error" role="alert"></p>
+      <div id="issue-result" hidden>
+        <h3 id="issue-source"></h3>
+        <strong id="issue-warning">Untrusted text from connected app</strong>
+        <pre id="issue-text" role="region" aria-labelledby="issue-warning" tabindex="0"></pre>
+        <button type="button" id="use-issue">Use as request</button>
+      </div>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
+    <dialog id="send-dialog" aria-labelledby="send-title">
+      <h2 id="send-title">Send PR summary</h2>
+      <label>Destination <select id="destination" autofocus></select></label>
+      <button type="button" id="review-summary">Review</button>
+      <pre id="delivery-text" tabindex="0" hidden></pre>
+      <button type="button" id="deliver-summary" class="primary" hidden></button>
+      <p id="delivery-error" class="error" role="alert"></p>
+      <p id="delivery-status" role="status"></p>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="form">
         <div class="row between">
