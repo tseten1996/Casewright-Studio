@@ -7,7 +7,8 @@ import { githubHistory } from './github.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import project from './playwright-project.cjs';
 import { destination, listFolders, saveSpec } from './spec-save.js';
-import { knowledgePlan, openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
+import { createInbox } from './inbox.js';
+import { openProjects, checkSaveData, checkSecret, hasCredential } from './projects.js';
 import { checkTarget, localOrigin, replayLocal, runLocal } from './local-runner.js';
 import { readSnapshots } from './snapshots.js';
 import { traceLimit, traceStore } from './traces.js';
@@ -96,7 +97,7 @@ export function makeServer(
   const selection = picker();
   let recording: { controller: AbortController, id: string };
   let planning = false;
-  let proposal: Plan;
+  const inbox = createInbox();
   function history() {
     projects ??= openProjects(projectFile);
     return projects.history;
@@ -186,16 +187,34 @@ export function makeServer(
         return send({ ok: true });
       }
       if (path === '/api/proposals') {
-        if (Object.keys(data).length !== 1) fail('Send only a plan.');
-        const plan = knowledgePlan(data.plan);
-        if (proposal) fail('A proposal is waiting for Studio.', 409);
-        proposal = plan;
-        return send({ queued: true }, 202);
+        if (Object.keys(data).length !== 1 || !Object.hasOwn(data, 'plan')) fail('Send only a plan.');
+        let id: string;
+        try {
+          id = inbox.add(data.plan).id;
+        } catch (error) {
+          const full = 'The approval inbox is full. Review pending drafts in Studio.';
+          return fail(error.message, error.message === full ? 409 : 400);
+        }
+        return send({ queued: true, id }, 202);
       }
       if (path === '/api/proposals/take') {
-        const plan = proposal;
-        proposal = undefined;
-        return send({ plan });
+        const item = inbox.next();
+        if (item) inbox.markLoaded(item.id);
+        const pending = inbox.list().filter(entry => entry.status === 'pending').length;
+        return send({ plan: item?.plan, id: item?.id, pending });
+      }
+      if (path === '/api/inbox/list') return send({ items: inbox.list() });
+      if (path === '/api/inbox/load' || path === '/api/inbox/discard') {
+        const { id } = data;
+        if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) fail('Choose an inbox item.');
+        const item = inbox.get(id);
+        if (!item) return fail('Unknown approval inbox item.', 404);
+        if (item.status !== 'pending' && item.status !== 'loaded')
+          fail('This inbox item is no longer open.', 409);
+        if (path === '/api/inbox/discard') return send({ item: inbox.markDiscarded(id) });
+        if (item.status === 'loaded') return send({ item });
+        inbox.markLoaded(id);
+        return send({ item: inbox.get(id) });
       }
       if (path === '/api/picker') return send(await selection.open(data.url, base, target));
       if (path === '/api/picker/finish') return send(await selection.finish(data));

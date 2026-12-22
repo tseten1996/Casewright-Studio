@@ -34,10 +34,15 @@ async function propose({ plan }: { plan: unknown }): Promise<TextResult> {
       headers: { origin, 'Content-Type': 'application/json', 'X-Casewright': 'studio' },
       body,
     });
-    if (response.status === 409) return error('A proposal is pending. Open Studio before trying again.');
+    if (response.status === 409) return error('The approval inbox is full. Review pending drafts in Studio.');
     if (response.status === 400) return error('Studio rejected the plan. Check for sensitive data.');
-    if (response.status === 202 && (await response.json()).queued === true)
-      return { content: [{ type: 'text', text: 'Draft queued for human review in Studio.' }] };
+    if (response.status === 202) {
+      const { queued, id } = await response.json();
+      if (queued === true) {
+        const suffix = z.uuid().safeParse(id).success ? ' Inbox id: ' + id : '';
+        return { content: [{ type: 'text', text: 'Draft queued for human review in Studio.' + suffix }] };
+      }
+    }
   } catch {
     // Never forward arbitrary local server responses to the client.
   }
