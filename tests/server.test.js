@@ -1023,7 +1023,7 @@ test('replay requires the current approval, exact destination and an existing st
   }
 });
 
-test('only valid, non-sensitive proposals can occupy the single in-memory slot', async t => {
+test('only valid, non-sensitive proposals enter the approval inbox in order', async t => {
   const { post, get } = await workspace(t);
   const plan = await get('/sample.json');
   const offer = '/api/proposals';
@@ -1033,14 +1033,18 @@ test('only valid, non-sensitive proposals can occupy the single in-memory slot',
   }
   await post(offer, { plan, reviewed: true }, 400);
   await post(offer, { plan: { ...plan, steps: [] } }, 400);
-  assert.deepEqual(await post(take, {}), {});
-  assert.deepEqual(await post(offer, { plan }, 202), { queued: true });
+  assert.deepEqual(await post(take, {}), { pending: 0 });
+  const first = await post(offer, { plan }, 202);
+  assert.equal(first.queued, true);
   await post(offer, { plan: { ...plan, title: 'token=abc' } }, 400);
-  await post(offer, { plan: { ...plan, title: 'Replacement' } }, 409);
+  const nextPlan = { ...plan, title: 'Second draft' };
+  const second = await post(offer, { plan: nextPlan }, 202);
+  assert.notEqual(second.id, first.id);
   await post(take, {}, 403, { host: 'other.example.test' });
   await post(take, {}, 403, { 'x-casewright': null });
-  assert.deepEqual(await post(take, {}), { plan });
-  assert.deepEqual(await post(take, {}), {});
+  assert.deepEqual(await post(take, {}), { plan, id: first.id, pending: 1 });
+  assert.deepEqual(await post(take, {}), { plan: nextPlan, id: second.id, pending: 0 });
+  assert.deepEqual(await post(take, {}), { pending: 0 });
 });
 
 test('only a reviewed capture from an approved run becomes a baseline', async t => {
