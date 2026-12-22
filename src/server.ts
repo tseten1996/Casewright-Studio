@@ -24,6 +24,7 @@ import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
 import { type Plan, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
+import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './eval.js';
 import { runDemo } from './runner.js';
 
 const files = new Map([
@@ -81,6 +82,7 @@ type DemoResult = WithHistory<ReturnType<typeof runDemo>> & { suggestions?: Retu
 export function makeServer(
   projectFile?: string, configuredOrigin?: string, comparisonRunner?: ComparisonRunner,
   launchRecorder?: Parameters<typeof record>[1], recordingsDir?: string, replayRunner = replayLocal,
+  evalRunners: { demo?: typeof runDemo; local?: typeof runLocal } = {},
 ) {
   // In-memory test workspaces must never evict the user's traces.
   const temporary = projectFile === ':memory:' ? mkdtempSync(join(tmpdir(), 'casewright-test-')) : undefined;
@@ -399,9 +401,9 @@ export function makeServer(
           planning = false;
         }
       }
-      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
+      if (!['/api/baseline', '/api/knowledge/save', '/api/folders', '/api/spec-path', '/api/save-spec', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local', '/api/compare', '/api/agent', '/api/repair', '/api/revise', '/api/rank'].includes(path)) fail('Unknown action.', 404);
       // A reviewed run can use a literal placeholder. Persistence and model calls stay strict.
-      const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/compare',
+      const allowRedacted = ['/api/baseline', '/api/preview', '/api/approve', '/api/run', '/api/eval', '/api/compare',
         '/api/replay-confirm', '/api/replay', '/api/local-confirm', '/api/local'].includes(path);
       const plan = validatePlan(data.plan, { allowRedacted });
       const code = compilePlan(plan, { allowRedacted });
@@ -417,6 +419,51 @@ export function makeServer(
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
       const snapshots = plan.steps.filter(step => step.action === 'screenshot');
+      function requireLocalTarget() {
+        if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
+          fail('Confirm the configured local application before running.', 403);
+      }
+      function consumeLocalConfirmation() {
+        if (!approval.confirmation || approval.confirmation !== data.confirmation)
+          fail('Confirm this local run again.', 403);
+        delete approval.confirmation;
+      }
+      if (path === '/api/eval') {
+        try {
+          validateK(data.k);
+        } catch (error) {
+          fail(error.message);
+        }
+        if (data.target !== 'demo' && data.target !== 'local') fail('Choose a demo or local target.');
+        if (data.faulty !== undefined && typeof data.faulty !== 'boolean') fail('Choose a boolean faulty value.');
+        if (plan.rows) fail('Evaluate plans without data rows.');
+        if (snapshots.length) fail('Evaluate plans without screenshot steps.');
+        if (data.target === 'demo' && plan.url !== '/demo') fail('Choose the bundled demo plan.', 403);
+        const local = data.target === 'local';
+        if (local) requireLocalTarget();
+        if (running) fail('A test is already running.', 409);
+        if (local) consumeLocalConfirmation();
+        const controller = new AbortController();
+        const viewport = runViewport('desktop');
+        const runner: EvalRunner = async (_, signal) => {
+          const result: EvalAttemptResult = local
+            ? await (evalRunners.local ?? runLocal)(plan, target, signal, undefined, undefined, viewport)
+            : await (evalRunners.demo ?? runDemo)(plan, base, data.faulty === true, undefined, 'chromium', viewport);
+          const { passed, failedStep, cause, durationMs, requests } = result;
+          return { passed, failedStep: failedStep > 0 ? failedStep : undefined, cause, durationMs, requests };
+        };
+        running = true;
+        active = { controller, token: data.token };
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          return send({ report: await runEval(data.k, runner, controller.signal) });
+        } finally {
+          res.off('close', cancel);
+          active = undefined;
+          running = false;
+        }
+      }
       if (path === '/api/baseline') {
         if (running) fail('Finish the run first.', 409);
         if (data.action === 'delete' && data.confirm === true) {
@@ -558,8 +605,7 @@ export function makeServer(
         return result;
       }
       if (path === '/api/local' || path === '/api/local-confirm') {
-        if (!target || !(plan.url === target || plan.url.startsWith(target + '/')) || data.confirm !== true)
-          fail('Confirm the configured local application before running.', 403);
+        requireLocalTarget();
         if (running) fail('A test is already running.', 409);
         if (browserLabel(data.browser) !== 'Chromium')
           fail('Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.');
@@ -568,9 +614,7 @@ export function makeServer(
           approval.confirmation = randomUUID();
           return send({ confirmation: approval.confirmation });
         }
-        if (!approval.confirmation || approval.confirmation !== data.confirmation)
-          fail('Confirm this local run again.', 403);
-        delete approval.confirmation;
+        consumeLocalConfirmation();
         running = true;
         const controller = new AbortController();
         active = { controller, token: data.token };
