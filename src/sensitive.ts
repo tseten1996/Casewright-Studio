@@ -72,7 +72,7 @@ function containsSecret(text: string) {
   return false;
 }
 
-const secretNames = ['MODEL_API_KEY', 'OPENAI_API_KEY', 'CASEWRIGHT_GITHUB_TOKEN'];
+const secretNames = ['MODEL_API_KEY', 'OPENAI_API_KEY', 'CASEWRIGHT_GITHUB_TOKEN', 'COMPOSIO_API_KEY'];
 
 export function configuredSecrets(): string[] {
   return secretNames.map(name => process.env[name]?.trim()).filter(Boolean);
