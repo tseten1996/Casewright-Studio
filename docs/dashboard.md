@@ -5,8 +5,7 @@ opener, leaving the original editor and unsaved changes in place. **Back to Stud
 loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
 
-Activity is a placeholder. Arrow keys move between
-tabs. Radix keeps the selection in React state, so the URL stays at `/dashboard`
+Arrow keys move between tabs. Radix keeps the selection in React state, so the URL stays at `/dashboard`
 and a reload returns to Connections. The server matches the full request URL,
 including any query string.
 
@@ -49,6 +48,19 @@ A short digest identifies each plan even when labels match or are missing.
   missing durations. Failure bars stack failed attempt counts by cause.
 
 Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
+
+## Activity
+
+Activity reads `GET /api/dashboard/activity` when you open the tab. Runs shows
+the latest 500 recorded runs by UTC day, kind and browser, plus the five most
+frequent failure causes. Approval Inbox runs stay in memory and are not shown.
+
+Agent Repairs groups proposals by kind, provider, acceptance and decision.
+The accepted flag is separate from the decision. A missing decision appears
+as “Unspecified”.
+
+Proof Pack counts and recent verdicts cover only the newest `proofLimit` (10)
+bundles. Activity is read-only and offers no downloads or actions.
 
 ## Metrics store
 
@@ -113,5 +125,5 @@ server as Studio. No build tools or separate dashboard server run on the user's
 machine.
 
 The Windows and Linux workflow smoke test opens the packaged dashboard and
-checks its heading and CSP. On a Mac, run `npm run package:mac`, launch the
+checks the Dashboard and Runs headings and CSP. On a Mac, run `npm run package:mac`, launch the
 built app and open Dashboard from the header.

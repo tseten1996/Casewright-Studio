@@ -15,6 +15,9 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
     document.addEventListener('securitypolicyviolation', event => violations.push(event.violatedDirective));
   });
   await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals: [] } }));
+  await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
+    runs: [], repairs: { total: 0, groups: [] }, proofs: { total: 0, byVerdict: {}, recent: [] },
+  } }));
   await page.goto('/dashboard');
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Back to Studio' })).toHaveAttribute('href', '/');
@@ -33,7 +36,9 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
     } else if (name === 'Evals') {
       await expect(panel.getByRole('alert')).toHaveText('No evaluations recorded yet. Run Evaluate in Studio.');
     } else {
-      await expect(panel).toContainText('Coming soon');
+      await expect(panel).toContainText('No runs recorded');
+      await expect(panel).toContainText('No repair proposals');
+      await expect(panel).toContainText('No retained Proof Packs');
     }
     await expect(page).toHaveURL('/dashboard');
   }
@@ -119,4 +124,62 @@ test('approved Studio demo evaluation appears as a pass@2 point', async ({ page 
   const point = page.locator('[data-slot="chart"]').first().locator('circle');
   await expect(point).toHaveCount(1);
   await expect(point).toHaveAccessibleName('Pass@2 met, 100% passed');
+});
+
+test('seeded Activity shows read-only run, repair and proof counts', async ({ page, baseURL }) => {
+  await page.addInitScript(() => {
+    const violations = [];
+    Object.assign(window, { violations });
+    document.addEventListener('securitypolicyviolation', event => violations.push(event.violatedDirective));
+  });
+  const unexpected = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' || new URL(request.url()).origin !== baseURL) unexpected.push(request.url());
+  });
+  const created = '2026-01-02T10:00:00.000Z';
+  const run = { created, kind: 'demo', browser: 'chromium', passed: true };
+  const proposal = { kind: 'repair', provider: '<img src=x>', accepted: true, decision: 'added', count: 3 };
+  await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
+    runs: [run, { ...run, passed: false, cause: '<b>timeout</b>' },
+      { ...run, created: '2026-01-01T10:00:00.000Z', kind: 'local', browser: 'firefox' }],
+    repairs: { total: 6, groups: [proposal,
+      { ...proposal, accepted: false, decision: 'discarded', count: 1 },
+      { ...proposal, kind: 'check', provider: 'mock', decision: 'pending', count: 2 }] },
+    proofs: { total: 3, byVerdict: { passed: 2, cancelled: 1 },
+      recent: ['cancelled', 'passed', 'passed'].map(verdict => ({ created, verdict })) },
+  } }));
+  await page.goto('/dashboard');
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  const charts = page.locator('[data-slot="chart"]');
+  await expect(charts.locator('svg.recharts-surface')).toHaveCount(4);
+  await expect(charts.first().locator('.recharts-bar-rectangle path')).toHaveCount(3);
+  await expect(charts.nth(1)).toContainText('<b>timeout</b>');
+  const row = name => page.getByRole('row', { name });
+  await expect(row('demo chromium 1 1')).toBeVisible();
+  await expect(row('local firefox 1 0')).toBeVisible();
+  await expect(row('repair <img src=x> Yes added 3')).toBeVisible();
+  await expect(row('repair <img src=x> No discarded 1')).toBeVisible();
+  await expect(row('check mock Yes pending 2')).toBeVisible();
+  await expect(charts.nth(2)).toContainText('pending');
+  await expect(charts.nth(3)).toContainText('failed');
+  await expect(page.getByText('passed 2', { exact: true })).toBeVisible();
+  await expect(row(/cancelled/)).toHaveCount(1);
+  await expect(page.locator('a[href^="/api/"]')).toHaveCount(0);
+  await expect(page.getByRole('tabpanel').locator('img, b, button')).toHaveCount(0);
+  expect(await page.evaluate(() => window['violations'])).toEqual([]);
+  expect(unexpected).toEqual([]);
+});
+
+test('one approved healthy Studio run increases the Activity pass count by one', async ({ page }) => {
+  await page.goto('/');
+  const before = await (await page.request.get('/api/dashboard/activity')).json();
+  const passed = before.runs.filter(run => run.passed).length;
+  await page.locator('#approve').click();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Approve version' }).click();
+  await page.getByRole('button', { name: 'Run healthy build' }).click();
+  await expect(page.getByRole('status', { name: 'Run results' })).toContainText('Healthy · Passed', { timeout: 28000 });
+  await page.goto('/dashboard');
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await expect(page.getByText(`Passed ${passed + 1}`, { exact: true })).toBeVisible();
 });

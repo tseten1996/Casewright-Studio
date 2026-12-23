@@ -1,14 +1,14 @@
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, Activity, ListChecks, Plug } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EvalsTab } from '@/features/evals/EvalsTab';
 import { ConnectionsTab } from '@/features/connections/ConnectionsTab';
-import { Card, CardTitle } from '@/components/ui/card';
+import { ActivityTab } from '@/features/activity/ActivityTab';
 
 const sections = [
-  { name: 'Connections', icon: Plug },
-  { name: 'Evals', icon: ListChecks },
-  { name: 'Activity', icon: Activity },
+  { name: 'Connections', Panel: ConnectionsTab },
+  { name: 'Evals', Panel: EvalsTab },
+  { name: 'Activity', Panel: ActivityTab },
 ];
 
 function App() {
@@ -22,13 +22,9 @@ function App() {
         <TabsList aria-label="Dashboard sections">
           {sections.map(({ name }) => <TabsTrigger className="text-muted-foreground" key={name} value={name}>{name}</TabsTrigger>)}
         </TabsList>
-        {sections.map(({ name, icon: Icon }) => (
+        {sections.map(({ name, Panel }) => (
           <TabsContent key={name} value={name}>
-            {name === 'Connections' ? <ConnectionsTab /> : name === 'Evals' ? <EvalsTab /> : <Card className="items-center gap-3 py-16">
-              <Icon className="text-primary" aria-hidden />
-              <CardTitle>{name}</CardTitle>
-              <p className="text-sm text-muted-foreground">Coming soon</p>
-            </Card>}
+            <Panel />
           </TabsContent>
         ))}
       </Tabs>
