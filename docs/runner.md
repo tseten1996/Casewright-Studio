@@ -28,7 +28,7 @@ The faulty version intentionally inserts a row labeled “Missing license”. A 
 
 ## How the run works
 
-The [server](../src/server.js) checks that the approval token matches the current plan. It provides the loopback origin and allows one run at a time. The [demo runner](../src/runner.js) accepts only the built-in `/demo` path. A separate worker handles explicitly configured local applications.
+The [server](../src/server.ts) checks that the approval token matches the current plan. It provides the loopback origin and allows one run at a time. The [demo runner](../src/runner.ts) accepts only the built-in `/demo` path. A separate worker handles explicitly configured local applications.
 
 `runDemo(plan, baseURL, faulty = false)` revalidates the [plan](plan.md) through the compiler. It writes the generated TypeScript and a separate Playwright configuration to a unique directory under the system temporary folder. Selecting the faulty build adds the `X-Casewright-Fixture` header to the browser context. The server uses this header to choose the variant on the initial page request.
 
@@ -71,7 +71,7 @@ The local app runner is off by default. Set `CASEWRIGHT_APP_ORIGIN` in the Studi
 
 ### Execution boundaries
 
-The [parent](../src/local-runner.js) starts a dedicated Node process with a temporary working directory and a limited set of environment variables. Model settings, approval tokens and project history are excluded. The [worker](../src/local-worker.js) starts a fresh Chromium instance and context. It executes validated locator operations directly using the compiler’s operation table. It never runs imported source, project configuration or generated TypeScript. Exported tests use the receiving project's own Playwright environment and do not inherit these controls.
+The [parent](../src/local-runner.ts) starts a dedicated Node process with a temporary working directory and a limited set of environment variables. Model settings, approval tokens and project history are excluded. The [worker](../src/local-worker.ts) starts a fresh Chromium instance and context. It executes validated locator operations directly using the compiler’s operation table. It never runs imported source, project configuration or generated TypeScript. Exported tests use the receiving project's own Playwright environment and do not inherit these controls.
 
 Studio refuses Firefox and WebKit for local apps because the worker relies on Chromium launch flags to restrict proxy bypass, DNS resolution and WebRTC traffic. Chromium is configured with a local proxy that closes connections. A Playwright route handler fetches matching HTTP requests with redirect following disabled. Cross-origin requests, redirects and WebSockets are rejected. The worker also marks proxy connections as blocked and refuses SharedWorker and WebRTC construction, even for same-origin use. Apps requiring those APIs should use an exported test in an isolated environment. Service workers and persistent downloads are disabled. A page can still issue requests to any path on the permitted origin. Test-only app configuration remains essential. The worker shares the local user account and provides no OS-level containment.
 
@@ -107,6 +107,12 @@ Public repositories work anonymously within GitHub's rate limits. For private hi
 
 When a lookup finds an issue, Studio saves the repository, issue number and title in plaintext with a project revision or knowledge-base version saved under that approval. If the knowledge-base version was already saved, Studio updates its issue after the lookup. Project revisions keep their status and issue as of the save. The sidebar reads these details locally, so older entries without issue metadata show **No GitHub issue linked**.
 
+## Evaluate repeat runs
+
+Approve a test without data rows or screenshot steps. Set **Attempts (k)** to 1–10 (default 3), choose **Demo** or a configured **Local app** under **Evaluation target**, then choose **Evaluate**. Confirm before running against a local app. Each attempt can change app data. **Cancel run** stops evaluation and keeps partial results.
+
+In the report, `pass@k` means at least one of k attempts passed. `Flaky` means at least one pass and at least one failure. For example, two passes and one failure give `yes` for both.
+
 ## PR proof packs
 
 Approve a single test without data rows, then choose **Request proof**. Proof requires a trace. Check the target and the first 12 characters of the plan digest before continuing. Studio runs desktop Chromium once against the configured local app or the healthy demo. A local run can change app data.
@@ -123,4 +129,4 @@ To scrub additional values, enter comma-separated environment variable names suc
 
 Review the redaction counts and every flagged screenshot, including images inside the trace. Text scrubbing cannot remove secrets from pixels. Download the trace to check files without previews. If anything sensitive remains, keep the pack private and rerun with safe test data.
 
-Check **I reviewed every flagged screenshot** to enable **Copy PR summary**. This copies Markdown to your clipboard. You decide what to paste or attach. Studio never posts the pack to GitHub.
+Check **I reviewed every flagged screenshot** to enable **Copy PR summary**. This copies Markdown to your clipboard. You decide what to paste or attach. Studio never uploads the pack. With optional [connected apps](../README.md#connected-apps-optional), you can send only the reviewed `summary.md` to an allow-listed destination after confirmation.

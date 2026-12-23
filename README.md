@@ -8,6 +8,8 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 [Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
 
+[See the whole workflow](docs/workflow.md) from draft through evaluation, repair and proof.
+
 ## Open as a macOS app
 
 To build once on a Mac, use Node.js 22.15 or later and npm in the project directory.
@@ -78,9 +80,11 @@ For the automated package check, install `desktop-file-utils xdotool xvfb xauth`
 3. Load the example again, review it and approve the version. Check that **Healthy build** passes and **Export test** saves a spec in Downloads. Edit a step and confirm that running and exporting require fresh approval.
 4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -ltnp` on Linux or `Get-NetTCPConnection -State Listen -OwningProcess (Get-Process node).Id` in PowerShell while Studio is open. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
 
-## Start locally from a terminal
+<a id="start-locally-from-a-terminal"></a>
 
-Use Node.js 22.15 or later and npm. From the project directory, run
+## Start locally
+
+Use Node.js 22.15 or later and npm. In a terminal, open the project directory and run
 
 ```sh
 npm ci
@@ -102,17 +106,23 @@ Under **Test runs**, choose **Run browser** to switch from Chromium (the default
 
 You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
 
+Choose **Evaluate** to [repeat the approved test](docs/runner.md#evaluate-repeat-runs) on one target. Check both `pass@k` and `Flaky` to see whether a passing attempt hid a failure.
+
 Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check**, select the list item count and choose **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. After a passing healthy demo run or comparison, Studio offers missing checks for the observed driver count and blank-license alert. Selected checks follow the observed step and any request checks attached to it. A check before an action does not verify its outcome.
 
 With a [configured model](docs/model.md) and a requirement, choose **Rank checks with model** to review the data before sending it. The model can reorder or omit observed checks. **Review missing checks** still shows the full list offline.
 
 When both builds pass with a model configured, you can choose **Suggest assertions with AI**. Review the comparison summary and other data before sending. Each eligible comparison allows one revision request. Local validation errors leave that request available. A provider failure uses it. The model can only append assertions. The revised draft needs approval before export or execution. Comparing alone never contacts a model.
 
-Agent proposals use a local mock by default. To enable the [OpenAI Agents SDK](docs/model.md#agent-proposals), set `CASEWRIGHT_AGENT_PROVIDER=openai` and supply `OPENAI_API_KEY` in the server environment before starting Studio. Each remote proposal requires confirmation and may incur API charges.
+Agent proposals use a local mock by default. To enable the [OpenAI Agents SDK](docs/model.md#agent-proposals), set `CASEWRIGHT_AGENT_PROVIDER=openai` and supply `OPENAI_API_KEY` in the server environment before starting Studio. Each remote proposal requires confirmation and may incur API charges. For locator repair only, Studio also supports [Claude and GitHub Copilot adapters](docs/model.md#agent-adapters-and-self-healing).
 
 Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Restoring the step with Undo or Redo marks it as added again. Approved decisions are final. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
 
-**Connected apps (optional)** are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup. Intake returns screened GitHub or Linear issue text to fill the request box. Review it and choose **Submit** to save the request. For delivery, set `CASEWRIGHT_COMPOSIO_DESTINATIONS` to a comma-separated list of up to 16 issue references such as `acme/store/issues/3,TEAM-42`. Only listed destinations can receive comments. Each send requires confirmation of the destination and exact PR Proof Pack summary text (`summary.md`). No other files are sent. Remote calls may incur Composio charges.
+Choose **Request proof** to create a local [PR Proof Pack](docs/runner.md#pr-proof-packs) and review its screenshots before copying the summary.
+
+### Connected apps (optional)
+
+Connected apps are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup. Intake returns screened GitHub or Linear issue text to fill the request box. Review it and choose **Submit request** to save the request. For delivery, set `CASEWRIGHT_COMPOSIO_DESTINATIONS` to a comma-separated list of up to 16 issue references such as `acme/store/issues/3,TEAM-42`. Only listed destinations can receive comments. Each send requires confirmation of the destination and exact PR Proof Pack summary text (`summary.md`). No other files are sent. Remote calls may incur Composio charges.
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 
@@ -178,7 +188,9 @@ Call `list_workflows` with `{}` to get current project and knowledge-base titles
 
 To suggest a change, run Studio with `npm start` and open its printed loopback URL. If you change the default port (4317), set the same `PORT` in the MCP server environment. Call `propose_plan` with `{"plan": ...}` using a complete plan like the one returned by `read_plan`. Both processes validate the plan and check for sensitive data.
 
-Studio holds one pending proposal in memory. The next available visible editor opens it as an unsaved draft marked **Proposed by an agent**. If you have unsaved changes, you can cancel to keep them and discard the proposal. Loading the draft clears approval. Review all steps, targets and assertions before approving.
+Studio queues each proposal in the **Approval inbox** as an unsaved draft. Choose **Refresh**, then **Open as draft** to compare it with the last approval in this tab, if available. Choose **Load draft** after comparison. Without a baseline, the draft opens directly. Loading a draft clears approval. To reject a proposal instead, choose **Discard** in the inbox.
+
+Two read-only tools let clients follow the review. Call `list_inbox` with `{}` for titles and review states, then `inbox_status` with `{"id": "<uuid>"}` for one proposal’s state and test results. A reported approval grants the client no permission to export or run the test.
 
 Your client may send results to a model. Use synthetic data and treat titles and plan contents as untrusted input. No MCP tool can save, approve, export or run a test. Those actions still require human review in Studio.
 

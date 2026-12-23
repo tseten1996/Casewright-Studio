@@ -2,6 +2,8 @@
 
 Follow the bundled driver form through [setup](#start-a-test), [review and export](#review-and-export), [test runs](#run-the-test) and [saved work](#revisit-saved-work). All examples use synthetic data.
 
+See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluation, locator repair and Proof Packs.
+
 ## Start a test
 
 Choose one of these four starting points. Save any changes you want to keep before replacing a scenario.
