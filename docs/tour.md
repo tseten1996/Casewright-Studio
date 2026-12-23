@@ -92,6 +92,20 @@ At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the 
 
 Inspect every flagged screenshot for sensitive content before checking **I reviewed every flagged screenshot** to enable **Copy PR summary**.
 
+## Review trends in the Dashboard
+
+Approve the test and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the Studio header to review results in a separate, read-only window.
+
+![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
+
+In **Evals**, select a plan. Here, four of five evaluations met **Pass@k**, but two were flaky. The failure bars show that every failed attempt timed out.
+
+![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
+
+Open **Activity** to compare runs per day, review Agent Repairs and check recent Proof Pack verdicts.
+
+Choose **Back to Studio** for a fresh Studio view, or switch to the original window to continue with your unsaved changes.
+
 ## Revisit saved work
 
 ![Local projects dialog previewing the first draft revision](screenshots/projects.png)

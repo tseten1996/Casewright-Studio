@@ -10,6 +10,8 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 [See the whole workflow](docs/workflow.md) from draft through evaluation, repair and proof.
 
+[Open the Studio Dashboard](docs/dashboard.md) to review connection status, evaluation trends and run activity without changing anything.
+
 ## Open as a macOS app
 
 To build once on a Mac, use Node.js 22.15 or later and npm in the project directory.
@@ -108,6 +110,8 @@ You can also click **Compare both builds** to run them in sequence. If the healt
 
 Choose **Evaluate** to [repeat the approved test](docs/runner.md#evaluate-repeat-runs) on one target. Check both `pass@k` and `Flaky` to see whether a passing attempt hid a failure.
 
+Evaluation results also appear in [**Dashboard → Evals**](docs/dashboard.md#evals) as pass@k, flakiness and failure trends.
+
 Try deleting step 5 from the example, approving again and comparing. Both builds pass even though one adds an invalid driver. Choose **Review missing check**, select the list item count and choose **Add to draft** to restore the zero-count assertion offline. Review and approve again, then compare to see the difference. After a passing healthy demo run or comparison, Studio offers missing checks for the observed driver count and blank-license alert. Selected checks follow the observed step and any request checks attached to it. A check before an action does not verify its outcome.
 
 With a [configured model](docs/model.md) and a requirement, choose **Rank checks with model** to review the data before sending it. The model can reorder or omit observed checks. **Review missing checks** still shows the full list offline.
@@ -123,6 +127,8 @@ Choose **Request proof** to create a local [PR Proof Pack](docs/runner.md#pr-pro
 ### Connected apps (optional)
 
 Connected apps are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup.
+
+[**Dashboard → Connections**](docs/dashboard.md#connections) shows whether Composio is configured. It reads only local settings and never shows key values.
 
 Intake only fills the request box with screened GitHub, Linear or Jira issue text. Studio imports Jira descriptions as plain text. Review it and choose **Submit request** to save the request.
 

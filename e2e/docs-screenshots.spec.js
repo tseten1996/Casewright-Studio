@@ -89,6 +89,49 @@ test('proof review before copying the PR summary', async ({ page }) => {
   await capture(page.getByRole('dialog'), 'proof');
 });
 
+async function openDashboardTab(page, name) {
+  // Fit the full chart panels within the PNG budget.
+  await page.setViewportSize({ width: 800, height: 720 });
+  await page.goto('/dashboard');
+  await page.locator('#root').evaluate(root => { root.style.zoom = '0.67'; });
+  await page.getByRole('tab', { name }).click();
+  // Keep chart tooltips hidden when the panel scrolls into view.
+  await page.mouse.move(0, 0);
+  return page.getByRole('tabpanel', { name });
+}
+
+test('Dashboard Evals for one plan', async ({ page }) => {
+  const planDigest = 'a'.repeat(64);
+  const evals = [0, 1, 0, 1, 2].map((failures, index) => ({
+    created: `2026-12-${22 - index}T10:00:00.000Z`,
+    planDigest, label: 'Reject a blank license number', k: 2,
+    passRate: (2 - failures) / 2, passAtK: failures < 2, flaky: failures === 1,
+    medianMs: 200, causes: failures ? { 'timed out': failures } : {},
+  }));
+  await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals } }));
+  const panel = await openDashboardTab(page, 'Evals');
+  await panel.getByRole('combobox', { name: 'Plan' }).selectOption(planDigest);
+  await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
+  await capture(panel, 'dashboard-evals');
+});
+
+test('Dashboard Activity for runs, repairs and proof', async ({ page }) => {
+  const created = '2026-12-22T10:00:00.000Z';
+  const run = { created, kind: 'demo', browser: 'chromium', passed: true };
+  const proposal = { kind: 'repair', provider: 'mock', accepted: true, decision: 'added', count: 3 };
+  await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
+    runs: [run, { ...run, passed: false, cause: 'timed out' },
+      { ...run, created: '2026-12-21T10:00:00.000Z', kind: 'local', browser: 'firefox' }],
+    repairs: { total: 4, groups: [proposal,
+      { ...proposal, accepted: false, decision: 'discarded', count: 1 }] },
+    proofs: { total: 2, byVerdict: { passed: 1, cancelled: 1 },
+      recent: [{ created, verdict: 'passed' }, { created: '2026-12-21T10:00:00.000Z', verdict: 'cancelled' }] },
+  } }));
+  const panel = await openDashboardTab(page, 'Activity');
+  await expect(panel.locator('svg.recharts-surface')).toHaveCount(4);
+  await capture(panel, 'dashboard-activity');
+});
+
 // Queue proposals last so later page loads cannot pick up a pending draft.
 test('pending proposals in the approval inbox', async ({ page, baseURL }) => {
   await page.locator('#inbox').click();
