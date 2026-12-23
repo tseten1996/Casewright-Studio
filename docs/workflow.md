@@ -38,7 +38,7 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
    Inspect every flagged screenshot for sensitive content before checking **I reviewed every flagged screenshot** to enable **Copy PR summary**.
 
-9. **Optional delivery**. Composio intake only fills the request box. For delivery, review the destination and exact summary text. After confirmation, Studio sends only the reviewed `summary.md` to an allow-listed destination such as `acme/store/issues/3`. See [Connected apps](../README.md#connected-apps-optional).
+9. **Optional delivery**. Composio intake only fills the request box. Review the text and choose **Submit request** to save it. For delivery, review the destination and exact summary text. After confirmation, Studio sends only the reviewed `summary.md` to an allow-listed destination such as `acme/store/issues/3` or `jira:PROJ-7`. Use the `jira:` prefix for Jira because Studio reads `PROJ-7` as a Linear key. See [Connected apps](../README.md#connected-apps-optional).
 
 10. **Save and revisit**. Save a project revision to resume editing or choose **Save to knowledge base** to reuse an approved workflow. Use **Save to folder** for one spec or **Save approved specs** for a suite. Return to **Saved workflows** to find earlier work. See [local projects](projects.md) and [Revisit saved work](tour.md#revisit-saved-work).
 
