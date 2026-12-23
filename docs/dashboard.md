@@ -5,10 +5,32 @@ opener, leaving the original editor and unsaved changes in place. **Back to Stud
 loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
 
-Connections, Evals and Activity are read-only placeholders. Arrow keys move between
+Evals and Activity are placeholders. Arrow keys move between
 tabs. Radix keeps the selection in React state, so the URL stays at `/dashboard`
 and a reload returns to Connections. The server matches the full request URL,
 including any query string.
+
+## Connections
+
+Connections reads local configuration without contacting providers. Configured
+means Studio recognizes the settings. It does not verify credentials or reachability.
+The table shows status, a reason and setup instructions. Environment variable
+values, even partial values, are never shown or returned by the dashboard API.
+
+| Connection | Environment variables |
+| --- | --- |
+| Model planner | `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY` |
+| OpenAI | `CASEWRIGHT_AGENT_PROVIDER`, `OPENAI_API_KEY` |
+| Claude | `CASEWRIGHT_AGENT_PROVIDER`, `ANTHROPIC_API_KEY` |
+| GitHub Copilot | `CASEWRIGHT_AGENT_PROVIDER` |
+| Offline mock | None required |
+| Composio | `COMPOSIO_API_KEY`, `CASEWRIGHT_COMPOSIO_USER_ID`, `CASEWRIGHT_COMPOSIO_DESTINATIONS` |
+| GitHub history | `CASEWRIGHT_GITHUB_REPO`, `CASEWRIGHT_GITHUB_PATH`, `CASEWRIGHT_GITHUB_TOKEN` |
+| Local app | `CASEWRIGHT_APP_ORIGIN` |
+| Trusted origin | `CASEWRIGHT_TRUSTED_ORIGIN` |
+| Storage | `CASEWRIGHT_DB` |
+
+Storage reports only “default location”, “custom file” or “in-memory”.
 
 ## Offline build and CSP
 
@@ -33,11 +55,11 @@ adding the first rendered chart.
 
 ## Read boundary
 
-The shell requests no data. Future readers should call `getJson` with an exact
+Connections reads `GET /api/dashboard/connections`. Future readers should call `getJson` with an exact
 local path and register it in the route map in `src/dashboard-api.ts`. The
 server validates Host first. The dashboard guard rejects non-GET methods (405)
 and any conflicting Origin or Sec-Fetch-Site header (403) before lookup.
-The map is empty, so permitted reads currently return 404. Keep untrusted
+Unknown routes return 404. Keep untrusted
 values as text and keep approval, export and execution in Studio.
 
 ## How the dashboard ships in the Mac, Windows and Linux apps
