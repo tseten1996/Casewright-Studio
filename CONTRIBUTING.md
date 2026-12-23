@@ -26,6 +26,7 @@ Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit 
 | Area | Files |
 | --- | --- |
 | Scenario editor, preview and sample form | `web/` |
+| Read-only Studio Dashboard | `dashboard/`, `src/dashboard-api.ts`, `src/connections.ts`, `e2e/dashboard.spec.js`, [Dashboard](docs/dashboard.md) |
 | Desktop recorder and TypeScript import | `src/record.js`, `src/importer.js` |
 | Plan validation and TypeScript generation | `src/plan.ts`, [plan format](docs/plan.md) |
 | Optional model requests and response validation | `src/planner.js`, [model setup](docs/model.md) |
@@ -33,7 +34,7 @@ Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit 
 | Local app execution | `src/local-runner.js`, `src/local-worker.js`, `e2e/local.spec.js` |
 | Local HTTP API, approval and demo execution | `src/server.js`, `src/runner.js` |
 
-Run `CASEWRIGHT_DOCS_SCREENSHOTS=1 npm run test:e2e -- docs-screenshots` to refresh the five workflow screenshots.
+Run `CASEWRIGHT_DOCS_SCREENSHOTS=1 npm run test:e2e -- docs-screenshots` to refresh the workflow and Dashboard screenshots.
 
 For a new action or assertion, update validation and compilation first. Add coverage for a valid plan and a rejected input. Check the editor, importer, model instructions and documentation for matching changes. If a recording cannot be represented faithfully, report the unsupported line or surface the conversion for review.
 

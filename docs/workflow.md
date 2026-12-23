@@ -42,6 +42,12 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
 10. **Save and revisit**. Save a project revision to resume editing or choose **Save to knowledge base** to reuse an approved workflow. Use **Save to folder** for one spec or **Save approved specs** for a suite. Return to **Saved workflows** to find earlier work. See [local projects](projects.md) and [Revisit saved work](tour.md#revisit-saved-work).
 
+**Monitor (read-only)**
+
+After approving the test, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the header. It opens a separate window and cannot approve, export or run anything. In **Evals**, filter by plan and compare **Pass@k** and **Flaky rate** with the failure-cause bars. Open **Activity** for daily runs, Agent Repairs and Proof Pack verdicts. **Back to Studio** opens a fresh view. Switch to the original window to resume unsaved edits.
+
+![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
+
 > **Safety model**
 >
 > Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.

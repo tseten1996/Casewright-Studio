@@ -29,6 +29,11 @@ values, even partial values, are never shown or returned by the dashboard API.
 | Trusted origin | `CASEWRIGHT_TRUSTED_ORIGIN` |
 | Storage | `CASEWRIGHT_DB` |
 
+`CASEWRIGHT_COMPOSIO_DESTINATIONS` accepts comma-separated issue references in
+the forms `owner/repo/issues/N` (GitHub), `TEAM-N` (Linear) and `jira:PROJ-N` (Jira).
+Invalid destinations make Composio **Unavailable**. The row shows the reason
+from [src/composio.ts](../src/composio.ts). See [Connected apps](../README.md#connected-apps-optional).
+
 Storage reports only “default location”, “custom file” or “in-memory”.
 
 ## Evals
@@ -49,6 +54,8 @@ A short digest identifies each plan even when labels match or are missing.
 
 Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
+![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
+
 ## Activity
 
 Activity reads `GET /api/dashboard/activity` when you open the tab. Runs shows
@@ -61,6 +68,8 @@ as “Unspecified”.
 
 Proof Pack counts and recent verdicts cover only the newest `proofLimit` (10)
 bundles. Activity is read-only and offers no downloads or actions.
+
+![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
 
 ## Metrics store
 
@@ -108,8 +117,13 @@ CSP violations and off-origin requests on the shell and during chart hover and r
 
 ## Read boundary
 
-Connections reads `GET /api/dashboard/connections`. Future readers should call `getJson` with an exact
-local path and register it in the route map in `src/dashboard-api.ts`. The
+The route map in [src/dashboard-api.ts](../src/dashboard-api.ts) registers three local reads.
+
+- `GET /api/dashboard/connections`
+- `GET /api/dashboard/evals`
+- `GET /api/dashboard/activity`
+
+For a new reader, call `getJson` with an exact local path and register it in the route map. The
 server validates Host first. The dashboard guard rejects non-GET methods (405)
 and any conflicting Origin or Sec-Fetch-Site header (403) before lookup.
 Unknown routes return 404. Keep untrusted
