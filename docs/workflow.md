@@ -1,0 +1,31 @@
+# Casewright Studio workflow
+
+Follow the bundled driver form from draft to saved test. Skip the agent and connected app steps if you’re working offline.
+
+1. **Start**. Choose **Load example** to test what happens when a driver submits a blank license number. For your own test, choose **Record actions**, **Import**, **New test** or **Draft with AI**. See [Start a test](tour.md#start-a-test), [recording](recording.md) and [model setup](model.md).
+
+2. **Agent proposals (MCP)**. A client can call `propose_plan` to queue an unsaved draft for review. Studio waits for human review. The client cannot save, approve, export or run the test. See [MCP client setup and tools](../README.md#read-workflows-and-propose-drafts-from-an-mcp-client).
+
+3. **Approval Inbox**. Open **Approval inbox** in the header (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
+
+4. **Review and approve**. Choose **Approve test**. Drift lint reports blockers, warnings and info. Only blockers prevent approval. Fix each blocker or waive it with a 10–500 character reason. Waivers apply only to this version and are never saved. Review **Weakened** rows and explicitly sign off on weakened or removed assertions before choosing **Approve version**. The server issues the token required for **Export test** and execution. Edits clear approval. See [Drift lint and approval](plan.md#drift-lint-and-approval).
+
+5. **Run**. Set **Run browser** and **Screen size**. Choose **Healthy build**, **Faulty build** or **Compare both builds**. Only the faulty form adds an invalid driver. For a configured local app, select Chromium, choose **Run local app** and confirm the destination. See the [runner guide](runner.md) and [Catch a bug in the sample form](../README.md#catch-a-bug-in-the-sample-form).
+
+6. **Evaluate repeat runs**. After approval, set **Attempts (k)** to 1–10 (default 3), choose an **Evaluation target** and select **Evaluate**. Plans with data rows or screenshot steps are ineligible. Confirm local runs first. **Cancel run** keeps partial results. Check `pass@k` and `Flaky` together to spot inconsistent results. See [Evaluate repeat runs](runner.md#evaluate-repeat-runs).
+
+7. **Repair a broken locator**. If a target is missing, choose a **Repair adapter** (offline mock, OpenAI, Claude or GitHub Copilot) and select **Suggest repair with agent**. Confirm before any remote call. Review the replacement, then choose **Load repair as draft**. The unapproved draft changes only the failed locator and can never change assertions. Review and approve it before rerunning. See [Agent adapters and self-healing](model.md#agent-adapters-and-self-healing).
+
+8. **Proof Pack**. Choose **Request proof**, enter environment variable names whose values Studio should scrub, and confirm the run. Never enter the values themselves. Review every flagged screenshot and check **I reviewed every flagged screenshot** to enable **Copy PR summary**. See [PR proof packs](runner.md#pr-proof-packs).
+
+9. **Optional delivery**. Composio intake only fills the request box. For delivery, review the destination and exact summary text. After confirmation, Studio sends only the reviewed `summary.md` to an allow-listed destination such as `acme/store/issues/3`. See [Connected apps](../README.md#connected-apps-optional).
+
+10. **Save and revisit**. Save a project revision to resume editing or choose **Save to knowledge base** to reuse an approved workflow. Use **Save to folder** for one spec or **Save approved specs** for a suite. Return to **Saved workflows** to find earlier work. See [local projects](projects.md) and [Revisit saved work](tour.md#revisit-saved-work).
+
+> **Safety model**
+>
+> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
+
+| Environment variable | Where to configure it |
+| --- | --- |
+| `CASEWRIGHT_TRUSTED_ORIGIN` | [Open Studio from your phone (Tailscale)](../README.md#open-studio-from-your-phone-tailscale) |
