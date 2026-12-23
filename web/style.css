@@ -157,6 +157,14 @@ pre:focus-visible {
 .plain {
   color: #506360;
 }
+#dashboard-link {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+#dashboard-link:hover,
 .plain:where(:enabled):hover,
 .link:where(:enabled):hover {
   box-shadow: none;

@@ -29,6 +29,16 @@ try {
   await page.getByRole('button', { name: 'Cancel recording' }).click();
   await expect(page.locator('#record-status')).toHaveText('Not recording');
   await expect(page.locator('#badge')).toHaveText('Approved');
+
+  const dashboard = await browser.newPage();
+  await dashboard.addInitScript(() => {
+    const violations = [];
+    Object.assign(window, { violations });
+    document.addEventListener('securitypolicyviolation', event => violations.push(event.violatedDirective));
+  });
+  await dashboard.goto(origin + '/dashboard');
+  await expect(dashboard.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  expect(await dashboard.evaluate(() => window['violations'])).toEqual([]);
 } finally {
   await browser.close();
 }
