@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { integrationFromEnv } from '../src/composio.js';
 import { fakeAdapter, integrationErrors, parseRef } from '../src/integrations.js';
 import { proofStore } from '../src/proof-store.js';
 import { makeServer } from '../src/server.js';
@@ -14,7 +15,7 @@ const destination = 'acme/store/issues/3';
 const routes = ['intake', 'deliver-confirm', 'deliver'];
 const prefix = '/api/integrations/';
 
-/** @param {ReturnType<typeof fakeAdapter> | null | "env"} [adapter] */
+/** @param {ReturnType<typeof fakeAdapter> | import('../src/integrations.js').Integration | null | "env"} [adapter] */
 async function workspace(t, adapter = fakeAdapter(), key = '', allowed = destination) {
   const home = await mkdtemp(join(tmpdir(), 'cw-apps-'));
   const previous = { ...process.env };
@@ -33,7 +34,7 @@ async function workspace(t, adapter = fakeAdapter(), key = '', allowed = destina
   });
   const db = join(home, 'projects.db');
   const server = adapter === 'env' ? makeServer(db) : makeServer(db, undefined, undefined, undefined,
-    undefined, undefined, undefined, adapter && { adapter, destinations: [parseRef(allowed)] });
+    undefined, undefined, undefined, adapter && ('adapter' in adapter ? adapter : { adapter, destinations: [parseRef(allowed)] }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -119,14 +120,17 @@ test('only one connected request can run at a time', async t => {
 
 const summary = '# Proof Pack\nCheckout passed.';
 async function bundle(t, fake = fakeAdapter(), allowed = destination) {
-  const { home, post } = await workspace(t, fake, '', allowed);
+  return { fake, ...await seedProof(await workspace(t, fake, '', allowed), allowed) };
+}
+
+async function seedProof({ home, post }, allowed) {
   const proofs = proofStore(join(home, '.casewright'));
   const { id, dir } = await proofs.create();
   await proofs.write(id, 'summary.md', summary);
   const input = { proofId: id, destination: allowed };
   const review = (status = 200, changes = {}) => post(prefix + 'deliver-confirm', { ...input, ...changes }, status);
   const rewrite = value => writeFile(join(dir, 'summary.md'), value);
-  return { fake, review, rewrite, post, input };
+  return { review, rewrite, post, input };
 }
 
 test('review returns only the screened summary for a configured destination without sending', async t => {
@@ -194,4 +198,36 @@ test('Jira intake and confirmed delivery use the canonical allowlisted reference
   assert.deepEqual(fake.sent, []);
   await post(prefix + 'deliver', { ...input, confirmation, confirm: true });
   assert.deepEqual(fake.sent, [{ ref, body: summary }]);
+});
+
+test('Composio Jira delivery requires a fresh review for each attempt', async t => {
+  const ref = 'jira:PROJ-7';
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)]);
+    return Response.json({ successful: calls.length === 1 });
+  };
+  const { integration } = integrationFromEnv({
+    COMPOSIO_API_KEY: 'synthetic-composio-key', CASEWRIGHT_COMPOSIO_USER_ID: 'studio',
+    CASEWRIGHT_COMPOSIO_DESTINATIONS: ref,
+  }, request);
+  assert.ok(integration);
+  const { post, review, input } = await seedProof(await workspace(t, integration), ref);
+  assert.deepEqual(await review(403, { destination: 'jira:PROJ-8' }), { error: integrationErrors.destination });
+  const result = await review();
+  assert.deepEqual(result, { confirmation: result.confirmation, destination: ref, text: summary });
+  assert.equal(calls.length, 0);
+
+  const body = { ...input, confirmation: result.confirmation, confirm: true };
+  const again = { error: 'Review and confirm this delivery again.' };
+  assert.deepEqual(await post(prefix + 'deliver', body), { delivered: true, destination: ref });
+  assert.deepEqual(await post(prefix + 'deliver', body, 403), again);
+  assert.deepEqual(calls, [['https://backend.composio.dev/api/v3.1/tools/execute/JIRA_ADD_COMMENT', {
+    user_id: 'studio', version: 'latest', arguments: { issue_id_or_key: 'PROJ-7', comment: summary },
+  }]]);
+
+  const retry = { ...body, confirmation: (await review()).confirmation };
+  assert.deepEqual(await post(prefix + 'deliver', retry, 502), { error: integrationErrors.unavailable });
+  assert.deepEqual(await post(prefix + 'deliver', retry, 403), again);
+  assert.equal(calls.length, 2);
 });

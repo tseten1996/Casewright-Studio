@@ -122,7 +122,8 @@ export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fe
         await execute('GITHUB_CREATE_AN_ISSUE_COMMENT', { ...githubArgs(ref), body }, signal);
       else if (ref.kind === 'linear')
         await execute('LINEAR_CREATE_LINEAR_COMMENT', { issueId: ref.id, body }, signal);
-      else throw new Error('Composio request failed.');
+      else
+        await execute('JIRA_ADD_COMMENT', { issue_id_or_key: ref.key, comment: body }, signal);
     },
   };
 }
