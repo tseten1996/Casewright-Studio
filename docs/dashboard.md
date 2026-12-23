@@ -5,7 +5,7 @@ opener, leaving the original editor and unsaved changes in place. **Back to Stud
 loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
 
-Evals and Activity are placeholders. Arrow keys move between
+Activity is a placeholder. Arrow keys move between
 tabs. Radix keeps the selection in React state, so the URL stays at `/dashboard`
 and a reload returns to Connections. The server matches the full request URL,
 including any query string.
@@ -31,6 +31,24 @@ values, even partial values, are never shown or returned by the dashboard API.
 | Storage | `CASEWRIGHT_DB` |
 
 Storage reports only “default location”, “custom file” or “in-memory”.
+
+## Evals
+
+Evals reads the latest 200 evaluations from `GET /api/dashboard/evals` and
+plots them oldest first. Choose a plan to filter all charts and cards locally.
+A short digest identifies each plan even when labels match or are missing.
+
+- Pass rate is the share of completed attempts that passed in one evaluation.
+  **Pass@k** means at least one attempt passed out of up to k attempts.
+  The card shows the share of evaluations meeting that condition.
+- **Flaky** means the evaluation had both passing and failing attempts.
+  These evaluations also meet pass@k. The card covers the full selection.
+  Each rolling point uses the current evaluation and up to nine preceding
+  evaluations in the selection, dividing by the number available.
+- Median duration is the median of reported evaluation medians, excluding
+  missing durations. Failure bars stack failed attempt counts by cause.
+
+Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
 ## Metrics store
 
@@ -74,8 +92,7 @@ The components come from the [shadcn/ui new-york-v4 registry](https://ui.shadcn.
 The chart wrapper omits the dynamic style element. Pass values such as
 `var(--chart-1)` from the five static chart colors to series fills or strokes.
 Avoid scroll-lock components that inject styles. The browser test checks for
-CSP violations and off-origin requests on the shell. Run the same checks when
-adding the first rendered chart.
+CSP violations and off-origin requests on the shell and during chart hover and resize.
 
 ## Read boundary
 

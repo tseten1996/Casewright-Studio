@@ -1,8 +1,7 @@
-// Keep the chart primitives in the offline bundle even before the first data panel ships.
-export * from '@/components/ui/chart';
 import { createRoot } from 'react-dom/client';
 import { ArrowLeft, Activity, ListChecks, Plug } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { EvalsTab } from '@/features/evals/EvalsTab';
 import { ConnectionsTab } from '@/features/connections/ConnectionsTab';
 import { Card, CardTitle } from '@/components/ui/card';
 
@@ -25,7 +24,7 @@ function App() {
         </TabsList>
         {sections.map(({ name, icon: Icon }) => (
           <TabsContent key={name} value={name}>
-            {name === 'Connections' ? <ConnectionsTab /> : <Card className="items-center gap-3 py-16">
+            {name === 'Connections' ? <ConnectionsTab /> : name === 'Evals' ? <EvalsTab /> : <Card className="items-center gap-3 py-16">
               <Icon className="text-primary" aria-hidden />
               <CardTitle>{name}</CardTitle>
               <p className="text-sm text-muted-foreground">Coming soon</p>
