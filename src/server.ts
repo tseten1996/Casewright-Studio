@@ -1,3 +1,4 @@
+import { assertDashboardRead, dashboardRead, isDashboardApi } from './dashboard-api.js';
 import { traceSkipReason } from './sensitive.js';
 import { buildProof } from './proof.js';
 import { emptyReport, mergeReports, scrubText, secretsFromEnv } from './scrubber.js';
@@ -43,6 +44,9 @@ import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './e
 import { runDemo } from './runner.js';
 
 const files = new Map([
+  ['/dashboard', ['dashboard/index.html', 'text/html']],
+  ['/dashboard/app.js', ['dashboard/app.js', 'text/javascript']],
+  ['/dashboard/app.css', ['dashboard/app.css', 'text/css']],
   ['/', ['index.html', 'text/html']],
   ['/projects.js', ['projects.js', 'text/javascript']],
   ['/filename.js', ['filename.js', 'text/javascript']],
@@ -275,6 +279,7 @@ export function makeServer(
           });
           return await pipeline(stream, res);
         }
+        if (isDashboardApi(path)) return send(await dashboardRead(req, self));
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
         let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
@@ -285,6 +290,7 @@ export function makeServer(
           );
         return send(asset[1] === 'application/json' ? JSON.parse(body) : body, 200, asset[1]);
       }
+      if (isDashboardApi(path)) assertDashboardRead(req, self);
       if (req.method !== 'POST') fail('Method not allowed.', 405);
       if (
         req.headers.origin !== self ||
