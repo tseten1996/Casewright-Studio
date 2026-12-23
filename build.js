@@ -27,3 +27,11 @@ execFileSync(process.execPath, [fileURLToPath(tailwind), '-i', 'dashboard/src/st
   '-o', dashboard + '/app.css', '--minify'], { stdio: 'inherit' });
 cpSync('dashboard/index.html', dashboard + '/index.html');
 renameSync(dashboard + '/app.js.LEGAL.txt', dashboard + '/THIRD-PARTY-LICENSES.txt');
+
+await build({
+  entryPoints: ['dashboard/src/features/evals/metrics.test.ts'],
+  platform: 'node',
+  format: 'esm',
+  bundle: true,
+  outfile: 'dist/build/tests/dashboard-evals-metrics.test.js',
+});
