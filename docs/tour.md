@@ -1,6 +1,6 @@
 # Casewright Studio screenshot tour
 
-Follow the bundled driver form through [setup](#start-a-test), [review and export](#review-and-export), [test runs](#run-the-test) and [saved work](#revisit-saved-work). All examples use synthetic data.
+Follow the bundled driver form through [setup](#start-a-test), [agent proposals](#review-agent-proposals), [review and export](#review-and-export), [review findings](#resolve-review-findings), [test runs](#run-the-test), [repeat runs](#evaluate-repeat-runs), [proof sharing](#share-proof) and [saved work](#revisit-saved-work). All examples use synthetic data.
 
 See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluation, locator repair and Proof Packs.
 
@@ -32,6 +32,12 @@ Choose one of these four starting points. Save any changes you want to keep befo
 
 **New test** clears the scenario. Enter a name and start URL, describe the expected result and choose **Add step**.
 
+### Review agent proposals
+
+![Approval inbox with two pending MCP proposals and Open as draft and Discard buttons](screenshots/inbox.png)
+
+**Open as draft** lets you inspect an agent proposal before deciding whether to approve it.
+
 ## Review and export
 
 ![Step 5 set to Has count with role listitem and value 0](screenshots/edit.png)
@@ -45,6 +51,16 @@ Choose one of these four starting points. Save any changes you want to keep befo
 ![Approved Playwright preview with Save to folder and Export test controls](screenshots/export.png)
 
 **Export test** downloads the approved TypeScript spec. **Save to folder** lets you review the destination before writing the file.
+
+### Resolve review findings
+
+![Missing assertion blocker with Waive checked and Demo smoke test entered as the reason](screenshots/drift-lint.png)
+
+A waiver explains why this version can omit an assertion, but a human still needs to review and approve it.
+
+![Baseline and proposed steps with the removed count assertion marked Weakened and sign-off unchecked](screenshots/weakened.png)
+
+Sign off only if you accept that the test will no longer check whether the driver list stays empty.
 
 ## Run the test
 
@@ -63,6 +79,18 @@ After [configuring a disposable local app](runner.md#local-application-runs), se
 ![Passing Chromium run with a successful GET request to /demo](screenshots/local.png)
 
 **Test runs** shows the result and local requests. Here a separate loopback server served the sample form and all steps passed.
+
+### Evaluate repeat runs
+
+![Three healthy demo attempts with three passes, pass@k yes and Flaky no](screenshots/eval.png)
+
+At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
+
+## Share proof
+
+![Proof Pack with a flagged screenshot, an unchecked review box and Copy PR summary disabled](screenshots/proof.png)
+
+Inspect every flagged screenshot for sensitive content before checking **I reviewed every flagged screenshot** to enable **Copy PR summary**.
 
 ## Revisit saved work
 

@@ -8,15 +8,35 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
 3. **Approval Inbox**. Open **Approval inbox** in the header (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
 
+   ![Approval inbox with two pending MCP proposals and Open as draft and Discard buttons](screenshots/inbox.png)
+
+   **Open as draft** lets you inspect an agent proposal before deciding whether to approve it.
+
 4. **Review and approve**. Choose **Approve test**. Drift lint reports blockers, warnings and info. Only blockers prevent approval. Fix each blocker or waive it with a 10–500 character reason. Waivers apply only to this version and are never saved. Review **Weakened** rows and explicitly sign off on weakened or removed assertions before choosing **Approve version**. The server issues the token required for **Export test** and execution. Edits clear approval. See [Drift lint and approval](plan.md#drift-lint-and-approval).
+
+   ![Missing assertion blocker with Waive checked and Demo smoke test entered as the reason](screenshots/drift-lint.png)
+
+   A waiver explains why this version can omit an assertion, but a human still needs to review and approve it.
+
+   ![Baseline and proposed steps with the removed count assertion marked Weakened and sign-off unchecked](screenshots/weakened.png)
+
+   Sign off only if you accept that the test will no longer check whether the driver list stays empty.
 
 5. **Run**. Set **Run browser** and **Screen size**. Choose **Healthy build**, **Faulty build** or **Compare both builds**. Only the faulty form adds an invalid driver. For a configured local app, select Chromium, choose **Run local app** and confirm the destination. See the [runner guide](runner.md) and [Catch a bug in the sample form](../README.md#catch-a-bug-in-the-sample-form).
 
 6. **Evaluate repeat runs**. After approval, set **Attempts (k)** to 1–10 (default 3), choose an **Evaluation target** and select **Evaluate**. Plans with data rows or screenshot steps are ineligible. Confirm local runs first. **Cancel run** keeps partial results. Check `pass@k` and `Flaky` together to spot inconsistent results. See [Evaluate repeat runs](runner.md#evaluate-repeat-runs).
 
+   ![Three healthy demo attempts with three passes, pass@k yes and Flaky no](screenshots/eval.png)
+
+   At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
+
 7. **Repair a broken locator**. If a target is missing, choose a **Repair adapter** (offline mock, OpenAI, Claude or GitHub Copilot) and select **Suggest repair with agent**. Confirm before any remote call. Review the replacement, then choose **Load repair as draft**. The unapproved draft changes only the failed locator and can never change assertions. Review and approve it before rerunning. See [Agent adapters and self-healing](model.md#agent-adapters-and-self-healing).
 
 8. **Proof Pack**. Choose **Request proof**, enter environment variable names whose values Studio should scrub, and confirm the run. Never enter the values themselves. Review every flagged screenshot and check **I reviewed every flagged screenshot** to enable **Copy PR summary**. See [PR proof packs](runner.md#pr-proof-packs).
+
+   ![Proof Pack with a flagged screenshot, an unchecked review box and Copy PR summary disabled](screenshots/proof.png)
+
+   Inspect every flagged screenshot for sensitive content before checking **I reviewed every flagged screenshot** to enable **Copy PR summary**.
 
 9. **Optional delivery**. Composio intake only fills the request box. For delivery, review the destination and exact summary text. After confirmation, Studio sends only the reviewed `summary.md` to an allow-listed destination such as `acme/store/issues/3`. See [Connected apps](../README.md#connected-apps-optional).
 
