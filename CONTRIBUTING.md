@@ -33,6 +33,8 @@ Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit 
 | Local app execution | `src/local-runner.js`, `src/local-worker.js`, `e2e/local.spec.js` |
 | Local HTTP API, approval and demo execution | `src/server.js`, `src/runner.js` |
 
+Run `CASEWRIGHT_DOCS_SCREENSHOTS=1 npm run test:e2e -- docs-screenshots` to refresh the five workflow screenshots.
+
 For a new action or assertion, update validation and compilation first. Add coverage for a valid plan and a rejected input. Check the editor, importer, model instructions and documentation for matching changes. If a recording cannot be represented faithfully, report the unsupported line or surface the conversion for review.
 
 ## Before opening a pull request

@@ -1,0 +1,119 @@
+import { resolve } from 'node:path';
+import { test, expect } from '@playwright/test';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import plan from '../examples/sample.json' with { type: 'json' };
+
+test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');
+test.use({ contextOptions: { reducedMotion: 'reduce' }, locale: 'en-US', timezoneId: 'UTC' });
+
+const now = '2026-12-22T12:00:00Z';
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.clock.setFixedTime(now);
+  await page.goto('/');
+});
+
+async function capture(panel, name, mask = []) {
+  // Rounded corners expose variable pixels from the blurred page behind the dialog.
+  await panel.evaluate(element => { element.style.borderRadius = '0'; });
+  // Give the side-by-side controls room in these two documentation captures.
+  if (name === 'inbox' || name === 'drift-lint')
+    await panel.evaluate(dialog => { dialog.style.width = '880px'; });
+  const png = await panel.screenshot({
+    path: resolve(process.cwd(), 'docs/screenshots', name + '.png'),
+    animations: 'disabled', caret: 'hide', scale: 'css', mask,
+    maskColor: '#e2e8e8',
+  });
+  expect(png.length).toBeLessThanOrEqual(60000);
+}
+
+test('drift-lint waiver before approval', async ({ page }) => {
+  for (let step = 5; step >= 2; step--)
+    await page.getByRole('button', { name: 'Delete step ' + step }).click();
+  await page.locator('#approve').click();
+  await page.getByLabel(/Waive plan/).check();
+  const reason = page.getByLabel(/Waiver reason/);
+  await reason.fill('Demo smoke test.');
+  await reason.blur();
+  await capture(page.getByRole('dialog'), 'drift-lint');
+});
+
+async function approve(page) {
+  await page.locator('#approve').click();
+  await page.locator('#reviewed').check();
+  await page.locator('#submit').click();
+  await expect(page.locator('#export')).toBeVisible();
+}
+
+test('weakened assertion sign-off', async ({ page }) => {
+  await approve(page);
+  await page.getByRole('button', { name: 'Delete step 5' }).click();
+  await page.locator('#approve').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('table')).toContainText('Weakened');
+  await expect(dialog.getByRole('checkbox', { name: /I accept 1 weakened/ })).toBeVisible();
+  await capture(dialog, 'weakened');
+});
+
+test('evaluate three healthy demo runs', async ({ page }) => {
+  await approve(page);
+  await page.getByLabel('Attempts (k)').fill('3');
+  await page.getByRole('button', { name: 'Evaluate' }).click();
+  const report = page.getByRole('status', { name: 'Run results' });
+  await expect(report).toContainText('pass@k: yes · Flaky: no', { timeout: 28000 });
+  await expect(report).toContainText('3 passes');
+  // Longer durations can wrap and change the height even under a mask.
+  const timing = report.getByText(/^(Duration|Slow attempts)/);
+  await timing.evaluateAll(rows => {
+    for (const row of rows) {
+      row.style.whiteSpace = 'nowrap';
+      row.style.overflow = 'hidden';
+    }
+  });
+  await capture(report, 'eval', [timing]);
+});
+
+test('proof review before copying the PR summary', async ({ page }) => {
+  await approve(page);
+  await page.route('**/api/proof', route => route.fulfill({ json: {
+    id: '00000000-0000-4000-8000-000000000001',
+    markdown: 'Passed: Reject a blank license number',
+    scrub: { flagged: [{ reason: 'screenshot', path: 'screenshots/01.png' }] },
+    verdict: { verdict: 'passed', redactions: {}, files: ['summary.md'] },
+  } }));
+  await page.locator('#request-proof').click();
+  await page.getByRole('button', { name: 'Run proof' }).click();
+  await expect(page.getByRole('button', { name: 'Copy PR summary' })).toBeVisible();
+  await capture(page.getByRole('dialog'), 'proof');
+});
+
+// Queue proposals last so later page loads cannot pick up a pending draft.
+test('pending proposals in the approval inbox', async ({ page, baseURL }) => {
+  await page.locator('#inbox').click();
+  const dialog = page.getByRole('dialog', { name: 'Approval inbox' });
+  await expect(dialog.getByRole('status')).toHaveText('0 pending');
+  const client = new Client({ name: 'docs', version: '1.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['dist/build/src/mcp.js'], env: { PORT: new URL(baseURL).port },
+  }));
+  try {
+    for (const draft of [plan, { ...plan, title: 'Check the license alert', steps: plan.steps.slice(0, 3) }]) {
+      const result = await client.callTool({ name: 'propose_plan', arguments: { plan: draft } });
+      expect(result.isError).toBeFalsy();
+    }
+  } finally {
+    await client.close();
+  }
+  // The browser clock does not control the MCP server's timestamps.
+  await page.route('**/api/inbox/list', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const item of json.items) item.created = now;
+    await route.fulfill({ response, json });
+  });
+  await dialog.getByRole('button', { name: 'Refresh' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('2 pending');
+  await capture(dialog, 'inbox');
+});
