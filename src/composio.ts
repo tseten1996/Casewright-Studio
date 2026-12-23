@@ -24,7 +24,7 @@ export function composioConfig(env = process.env): { config?: ComposioConfig; wa
       // A partially valid allowlist must not enable delivery.
     }
   }
-  return { config, warning: 'Composio destinations ignored. Use comma-separated owner/repo/issues/N or TEAM-N references.' };
+  return { config, warning: 'Composio destinations ignored. Use comma-separated owner/repo/issues/N, TEAM-N or jira:PROJ-N references.' };
 }
 
 export const composioEndpoint = 'https://backend.composio.dev/api/v3.1/tools/execute/';
@@ -56,9 +56,12 @@ export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fe
   return {
     id: 'composio', label: 'Composio',
     async fetchItem(ref, signal) {
-      const data = ref.kind === 'github'
-        ? await execute('GITHUB_GET_AN_ISSUE', githubArgs(ref), signal)
-        : await execute('LINEAR_GET_LINEAR_ISSUE', { issue_id: ref.id }, signal);
+      let data;
+      if (ref.kind === 'github')
+        data = await execute('GITHUB_GET_AN_ISSUE', githubArgs(ref), signal);
+      else if (ref.kind === 'linear')
+        data = await execute('LINEAR_GET_LINEAR_ISSUE', { issue_id: ref.id }, signal);
+      else throw new Error('Composio request failed.');
       let root = data;
       if (typeof data === 'string') {
         try {
@@ -77,8 +80,9 @@ export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fe
     async postComment(ref, body, signal) {
       if (ref.kind === 'github')
         await execute('GITHUB_CREATE_AN_ISSUE_COMMENT', { ...githubArgs(ref), body }, signal);
-      else
+      else if (ref.kind === 'linear')
         await execute('LINEAR_CREATE_LINEAR_COMMENT', { issueId: ref.id, body }, signal);
+      else throw new Error('Composio request failed.');
     },
   };
 }

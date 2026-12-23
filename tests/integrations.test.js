@@ -115,3 +115,13 @@ test('malformed destinations also fail the allowlist check', async () => {
   await assert.rejects(deliver({ adapter, destinations: [parseRef(ref)] }, 'bad', markdown), failure('destination', 403));
   assert.deepEqual(adapter.sent, []);
 });
+
+test('Jira references require a prefix and canonicalize project keys', () => {
+  for (const value of ['jira:PROJ-7', ' JIRA:proj-7 ', 'Jira:Proj-7'])
+    assert.deepEqual(parseRef(value), { kind: 'jira', key: 'PROJ-7', ref: 'jira:PROJ-7' });
+  assert.deepEqual(parseRef('jira:MY_PROJ-12'), { kind: 'jira', key: 'MY_PROJ-12', ref: 'jira:MY_PROJ-12' });
+  assert.deepEqual(parseRef('PROJ-123'), { kind: 'linear', id: 'PROJ-123', ref: 'PROJ-123' });
+  for (const value of ['jira:PROJ-0', 'jira:1PROJ-2', 'jira:A-1', 'jira:PROJ', 'jira:PROJ-1x',
+    'jira: PROJ-1', 'jira:acme/store/issues/1', 'https://x.atlassian.net/browse/PROJ-1'])
+    assert.throws(() => parseRef(value), failure('ref'));
+});

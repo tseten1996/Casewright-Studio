@@ -15,7 +15,7 @@ const routes = ['intake', 'deliver-confirm', 'deliver'];
 const prefix = '/api/integrations/';
 
 /** @param {ReturnType<typeof fakeAdapter> | null | "env"} [adapter] */
-async function workspace(t, adapter = fakeAdapter(), key = '') {
+async function workspace(t, adapter = fakeAdapter(), key = '', allowed = destination) {
   const home = await mkdtemp(join(tmpdir(), 'cw-apps-'));
   const previous = { ...process.env };
   Object.assign(process.env, { HOME: home, USERPROFILE: home, OPENAI_API_KEY: 'test-local-secret-244' });
@@ -33,7 +33,7 @@ async function workspace(t, adapter = fakeAdapter(), key = '') {
   });
   const db = join(home, 'projects.db');
   const server = adapter === 'env' ? makeServer(db) : makeServer(db, undefined, undefined, undefined,
-    undefined, undefined, undefined, adapter && { adapter, destinations: [parseRef(destination)] });
+    undefined, undefined, undefined, adapter && { adapter, destinations: [parseRef(allowed)] });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -118,12 +118,12 @@ test('only one connected request can run at a time', async t => {
 });
 
 const summary = '# Proof Pack\nCheckout passed.';
-async function bundle(t, fake = fakeAdapter()) {
-  const { home, post } = await workspace(t, fake);
+async function bundle(t, fake = fakeAdapter(), allowed = destination) {
+  const { home, post } = await workspace(t, fake, '', allowed);
   const proofs = proofStore(join(home, '.casewright'));
   const { id, dir } = await proofs.create();
   await proofs.write(id, 'summary.md', summary);
-  const input = { proofId: id, destination };
+  const input = { proofId: id, destination: allowed };
   const review = (status = 200, changes = {}) => post(prefix + 'deliver-confirm', { ...input, ...changes }, status);
   const rewrite = value => writeFile(join(dir, 'summary.md'), value);
   return { fake, review, rewrite, post, input };
@@ -181,4 +181,17 @@ test('only the latest sixteen confirmations remain usable', async t => {
   for (let i = 0; i < 16; i++) await review();
   await post(prefix + 'deliver', { ...input, confirmation: oldest.confirmation, confirm: true }, 403);
   assert.deepEqual(fake.sent, []);
+});
+
+test('Jira intake and confirmed delivery use the canonical allowlisted reference', async t => {
+  const ref = 'jira:PROJ-7';
+  const fake = fakeAdapter({ [ref]: { title: 'Checkout', body: 'Try again' } });
+  const { post, review, input } = await bundle(t, fake, ref);
+  const result = await post(prefix + 'intake', { source: 'jira:proj-7' });
+  assert.deepEqual(result.source, { kind: 'jira', ref });
+  assert.deepEqual(await review(403, { destination: 'jira:PROJ-8' }), { error: integrationErrors.destination });
+  const { confirmation } = await review();
+  assert.deepEqual(fake.sent, []);
+  await post(prefix + 'deliver', { ...input, confirmation, confirm: true });
+  assert.deepEqual(fake.sent, [{ ref, body: summary }]);
 });

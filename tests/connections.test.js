@@ -35,7 +35,7 @@ for (const [id, env, status, reason] of /** @type {const} */ ([
   ['composio', { COMPOSIO_API_KEY: key, CASEWRIGHT_COMPOSIO_USER_ID: 'bad id' }, 'unavailable',
     'Composio disabled. Set CASEWRIGHT_COMPOSIO_USER_ID to 1-128 letters, digits, _ . : or -.'],
   ['composio', { COMPOSIO_API_KEY: key, CASEWRIGHT_COMPOSIO_USER_ID: 'ok', CASEWRIGHT_COMPOSIO_DESTINATIONS: '?' },
-    'unavailable', 'Composio destinations ignored. Use comma-separated owner/repo/issues/N or TEAM-N references.'],
+    'unavailable', 'Composio destinations ignored. Use comma-separated owner/repo/issues/N, TEAM-N or jira:PROJ-N references.'],
   ['agent-openai', { CASEWRIGHT_AGENT_PROVIDER: 'openai' }, 'not-configured', 'OpenAI is not configured.'],
   ['agent-claude', { CASEWRIGHT_AGENT_PROVIDER: 'claude', ANTHROPIC_API_KEY: key }, 'unavailable', 'Optional SDK unavailable.'],
   ['github-history', { CASEWRIGHT_GITHUB_REPO: 'invalid' }, 'not-configured', 'No valid repository set.'],
