@@ -279,7 +279,7 @@ export function makeServer(
           });
           return await pipeline(stream, res);
         }
-        if (isDashboardApi(path)) return send(await dashboardRead(req, self));
+        if (isDashboardApi(path)) return send(await dashboardRead(req, self, { integration, trustedOrigin, projectFile }));
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
         let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');

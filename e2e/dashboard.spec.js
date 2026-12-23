@@ -21,7 +21,17 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
   for (const name of ['Connections', 'Evals', 'Activity']) {
     if (name !== 'Connections') await page.keyboard.press('ArrowRight');
     await expect(page.getByRole('tab', { name, selected: true })).toBeFocused();
-    await expect(page.getByRole('tabpanel', { name })).toContainText('Coming soon');
+    const panel = page.getByRole('tabpanel', { name });
+    if (name === 'Connections') {
+      await expect(panel.getByRole('row')).toHaveCount(11);
+      await expect(panel.getByRole('row', { name: /Offline mock/ })).toContainText('Configured');
+      await expect(panel.getByRole('row', { name: /Storage/ })).toContainText('in-memory');
+      await expect(panel.getByRole('cell', { name: 'Not configured', exact: true })).toHaveCount(8);
+      await expect(panel.locator('code').filter({ hasText: /^MODEL_NAME$/ })).toHaveCount(1);
+      await expect(page.locator('body')).not.toContainText(/sk-|ghp_/);
+    } else {
+      await expect(panel).toContainText('Coming soon');
+    }
     await expect(page).toHaveURL('/dashboard');
   }
   expect(await page.evaluate(() => window['violations'])).toEqual([]);
