@@ -34,6 +34,43 @@ function githubArgs(ref: Extract<ExternalRef, { kind: 'github' }>) {
   return { owner: ref.owner, repo: ref.repo, issue_number: ref.number };
 }
 
+const adfBlocks = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem', 'tableCell', 'tableHeader', 'rule', 'panel']);
+
+function adfText(doc: unknown): string {
+  let text = '';
+  let visited = 0;
+  // Keep one extra character so intake rejects oversized text instead of importing a prefix.
+  function append(value: unknown) {
+    if (typeof value === 'string') text += value.slice(0, 20_001 - text.length);
+    return text.length < 20_001;
+  }
+
+  function visit(node: any, depth: number): boolean {
+    if (depth > 32 || ++visited > 10_000) return false;
+    if (!node || typeof node !== 'object' || ('content' in node && !Array.isArray(node.content))) return true;
+    if (node.type === 'text') return append(node.text);
+    if (node.type === 'hardBreak') return append('\n');
+    if (['mention', 'emoji', 'date', 'status'].includes(node.type))
+      return append(typeof node.attrs?.text === 'string' ? node.attrs.text : node.attrs?.shortName);
+    for (const child of node.content ?? []) {
+      if (!visit(child, depth + 1)) return false;
+    }
+    return !adfBlocks.has(node.type) || append('\n');
+  }
+
+  visit(doc, 0);
+  return text;
+}
+
+// JIRA_GET_ISSUE schema 20261207_00 returns the issue directly in data with an ADF fields.description.
+function jiraItem(candidates: any[]) {
+  const fields = candidates.find(item => typeof item?.fields?.summary === 'string')?.fields;
+  if (!fields) return undefined;
+  const { summary: title, description } = fields;
+  if (description == null || typeof description === 'string') return { title, body: description ?? '' };
+  if (description.type === 'doc') return { title, body: adfText(description) };
+}
+
 export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fetch): IntegrationAdapter {
   async function execute(slug: string, args: object, signal: AbortSignal) {
     try {
@@ -61,7 +98,8 @@ export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fe
         data = await execute('GITHUB_GET_AN_ISSUE', githubArgs(ref), signal);
       else if (ref.kind === 'linear')
         data = await execute('LINEAR_GET_LINEAR_ISSUE', { issue_id: ref.id }, signal);
-      else throw new Error('Composio request failed.');
+      else
+        data = await execute('JIRA_GET_ISSUE', { issue_id_or_key: ref.key, fields: ['summary', 'description'] }, signal);
       let root = data;
       if (typeof data === 'string') {
         try {
@@ -70,7 +108,9 @@ export function composioAdapter({ apiKey, userId }: ComposioConfig, request = fe
           throw new Error('Composio request failed.');
         }
       }
-      for (const item of [root, root?.data, root?.issue, root?.data?.issue]) {
+      const candidates = [root, root?.data, root?.issue, root?.data?.issue];
+      if (ref.kind === 'jira') return jiraItem(candidates);
+      for (const item of candidates) {
         if (typeof item?.title !== 'string') continue;
         const body = typeof item.body === 'string' ? item.body : item.description;
         return { title: item.title, body: typeof body === 'string' ? body : '' };
