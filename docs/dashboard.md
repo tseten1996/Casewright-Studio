@@ -32,6 +32,30 @@ values, even partial values, are never shown or returned by the dashboard API.
 
 Storage reports only “default location”, “custom file” or “in-memory”.
 
+## Metrics store
+
+Studio writes two local tables in `projects.sqlite` after approved actions.
+Each insert and its retention cleanup commit together. If storage fails, Studio
+still returns the original result. Reads skip invalid rows and show newest first.
+
+- `eval_runs` keeps 500 reports. Each row records the timestamp, plan digest,
+  target, faulty flag, requested attempts, pass and failure counts, pass rate,
+  pass-at-k, flaky, all-passed and cancelled flags, median duration in milliseconds,
+  failure counts by cause and an optional saved workflow ID and version.
+  `GET /api/dashboard/evals` reads the latest 200. The label comes from the
+  validated saved version at read time or is null.
+- `run_events` keeps 2,000 results. Each row records the timestamp, plan digest,
+  demo or local kind, browser, pass status and optional cause, failed step and
+  duration in milliseconds. Comparisons record both builds. Local batches record
+  each completed row. Replay and pending baseline reviews add no events.
+  `GET /api/dashboard/activity` reads the latest 500 results, groups agent history
+  by kind, provider, acceptance and decision, and counts verdicts from up to ten
+  retained Proof Packs. Recent proofs include only timestamps and verdicts.
+
+Neither table stores titles, URLs, steps, selectors, requirements, notes,
+proposals, traces, file paths, Proof Pack IDs, approval tokens or confirmations.
+Existing workflow counters stay separate.
+
 ## Offline build and CSP
 
 Run `npm ci` and `npm run build`. The dashboard has its own TypeScript project,

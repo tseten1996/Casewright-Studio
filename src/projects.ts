@@ -1,3 +1,4 @@
+import { metricsStore, metricsTables } from './metrics-store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { fileName } from '../web/filename.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -180,6 +181,7 @@ export function openProjects(file = defaultFile) {
         PRAGMA user_version = 1;
         COMMIT;`);
     } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
+    metricsTables(db);
     db.exec(`CREATE TABLE IF NOT EXISTS baselines (
       plan TEXT, environment TEXT, name TEXT, digest TEXT NOT NULL, png BLOB NOT NULL,
       PRIMARY KEY (plan, environment, name)
@@ -530,5 +532,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { metrics: metricsStore(db), history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

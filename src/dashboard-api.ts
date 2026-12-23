@@ -1,7 +1,39 @@
 import type { IncomingMessage } from 'node:http';
 import { connectionStatuses, type ConnectionContext } from './connections.js';
+import type { proofStore } from './proof-store.js';
+import type { openProjects } from './projects.js';
 
-const routes = new Map<string, (context: ConnectionContext) => unknown>([
+type DashboardContext = ConnectionContext & {
+  proofs: ReturnType<typeof proofStore>;
+  projects: () => ReturnType<typeof openProjects>;
+};
+
+const routes = new Map<string, (context: DashboardContext) => unknown>([
+  ['/api/dashboard/evals', context => {
+    const projects = context.projects();
+    const evals = projects.metrics.evalSeries().map(row => {
+      let label: string | null = null;
+      if (row.workflowId) {
+        try {
+          label = projects.readKnowledge({ id: row.workflowId, version: row.workflowVersion }).plan.title;
+        } catch {
+          // A missing or invalid workflow leaves the metric unlabelled.
+        }
+      }
+      return { ...row, label };
+    });
+    return { evals };
+  }],
+  ['/api/dashboard/activity', async context => {
+    const { metrics } = context.projects();
+    const recent = (await context.proofs.list()).map(({ created, verdict }) => ({ created, verdict }));
+    const byVerdict: Record<string, number> = {};
+    for (const { verdict } of recent) byVerdict[verdict] = (byVerdict[verdict] ?? 0) + 1;
+    return {
+      runs: metrics.runSeries(), repairs: metrics.repairSummary(),
+      proofs: { total: recent.length, byVerdict, recent },
+    };
+  }],
   ['/api/dashboard/connections', async context => ({
     connections: await connectionStatuses(process.env, context),
   })],
@@ -19,7 +51,7 @@ export function assertDashboardRead(req: IncomingMessage, self: string) {
     throw Object.assign(new Error('Read dashboard data from Studio.'), { status: 403 });
 }
 
-export function dashboardRead(req: IncomingMessage, self: string, context: ConnectionContext) {
+export function dashboardRead(req: IncomingMessage, self: string, context: DashboardContext) {
   assertDashboardRead(req, self);
   const route = routes.get(req.url);
   if (!route) throw Object.assign(new Error('Page not found.'), { status: 404 });
