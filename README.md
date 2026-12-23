@@ -122,7 +122,11 @@ Choose **Request proof** to create a local [PR Proof Pack](docs/runner.md#pr-pro
 
 ### Connected apps (optional)
 
-Connected apps are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup. Intake returns screened GitHub or Linear issue text to fill the request box. Review it and choose **Submit request** to save the request. For delivery, set `CASEWRIGHT_COMPOSIO_DESTINATIONS` to a comma-separated list of up to 16 issue references such as `acme/store/issues/3,TEAM-42`. Only listed destinations can receive comments. Each send requires confirmation of the destination and exact PR Proof Pack summary text (`summary.md`). No other files are sent. Remote calls may incur Composio charges.
+Connected apps are off by default. To enable Composio, set `COMPOSIO_API_KEY` and `CASEWRIGHT_COMPOSIO_USER_ID` in the server environment before startup.
+
+Intake only fills the request box with screened GitHub, Linear or Jira issue text. Studio imports Jira descriptions as plain text. Review it and choose **Submit request** to save the request.
+
+For delivery, set `CASEWRIGHT_COMPOSIO_DESTINATIONS` to a comma-separated list of up to 16 issue references such as `acme/store/issues/3,TEAM-42,jira:PROJ-7`. Use the `jira:` prefix for Jira because Studio reads a bare `PROJ-7` as a Linear key. Only listed destinations can receive comments. Each send requires confirmation of the destination and exact PR Proof Pack summary text (`summary.md`). No other files are sent. Studio sends Jira comments as Markdown and Composio converts them for Jira. Remote calls may incur Composio charges.
 
 See the [roadmap](docs/roadmap.md) for project runner and agent SDK plans.
 

@@ -43,6 +43,7 @@ test('configured import supports keyboard navigation and returns focus', async (
   await opener.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Import from connected app' });
   await expect(dialog.getByLabel('Issue reference')).toBeFocused();
+  await expect(dialog.locator('#issue-ref')).toHaveAttribute('placeholder', 'acme/store/issues/12, ENG-12 or jira:PROJ-12');
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: 'Fetch' })).toBeFocused();
   await page.keyboard.press('Escape');
