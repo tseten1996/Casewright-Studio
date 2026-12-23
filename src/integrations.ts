@@ -6,10 +6,11 @@ const itemSchema = z.strictObject({ title: z.string(), body: z.string() });
 
 export type ExternalRef =
   | { kind: 'github'; owner: string; repo: string; number: number; ref: string }
+  | { kind: 'jira'; key: string; ref: string }
   | { kind: 'linear'; id: string; ref: string };
 
 export const integrationErrors = Object.freeze({
-  ref: 'Choose a GitHub issue (owner/repo/issues/N) or a Linear issue (TEAM-N).',
+  ref: 'Choose a GitHub issue (owner/repo/issues/N), a Linear issue (TEAM-N) or a Jira issue (jira:PROJ-N).',
   shape: 'The connected app returned an unexpected item.',
   size: 'The external item is too large to import.',
   secret: 'The external item may contain credentials. Edit it at the source before importing.',
@@ -26,6 +27,11 @@ function fail(key: keyof typeof integrationErrors, status = 400): never {
 export function parseRef(value: unknown): ExternalRef {
   if (typeof value !== 'string' || value.length > 160) fail('ref');
   const ref = value.trim();
+  const jira = /^jira:([A-Za-z][A-Za-z0-9_]{1,9}-[1-9][0-9]{0,8})$/i.exec(ref);
+  if (jira) {
+    const key = jira[1].toUpperCase();
+    return { kind: 'jira', key, ref: 'jira:' + key };
+  }
   const github = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/issues\/([1-9][0-9]{0,9})$/.exec(ref);
   if (github && github[2] !== '.' && github[2] !== '..')
     return { kind: 'github', owner: github[1], repo: github[2], number: Number(github[3]), ref };

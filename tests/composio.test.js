@@ -30,10 +30,13 @@ test('destinations are canonical, unique and discarded together on invalid input
   const valid = configure('acme/store/issues/3, ENG-9,eng-9');
   assert.deepEqual(valid.integration.destinations, [parseRef('acme/store/issues/3'), parseRef('ENG-9')]);
   assert.equal(valid.warning, undefined);
-  for (const value of ['acme/store/issues/3,https://x', Array(17).fill('ENG-9').join(',')]) {
+  const jira = configure('jira:proj-7,JIRA:PROJ-7,ENG-1');
+  assert.deepEqual(jira.integration.destinations.map(item => item.ref), ['jira:PROJ-7', 'ENG-1']);
+  assert.equal(jira.warning, undefined);
+  for (const value of ['ENG-1,jira:PROJ-0', 'acme/store/issues/3,https://x', Array(17).fill('ENG-9').join(',')]) {
     const result = configure(value);
     assert.deepEqual(result.integration.destinations, []);
-    assert.equal(result.warning, 'Composio destinations ignored. Use comma-separated owner/repo/issues/N or TEAM-N references.');
+    assert.equal(result.warning, 'Composio destinations ignored. Use comma-separated owner/repo/issues/N, TEAM-N or jira:PROJ-N references.');
   }
 });
 
@@ -109,4 +112,13 @@ test('comments send only the destination and body and ignore response data', asy
     expected('GITHUB_CREATE_AN_ISSUE_COMMENT', { owner: 'acme', repo: 'store', issue_number: 12, body }),
     expected('LINEAR_CREATE_LINEAR_COMMENT', { issueId: 'ENG-7', body }),
   ]);
+});
+
+test('Jira reads and comments fail without calling any Composio tool', async () => {
+  const { adapter, calls } = recording({});
+  const jira = parseRef('jira:proj-7');
+  const error = { message: 'Composio request failed.' };
+  await assert.rejects(adapter.fetchItem(jira, signal), error);
+  await assert.rejects(adapter.postComment(jira, 'Reviewed', signal), error);
+  assert.equal(calls.length, 0);
 });
