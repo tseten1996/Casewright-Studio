@@ -114,15 +114,14 @@ test('comments send only the destination and body and ignore response data', asy
   ]);
 });
 
-test('Jira comments fail without calling any Composio tool', async () => {
-  const { adapter, calls } = recording({});
-  const jira = parseRef('jira:proj-7');
-  const error = { message: 'Composio request failed.' };
-  await assert.rejects(adapter.postComment(jira, 'Reviewed', signal), error);
-  assert.equal(calls.length, 0);
-});
-
 const jira = parseRef('jira:PROJ-7');
+
+test('Jira comments send only the issue key and reviewed Markdown and ignore response data', async () => {
+  const { adapter, calls } = recording({ id: '1' });
+  const body = '# Proof Pack\n**Passed**';
+  assert.equal(await adapter.postComment(jira, body, signal), undefined);
+  assert.deepEqual(calls, [expected('JIRA_ADD_COMMENT', { issue_id_or_key: 'PROJ-7', comment: body })]);
+});
 
 test('Jira reads request only summary and description and map the first issue with a summary', async () => {
   const issue = { fields: { summary: 'T', description: ' Details ' } };
@@ -196,4 +195,18 @@ test('Jira ADF stops at the depth, node and output limits', async () => {
   const item = await adapter.fetchItem(jira, signal);
   assert.ok(item && typeof item === 'object' && 'body' in item && typeof item.body === 'string');
   assert.equal(item.body.length, 20_001);
+});
+
+test('Jira comment failures expose a fixed error without retrying', async t => {
+  for (const reply of [
+    async () => Response.json({ successful: false, error: key }),
+    async () => Response.json({ successful: true }, { status: 500 }),
+    async () => Response.json({ successful: true, data: 'é'.repeat(131072) }),
+    async () => { throw new Error(key); },
+  ]) {
+    const request = t.mock.fn(reply);
+    const { adapter } = integrationFromEnv(env, request).integration;
+    await assert.rejects(adapter.postComment(jira, 'Reviewed', signal), { message: 'Composio request failed.' });
+    assert.equal(request.mock.callCount(), 1);
+  }
 });
