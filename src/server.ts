@@ -279,7 +279,9 @@ export function makeServer(
           });
           return await pipeline(stream, res);
         }
-        if (isDashboardApi(path)) return send(await dashboardRead(req, self, { integration, trustedOrigin, projectFile }));
+        if (isDashboardApi(path)) return send(await dashboardRead(req, self, {
+          integration, trustedOrigin, projectFile, proofs, projects: () => projects ??= openProjects(projectFile),
+        }));
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
         let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
@@ -752,7 +754,16 @@ export function makeServer(
         const cancel = () => controller.abort();
         res.once('close', cancel);
         try {
-          return send({ report: await runEval(data.k, runner, controller.signal) });
+          const report = await runEval(data.k, runner, controller.signal);
+          try {
+            projects ??= openProjects(projectFile);
+            projects.metrics.recordEval(report, {
+              target: data.target, faulty: data.faulty === true, planDigest: approval.digest, workflow: approval.savedWorkflow,
+            });
+          } catch {
+            // Metrics are optional even when local storage is unavailable.
+          }
+          return send({ report });
         } finally {
           res.off('close', cancel);
           active = undefined;
@@ -913,7 +924,16 @@ export function makeServer(
       function sendRun(result, viewport) {
         return send({ ...result, viewport, screenSize: data.screenSize ?? 'desktop', runs: approval.runs, issue: approval.issue });
       }
-      function recordRun(result, expectedFaultyFailure = false) {
+      function recordRun(result, kind: 'demo' | 'local', browser: string, expectedFaultyFailure = false) {
+        const { passed, cause, failedStep, durationMs } = result;
+        try {
+          projects ??= openProjects(projectFile);
+          projects.metrics.recordRun({
+            passed, cause, failedStep: failedStep > 0 ? failedStep : undefined, durationMs,
+          }, { kind, browser, planDigest: approval.digest });
+        } catch {
+          // Preserve the run response if validation or storage fails.
+        }
         if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
           // Match the trace store's ten-archive retention window.
           if (repairs.size >= traceLimit) repairs.delete(repairs.keys().next().value);
@@ -955,7 +975,7 @@ export function makeServer(
           }
           for (const [index, report] of reports.entries()) {
             if (reviewScreenshot(report, index, hashes[index])) return sendRun(result, viewport);
-            recordRun(report);
+            recordRun(report, 'local', 'chromium');
           }
           if (!result.cancelled) for (const report of reports) recordInboxRun(approval, report, 'chromium');
           approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
@@ -1029,9 +1049,9 @@ export function makeServer(
             const waiting = reviewScreenshot(result, 0, hashes);
             if (!faulty && !waiting) recordInboxRun(approval, result, data.browser ?? 'chromium');
             // Only the faulty result needs the comparison outcome to classify it.
-            return faulty ? result : recordRun(result);
+            return faulty ? result : recordRun(result, 'demo', data.browser ?? 'chromium');
           });
-          recordRun(comparison.faulty, comparison.outcome === 'difference');
+          recordRun(comparison.faulty, 'demo', data.browser ?? 'chromium', comparison.outcome === 'difference');
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
@@ -1042,7 +1062,7 @@ export function makeServer(
         const faulty = data.faulty === true;
         const result: DemoResult = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
         if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
-        recordRun(result);
+        recordRun(result, 'demo', data.browser ?? 'chromium');
         if (!faulty) {
           recordInboxRun(approval, result, data.browser ?? 'chromium');
           result.suggestions = suggestedChecks(plan, result);
