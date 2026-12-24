@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { runDemo } from '../src/runner.js';
 import { runLocal } from '../src/local-runner.js';
+import { openScenario } from './scenario.js';
 
 /** @returns {{title: string, url: string, rows?: object[], steps: Array<{action: string, locator?: {name: string, by: string, role?: string}, [key: string]: unknown}>}} */
 const plan = url => ({
@@ -243,6 +244,7 @@ test('explicit local run, cancellation and clean browser state on rerun', async 
     });
     expect(replay.status()).toBe(403);
     await checkSavedRuns('Confidence: Not enough history');
+    await openScenario(page);
     await page.locator('#target').fill(target + '/mobile');
     await expect(page.locator('#run-local')).toBeDisabled();
     await approve();

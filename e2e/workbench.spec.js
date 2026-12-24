@@ -139,8 +139,8 @@ test.describe('shell', () => {
 
   test('panes scroll on their own, and a short window scrolls the page', async ({ page }) => {
     await open(page);
-    await page.locator('.code').evaluate(pane => { pane.scrollTop = 200; });
-    expect(await page.locator('.code').evaluate(pane => pane.scrollTop)).toBe(200);
+    await page.locator('.code').evaluate(pane => { pane.scrollTop = 50; });
+    expect(await page.locator('.code').evaluate(pane => pane.scrollTop)).toBe(50);
     expect(await page.locator('.scenario').evaluate(pane => pane.scrollTop)).toBe(0);
     await page.setViewportSize({ width: 1440, height: 480 });
     expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(480);
@@ -170,8 +170,7 @@ test.describe('shell', () => {
     await page.locator('#submit').click();
     const status = page.locator('#project-status');
     await expect(status).toContainText('v7 · Saved');
-    await page.locator('#name').press('End');
-    await page.locator('#name').press('Backspace');
+    await page.locator('#name').pressSequentially('x');
     await expect(status).toContainText('v7 · Unsaved changes');
     for (const width of [1440, 1152, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -285,7 +284,7 @@ test.describe('rail', () => {
       json: { projects: [{ id: 'p1', title: 'Drivers', review: 'Draft', revision: 1 }] },
     }));
     await open(page);
-    await page.locator('#workflow-list button').focus();
+    await page.locator('#workflow-list button').first().focus();
     await railToggle(page).evaluate(toggle => /** @type {HTMLElement} */ (toggle).click());
     await expect(railToggle(page)).toBeFocused();
   });

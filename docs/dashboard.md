@@ -134,7 +134,8 @@ The chart wrapper omits the dynamic style element. Pass a static color token fro
 | `--color-primary` | Decisions made by a person |
 | `--color-muted-foreground` | Unknown causes and cancelled proofs |
 
-The theme values match `:root` in `web/style.css`. Change both files together.
+The colors come from `web/theme.css`, which Studio shares. Dashboard does not load
+`web/theme.js`, so it always uses the dark theme.
 Show a text label or count beside each color.
 
 Avoid scroll-lock components that inject styles. The browser test checks for

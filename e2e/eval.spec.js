@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { test, expect } from '@playwright/test';
+import { openScenario } from './scenario.js';
 
 async function approve(page) {
   await page.locator('#approve').click();
@@ -87,6 +88,7 @@ test('local evaluation requires explicit confirmation', async ({ page, baseURL }
     await once(studio, 'listening');
     const address = /** @type {import('node:net').AddressInfo} */ (studio.address());
     await page.goto('http://127.0.0.1:' + address.port);
+    await openScenario(page);
     await page.locator('#target').fill(baseURL + '/demo');
     await approve(page);
     await expect(page.locator('#eval-target option')).toHaveText(['Local app']);
