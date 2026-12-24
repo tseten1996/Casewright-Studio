@@ -1,4 +1,5 @@
 import { metricsStore, metricsTables } from './metrics-store.js';
+import { memoryTables, sqliteMemoryStore } from './sqlite-memory-store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { fileName } from '../web/filename.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -182,6 +183,7 @@ export function openProjects(file = defaultFile) {
         COMMIT;`);
     } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
     metricsTables(db);
+    memoryTables(db);
     db.exec(`CREATE TABLE IF NOT EXISTS baselines (
       plan TEXT, environment TEXT, name TEXT, digest TEXT NOT NULL, png BLOB NOT NULL,
       PRIMARY KEY (plan, environment, name)
@@ -232,8 +234,9 @@ export function openProjects(file = defaultFile) {
         decision IN ('pending', 'added', 'discarded')`).run(decision, id);
     },
     approve(id, digest) {
-      db.prepare(`UPDATE agent_history SET decision = 'approved'
+      const { changes } = db.prepare(`UPDATE agent_history SET decision = 'approved'
         WHERE id = ? AND digest = ? AND decision = 'added'`).run(id, digest);
+      return changes > 0;
     },
     delete(id) {
       db.prepare('DELETE FROM agent_history WHERE id = ?').run(id);
@@ -532,5 +535,5 @@ export function openProjects(file = defaultFile) {
     return choices;
   }
 
-  return { metrics: metricsStore(db), history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  return { metrics: metricsStore(db), memory: sqliteMemoryStore(db), history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

@@ -36,8 +36,8 @@ export function locatorKey(locator: PlanLocator): string {
   return createHash('sha256').update(JSON.stringify(validateLocator(locator))).digest('hex');
 }
 
-const route = z.unknown().transform(routeKey);
-const locator = z.unknown().transform(safeLocator);
+const route: z.ZodType<string> = z.unknown().transform(routeKey);
+const locator: z.ZodType<PlanLocator> = z.unknown().transform(safeLocator);
 const count = z.int().nonnegative();
 const timestamp = z.iso.datetime({ precision: 3 });
 
