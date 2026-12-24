@@ -278,6 +278,10 @@ test('Evals summary shares one card and wraps to two columns', async ({ page }) 
   await expect(values).toHaveText(['2', '50%', '50%', '150 ms']);
   const columns = () => values.evaluateAll(cells => new Set(cells.map(cell => cell.getBoundingClientRect().left)).size);
   expect(await columns()).toBe(4);
+  for (const value of await values.all()) {
+    await expect(value).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono/);
+    await expect(value).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  }
   await page.setViewportSize({ width: 390, height: 800 });
   expect(await columns()).toBe(2);
 });
@@ -287,6 +291,10 @@ test('Evals ticks show dates, or times within one day, with full tooltips', asyn
   const chart = panel.getByRole('group', { name: 'Pass rate', exact: true });
   const ticks = chart.locator('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value');
   await expect(ticks).toHaveText([/^Jan \d$/, /^Jan \d$/]);
+  for (const tick of await chart.locator('.recharts-cartesian-axis-tick-value').all()) {
+    await expect(tick).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono/);
+    await expect(tick).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  }
   await chart.getByRole('img').first().hover();
   const full = await page.evaluate(value => new Date(value).toLocaleString(), evals[1].created);
   await expect(chart.locator('.recharts-tooltip-wrapper')).toContainText(full);
@@ -296,6 +304,13 @@ test('Evals ticks show dates, or times within one day, with full tooltips', asyn
 
 test('dashboard series use the pass, failure and neutral colors', async ({ page }) => {
   const panel = await openSeeded(page, 'Evals');
+  const color = name => token(page, name);
+  const points = panel.getByRole('group', { name: 'Pass rate', exact: true }).locator('circle');
+  await expect(points.nth(0)).toHaveCSS('fill', await color('--chart-5'));
+  await expect(points.nth(1)).toHaveCSS('fill', await color('--chart-2'));
+  await expect(panel.getByRole('group', { name: /^Flaky rate/ }).locator('.recharts-area-curve'))
+    .toHaveCSS('stroke', await color('--chart-2'));
+  await expect(panel.locator('[name="timed out"]').first()).toHaveCSS('fill', await color('--chart-cause-4'));
   await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await page.getByRole('tab', { name: 'Activity' }).click();
   const [passed, failed] = [await token(page, '--chart-1'), await token(page, '--chart-5')];
@@ -307,6 +322,69 @@ test('dashboard series use the pass, failure and neutral colors', async ({ page 
   await expect(paths('Retained verdicts').first()).toHaveCSS('fill', passed);
   await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await expect(page.getByText('Failed 1', { exact: true }).locator('[aria-hidden]')).toHaveCSS('background-color', failed);
+});
+
+test('Evals charts share a compact grid and stack on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const panel = await openSeeded(page, 'Evals');
+  const boxes = () => panel.locator('[data-slot="chart"]').evaluateAll(charts => charts.map(chart => {
+    const { left, right, top, bottom, width } = (chart.closest('[data-slot="card"]') ?? chart).getBoundingClientRect();
+    return { left, right, top, bottom, width };
+  }));
+  await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
+  const [pass, flaky, causes] = await boxes();
+  expect(flaky.top).toBe(pass.top);
+  expect(flaky.left).toBeGreaterThanOrEqual(pass.right);
+  expect(pass.width).toBeGreaterThan(flaky.width);
+  expect(causes.left).toBe(flaky.left);
+  expect(causes.top).toBeGreaterThanOrEqual(flaky.bottom);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(900);
+  await page.setViewportSize({ width: 390, height: 800 });
+  const stacked = await boxes();
+  expect(new Set(stacked.map(box => box.left)).size).toBe(1);
+  expect(stacked[1].top).toBeGreaterThanOrEqual(stacked[0].bottom);
+  expect(stacked[2].top).toBeGreaterThanOrEqual(stacked[1].bottom);
+});
+
+test('failure causes show totals that follow the plan filter', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  await expect(panel.getByText('timed out 1', { exact: true })).toBeVisible();
+  await expect(panel.getByText('unknown 2', { exact: true })).toBeVisible();
+  await expect(panel.getByText('target not found 0', { exact: true })).toBeVisible();
+  await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
+  await expect(panel.getByText('timed out 1', { exact: true })).toBeVisible();
+  await expect(panel.getByText('unknown 0', { exact: true })).toBeVisible();
+});
+
+test('failure cause colors stay distinct on a panel, with a gap between segments', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals', { evals: [{ ...demo, causes: { 'timed out': 2, unknown: 1 } }] });
+  const card = await token(page, '--color-card');
+  const ramp = await Promise.all([1, 2, 3, 4, 5].map(i => token(page, '--chart-cause-' + i)));
+  expect(new Set(ramp).size).toBe(5);
+  for (const color of ramp) expect(await contrast(page, color, card), color).toBeGreaterThanOrEqual(3);
+  const bars = panel.getByRole('group', { name: 'Failure causes' }).locator('.recharts-bar-rectangle path');
+  await expect(bars).toHaveCount(2);
+  const [lower, upper] = [await bars.nth(0).boundingBox(), await bars.nth(1).boundingBox()];
+  expect(lower.y - upper.y - upper.height).toBeCloseTo(1);
+});
+
+test('chart tooltips use readable panel colors', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  const card = await token(page, '--color-card');
+  const check = async (chart, target) => {
+    await target.hover();
+    const tooltip = chart.locator('.recharts-default-tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveCSS('background-color', card);
+    await expect(tooltip).toHaveCSS('box-shadow', 'none');
+    for (const text of await tooltip.locator('.recharts-tooltip-label, .recharts-tooltip-item').all())
+      expect(await contrast(page, await style(text, 'color'), card)).toBeGreaterThanOrEqual(4.5);
+  };
+  const evalsChart = panel.getByRole('group', { name: 'Pass rate', exact: true });
+  await check(evalsChart, evalsChart.locator('circle').first());
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  const runsChart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  await check(runsChart, runsChart.locator('.recharts-bar-rectangle path').first());
 });
 
 test('a single failure stays visible among many passes', async ({ page }) => {

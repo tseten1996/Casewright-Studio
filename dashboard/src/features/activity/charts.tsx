@@ -1,11 +1,10 @@
 import { Bar, BarChart, CartesianGrid, Rectangle, XAxis, YAxis, type BarShapeProps } from 'recharts';
-import { ChartContainer, ChartTooltip } from '@/components/ui/chart';
+import { ChartContainer, ChartTooltip, numericTick } from '@/components/ui/chart';
 import type { bucketByDay } from './metrics';
 
 type Counts = { label: string; count: number; fill?: string }[];
 type Days = ReturnType<typeof bucketByDay>;
 const axis = { axisLine: false, tickLine: false, tickMargin: 8 };
-const tooltipText = { color: 'var(--color-foreground)' };
 const size = 'h-52 w-full aspect-auto';
 const passed = 'var(--chart-1)';
 const failed = 'var(--chart-5)';
@@ -29,7 +28,7 @@ export function RunsChart({ days }: { days: Days }) {
       <CartesianGrid vertical={false} />
       <XAxis dataKey="day" tickFormatter={shortDay} minTickGap={24} {...axis} />
       <YAxis allowDecimals={false} width={36} {...axis} />
-      <ChartTooltip isAnimationActive={false} itemStyle={tooltipText} />
+      <ChartTooltip />
       <Bar {...segment('passed')} fill={passed} />
       <Bar {...segment('failed')} fill={failed} shape={FailedSegment} />
     </BarChart>
@@ -46,7 +45,7 @@ function CountsChart({ data, title, color, horizontal = false }: {
       {horizontal ? <XAxis type="number" allowDecimals={false} {...axis} /> : <XAxis dataKey="label" {...axis} />}
       {horizontal ? <YAxis type="category" dataKey="label" width={120} interval={0} {...axis} />
         : <YAxis allowDecimals={false} tickCount={few ? 3 : 5} width={36} {...axis} />}
-      <ChartTooltip isAnimationActive={false} itemStyle={tooltipText} />
+      <ChartTooltip />
       <Bar dataKey="count" maxBarSize={horizontal ? 24 : 48} fill={color} isAnimationActive={false} />
     </BarChart>
   </ChartContainer>;
