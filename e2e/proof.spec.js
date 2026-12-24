@@ -2,6 +2,9 @@ import AxeBuilder from '@axe-core/playwright';
 import { proofMarker } from '../src/proof.js';
 import { test, expect } from '@playwright/test';
 
+// axe measures blended colors while a dialog is still fading in.
+test.use({ contextOptions: { reducedMotion: 'reduce' } });
+
 async function approve(page) {
   await page.locator('#approve').click();
   await page.locator('#reviewed').check();

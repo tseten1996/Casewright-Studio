@@ -4,6 +4,9 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import plan from '../examples/sample.json' with { type: 'json' };
 
+// axe measures blended colors while a dialog is still fading in.
+test.use({ contextOptions: { reducedMotion: 'reduce' } });
+
 async function approve(page) {
   await page.locator('#approve').click();
   await page.locator('#reviewed').check();
