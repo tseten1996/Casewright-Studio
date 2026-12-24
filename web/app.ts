@@ -64,6 +64,15 @@ const escapeHTML = (s: unknown) =>
     /[&<>"']/g,
     (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch],
   );
+/** Sets a recorded value apart from the prose around it. */
+function measured(value: string | number) {
+  const span = document.createElement('span');
+  span.className = 'measured';
+  span.textContent = String(value);
+  return span;
+}
+const seconds = (durationMs: number) => measured((durationMs / 1000).toFixed(1) + 's');
+const timestamp = (date: string) => measured(new Date(date).toLocaleString());
 const actions = {
   click: 'Click',
   rightClick: 'Right-click',
@@ -167,7 +176,7 @@ async function refreshRequests() {
       const text = document.createElement('p');
       text.textContent = request.body;
       const date = document.createElement('small');
-      date.textContent = new Date(request.received).toLocaleString();
+      date.append(timestamp(request.received));
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'soft';
@@ -633,6 +642,12 @@ function reviewDraft(item: Pick<InboxItem, 'plan' | 'id'>, report?: GuardReport)
   if (report) $('content').append(guardTable(report));
 }
 
+function showPendingCount(pending: number) {
+  const count = $('inbox-count');
+  count.textContent = String(pending);
+  count.classList.toggle('awaiting-review', pending > 0);
+}
+
 $('inbox').onclick = () => {
   dialog('Approval inbox', '');
   const refresh = document.createElement('button');
@@ -677,7 +692,7 @@ $('inbox').onclick = () => {
       const { items }: { items: InboxSummary[] } = await api('/api/inbox/list', {});
       if (!list.isConnected) return;
       const pending = items.filter(item => item.status === 'pending').length;
-      $('inbox-count').textContent = String(pending);
+      showPendingCount(pending);
       status.textContent = (discardId ? 'Proposal discarded. ' : '') + pending + ' pending';
       list.replaceChildren();
       for (const item of items) {
@@ -685,7 +700,10 @@ $('inbox').onclick = () => {
         const title = document.createElement('strong');
         title.textContent = item.title;
         const details = document.createElement('p');
-        details.textContent = [new Date(item.created).toLocaleString(), item.source, item.status].join(' · ');
+        const state = document.createElement('span');
+        state.textContent = item.status;
+        state.classList.toggle('awaiting-review', item.status === 'pending');
+        details.append(timestamp(item.created), ' · ' + item.source + ' · ', state);
         row.append(title, details);
         if (item.status === 'pending' || item.status === 'loaded') {
           const open = document.createElement('button');
@@ -733,8 +751,8 @@ $('agent-history').onclick = async () => {
     for (const record of records) {
       const item = document.createElement('section');
       const summary = document.createElement('p');
-      summary.textContent = [new Date(record.created).toLocaleString(), record.provider, record.kind,
-        record.accepted ? 'Accepted' : 'Rejected', record.decision ?? 'No draft'].join(' · ');
+      summary.append(timestamp(record.created), ' · ' + [record.provider, record.kind,
+        record.accepted ? 'Accepted' : 'Rejected', record.decision ?? 'No draft'].join(' · '));
       const proposal = document.createElement('pre');
       proposal.textContent = record.proposal ? JSON.stringify(record.proposal) : 'Invalid reply omitted';
       const remove = document.createElement('button');
@@ -1711,7 +1729,7 @@ async function knowledgeDialog(saving, selectedId = workflowId) {
   (list.onchange as () => void)();
 }
 
-const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, approval: () => token, refreshWorkflows, showDetails };
+const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, approval: () => token, refreshWorkflows, showDetails, measured };
 export type ProjectControls = typeof projectControls;
 const library = projectLibrary(projectControls);
 
@@ -1737,7 +1755,7 @@ async function refreshWorkflows() {
     ]);
     if (current !== listRequest) return;
     const rows = document.createDocumentFragment();
-    function add(source, { id, title, issue }, status, review) {
+    function add(source, { id, title, issue }, status, version, review) {
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.workflow = source + ':' + id;
@@ -1745,20 +1763,20 @@ async function refreshWorkflows() {
       const name = document.createElement('strong');
       name.textContent = title;
       const state = document.createElement('span');
-      state.textContent = status;
+      state.append(status, measured('v' + version));
       const link = document.createElement('small');
       link.textContent = issueLabel(issue);
       button.append(name, state, link);
       rows.append(button);
     }
     for (const project of projects)
-      add('project', project, project.review + ' · v' + project.revision, () => library.reviewProject(project.id));
+      add('project', project, project.review + ' · ', project.revision, () => library.reviewProject(project.id));
     // The knowledge list is newest first, including older versions for the dialog.
     const seen = new Set();
     for (const entry of versions) {
       if (seen.has(entry.id)) continue;
       seen.add(entry.id);
-      add('knowledge', entry, 'Approved · Knowledge base v' + entry.version, () => knowledgeDialog(false, entry.id));
+      add('knowledge', entry, 'Approved · Knowledge base ', entry.version, () => knowledgeDialog(false, entry.id));
     }
     replaceList(rows.childElementCount ? rows : 'No saved workflows yet.');
   } catch {
@@ -2325,14 +2343,14 @@ function runEnvironment({ browser, viewport, screenSize }) {
 
 function showComparison(result, data) {
   result.className = 'result ' + (data.outcome === 'difference' ? 'ok' : 'fail');
-  const describe = (label, run) => label + (run.passed ? ' · Passed' : ' · Failed') +
-    ' · ' + (run.durationMs / 1000).toFixed(1) + 's · ' + runMessage(run);
-  result.textContent = [
-    runEnvironment(data),
-    describe('Healthy', data.healthy),
-    describe('Faulty', data.faulty),
+  const describe = (label, run) => [label + (run.passed ? ' · Passed · ' : ' · Failed · '),
+    seconds(run.durationMs), ' · ' + runMessage(run) + '\n'];
+  result.replaceChildren(
+    runEnvironment(data) + '\n',
+    ...describe('Healthy', data.healthy),
+    ...describe('Faulty', data.faulty),
     data.advice,
-  ].join('\n');
+  );
   for (const [label, run] of [['Healthy', data.healthy], ['Faulty', data.faulty]]) {
     if (run.review) showScreenshotReview(result, run, data, label);
   }
@@ -2391,22 +2409,24 @@ $('evaluate').onclick = () => {
 
 function showEvalReport(result: HTMLElement, report: EvalReport) {
   const duration = report.durationMs;
-  const lines = [
-    (report.cancelled ? 'Evaluation cancelled · ' : '') + report.attempts.length +
-      (report.attempts.length === 1 ? ' attempt' : ' attempts'),
-    report.passes + (report.passes === 1 ? ' pass' : ' passes') + ' · ' + report.failures +
-      (report.failures === 1 ? ' failure' : ' failures') + ' · Pass rate: ' + Math.round(report.passRate * 100) + '%',
-    'pass@k: ' + (report.passAtK ? 'yes' : 'no') + ' · Flaky: ' + (report.flaky ? 'yes' : 'no'),
-    duration ? 'Duration (ms): min ' + duration.min + ' · median ' + duration.median +
-      ' · max ' + duration.max + ' · mean ' + duration.mean : 'Duration unavailable',
-    'Slow attempts: ' + (report.slowAttempts.join(', ') || 'none'),
-    'HTTP errors: ' + report.httpErrors.responses + ' · Page errors: ' + report.pageErrors.total,
-    ...report.attempts.map(a => 'Attempt ' + a.attempt + ': ' + (a.passed ? 'pass' :
-      'fail · Failed step: ' + (a.failedStep ?? 'unknown') + ' · Cause: ' + (a.cause ?? 'unknown'))),
+  const lines: (string | Node)[][] = [
+    [(report.cancelled ? 'Evaluation cancelled · ' : '') + report.attempts.length +
+      (report.attempts.length === 1 ? ' attempt' : ' attempts')],
+    [report.passes + (report.passes === 1 ? ' pass' : ' passes') + ' · ' + report.failures +
+      (report.failures === 1 ? ' failure' : ' failures') + ' · Pass rate: ' + Math.round(report.passRate * 100) + '%'],
+    ['pass@k: ' + (report.passAtK ? 'yes' : 'no') + ' · Flaky: ' + (report.flaky ? 'yes' : 'no')],
+    duration ? ['Duration (ms): min ', measured(duration.min), ' · median ', measured(duration.median),
+      ' · max ', measured(duration.max), ' · mean ', measured(duration.mean)] : ['Duration unavailable'],
+    ['Slow attempts: ', ...(report.slowAttempts.length
+      ? report.slowAttempts.flatMap((attempt, i) => i ? [', ', measured(attempt)] : [measured(attempt)])
+      : ['none'])],
+    ['HTTP errors: ' + report.httpErrors.responses + ' · Page errors: ' + report.pageErrors.total],
+    ...report.attempts.map(a => ['Attempt ', measured(a.attempt), ': ' + (a.passed ? 'pass' :
+      'fail · Failed step: ' + (a.failedStep ?? 'unknown') + ' · Cause: ' + (a.cause ?? 'unknown'))]),
   ];
   result.replaceChildren(...lines.map(line => {
     const entry = document.createElement('div');
-    entry.textContent = line;
+    entry.append(...line);
     return entry;
   }));
 }
@@ -2696,9 +2716,11 @@ function showScreenshotReview(parent, data, environment, label = data.name) {
 function showLocalReport(result, data, environment) {
   if (data.review && !data.review.baseline) return showScreenshotReview(result, data, environment);
   result.className = 'result ' + (data.passed ? 'ok' : 'fail');
-  result.textContent = (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed') +
-    (data.durationMs == null ? '' : ' · ' + (data.durationMs / 1000).toFixed(1) + 's') +
-    ' · ' + runEnvironment(environment) + '\n' + runMessage(data);
+  result.replaceChildren(
+    (data.name ?? 'Local app') + ' · ' + (data.passed ? 'Passed' : 'Failed'),
+    ...(data.durationMs == null ? [] : [' · ', seconds(data.durationMs)]),
+    ' · ' + runEnvironment(environment) + '\n' + runMessage(data),
+  );
   for (const { rule, impact, count } of data.violations ?? []) {
     result.append('\n' + rule + ' · ' + impact + ' · ' + count + (count === 1 ? ' element' : ' elements'));
   }
@@ -2799,14 +2821,11 @@ async function run(faulty, compare = false) {
     }
     if (compare) return showComparison(result, data);
     result.className = 'result ' + (data.passed ? 'ok' : 'fail');
-    result.textContent =
-      target +
-      ' · ' +
-      (data.passed ? 'Passed' : 'Failed') +
-      ' · ' +
-      (data.durationMs / 1000).toFixed(1) +
-      's · ' + runEnvironment(data) + '\n' +
-      runMessage(data);
+    result.replaceChildren(
+      target + ' · ' + (data.passed ? 'Passed' : 'Failed') + ' · ',
+      seconds(data.durationMs),
+      ' · ' + runEnvironment(data) + '\n' + runMessage(data),
+    );
     if (data.review) showScreenshotReview(result, data, data, target);
     if (!faulty) offerChecks(data.suggestions);
     showTrace(result, data);
@@ -2833,7 +2852,7 @@ async function checkProposals() {
     if (!editorAvailable()) return;
     if (!pendingProposal) {
       const { plan, id, pending } = await api('/api/proposals/take', {});
-      $('inbox-count').textContent = String(pending);
+      showPendingCount(pending);
       if (plan) pendingProposal = { plan, id };
     }
     if (!pendingProposal || !editorAvailable()) return;

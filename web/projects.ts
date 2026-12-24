@@ -5,12 +5,19 @@ type Revision = Snapshot & { id: string, revision: number, review: string };
 
 // Compare data, never executable code. Include the full value of each changed field.
 function difference(before: Snapshot, after: Snapshot) {
-  const lines: string[] = [];
+  const lines: Node[] = [];
+  function add(text: string, className = '') {
+    if (lines.length) lines.push(new Text('\n'));
+    const line = document.createElement('span');
+    line.className = className;
+    line.textContent = text;
+    lines.push(line);
+  }
   function field(label: string, a: unknown, b: unknown) {
     if (JSON.stringify(a) === JSON.stringify(b)) return;
-    lines.push(label);
-    if (a !== undefined) lines.push('− ' + JSON.stringify(a));
-    if (b !== undefined) lines.push('+ ' + JSON.stringify(b));
+    add(label);
+    if (a !== undefined) add('− ' + JSON.stringify(a), 'diff-removed');
+    if (b !== undefined) add('+ ' + JSON.stringify(b), 'diff-added');
   }
   field('Name', before.plan.title, after.plan.title);
   field('URL', before.plan.url, after.plan.url);
@@ -21,10 +28,11 @@ function difference(before: Snapshot, after: Snapshot) {
   const a = before.plan.steps, b = after.plan.steps;
   for (let i = 0; i < Math.max(a.length, b.length); i++)
     field('Step ' + (i + 1), a[i], b[i]);
-  return lines.join('\n') || 'No scenario changes.';
+  if (!lines.length) add('No scenario changes.');
+  return lines;
 }
 
-export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails }: ProjectControls) {
+export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval, refreshWorkflows, showDetails, measured }: ProjectControls) {
   const request = (action, body = {}) => api('/api/projects/' + action, body);
   let active: { id: string, revision: number, title: string };
   let clean: string, downloaded: string;
@@ -48,9 +56,11 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     const edited = current !== clean;
     if (edited && current !== downloaded) window.addEventListener('beforeunload', warnBeforeLeaving);
     else window.removeEventListener('beforeunload', warnBeforeLeaving);
-    $('project-status').textContent = active
-      ? active.title + ' · v' + active.revision + (edited ? ' · Unsaved changes' : ' · Saved')
-      : 'Unsaved scenario';
+    const next = document.createDocumentFragment();
+    if (active) next.append(active.title + ' · ', measured('v' + active.revision), edited ? ' · Unsaved changes' : ' · Saved');
+    else next.append('Unsaved scenario');
+    // Rewriting the same text would make a screen reader repeat it on every edit.
+    if ($('project-status').textContent !== next.textContent) $('project-status').replaceChildren(next);
   }
   function detach() {
     active = null;
@@ -180,8 +190,8 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
         $('project-info').textContent = restore
           ? 'Changes from v' + head.revision + ' to v' + revision + '. Restoring creates v' + (head.revision + 1) + '.'
           : (before ? 'Changes since v' + before.revision : 'First revision') + ' · ' + target.review;
-        $('project-preview').textContent = before ? difference(before, target)
-          : JSON.stringify({ requirement: target.requirement, plan: target.plan, notes: target.notes }, null, 2);
+        $('project-preview').replaceChildren(...(before ? difference(before, target)
+          : [JSON.stringify({ requirement: target.requirement, plan: target.plan, notes: target.notes }, null, 2)]));
         $('submit').textContent = restore ? 'Restore as new revision' : 'Open project';
         $('submit').disabled = false;
       } catch (error) {

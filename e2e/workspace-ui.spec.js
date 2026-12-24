@@ -304,3 +304,239 @@ test('approval works on fallback fonts when the font files fail to load', async 
   await expect(page.locator('#export')).toBeVisible();
   await expect.poll(() => [...aborted].sort()).toEqual(['/fonts/atkinson-hyperlegible-mono.woff2', '/fonts/host-grotesk.woff2']);
 });
+
+const passed = {
+  passed: true, message: 'All <b>checks</b> passed.', durationMs: 1234,
+  browser: 'chromium', viewport: { width: 1280, height: 720 }, screenSize: 'desktop',
+};
+const failed = { ...passed, passed: false, message: '<img src=x> not found', cause: 'target not found', durationMs: 65_432 };
+
+/** Every value is measured, and its container keeps the prose face. */
+async function expectMeasured(container, values) {
+  const measured = container.locator('.measured');
+  await expect(measured).toHaveText(values);
+  const cool = await token(container.page(), '--cool');
+  for (const value of await measured.all()) {
+    await expect(value).toHaveCSS('font-family', /^"Atkinson Hyperlegible Mono", ui-monospace,/);
+    await expect(value).toHaveCSS('font-variant-numeric', 'tabular-nums');
+    await expect(value).toHaveCSS('color', cool);
+  }
+  await expect(container).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
+}
+
+const fullText = locator => locator.evaluate(element => element.textContent);
+const localTime = (page, date) => page.evaluate(date => new Date(date).toLocaleString(), date);
+
+test('run results set durations apart without changing the text', async ({ page }) => {
+  await page.route('**/api/run', route => route.fulfill({ json: route.request().postDataJSON().faulty ? failed : passed }));
+  await page.route('**/api/compare', route => route.fulfill({ json: {
+    ...passed, outcome: 'difference', advice: 'Keep the <i>count</i> check.', healthy: passed, faulty: failed,
+  } }));
+  await approve(page);
+  const report = page.getByRole('status', { name: 'Run results' });
+  const result = report.locator('.result').last();
+  for (const [button, text, duration] of [
+    ['#good', 'Healthy · Passed · 1.2s · chromium · Desktop (1280 × 720)\nAll <b>checks</b> passed.', '1.2s'],
+    ['#bad', 'Faulty · Failed · 65.4s · chromium · Desktop (1280 × 720)\n<img src=x> not found · Cause: target not found', '65.4s'],
+  ]) {
+    await page.locator(button).click();
+    await expect(result).toContainText(duration);
+    expect(await fullText(result)).toBe(text);
+    await expectMeasured(result, [duration]);
+    await expectAccessible(page, '#report');
+  }
+  await page.locator('#compare').click();
+  await expect(result).toContainText('Keep the');
+  expect(await fullText(result)).toBe('chromium · Desktop (1280 × 720)\nHealthy · Passed · 1.2s · All <b>checks</b> passed.\n' +
+    'Faulty · Failed · 65.4s · <img src=x> not found · Cause: target not found\nKeep the <i>count</i> check.');
+  await expectMeasured(result, ['1.2s', '65.4s']);
+  await expect(report.locator('b, i, img')).toHaveCount(0);
+});
+
+test('local run results set the duration apart when there is one', async ({ page }) => {
+  let durationMs = passed.durationMs;
+  await page.route('**/api/local-confirm', route => route.fulfill({ json: { confirmation: 'synthetic' } }));
+  await page.route('**/api/local', route => route.fulfill({ json: { ...passed, durationMs, requests: [] } }));
+  await page.route('**/api/info', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), target: 'http://127.0.0.1:4999' } });
+  });
+  await page.reload();
+  await expect(page.locator('#preview')).toContainText('toHaveCount');
+  await page.locator('#target').fill('http://127.0.0.1:4999/');
+  await approve(page);
+  for (const [i, [duration, values]] of [[' · 1.2s', ['1.2s']], ['', []]].entries()) {
+    const result = page.locator('#report .result').nth(i);
+    await page.locator('#run-local').click();
+    await page.locator('#content input').check();
+    await page.locator('#submit').click();
+    await expect(result).toContainText('Passed');
+    expect(await fullText(result)).toBe('Local app · Passed' + duration +
+      ' · chromium · Desktop (1280 × 720)\nAll <b>checks</b> passed.');
+    await expectMeasured(result, values);
+    durationMs = undefined;
+  }
+});
+
+test('evaluation reports set durations and attempt numbers apart', async ({ page }) => {
+  const report = {
+    attempts: [{ attempt: 1, passed: true }, { attempt: 2, passed: false, failedStep: 3, cause: '<b>timeout</b>' }],
+    passes: 1, failures: 1, passRate: 0.5, passAtK: true, flaky: true,
+    durationMs: { min: 900, median: 1000, max: 1100, mean: 1001 }, slowAttempts: [1, 2],
+    httpErrors: { responses: 4 }, pageErrors: { total: 5 },
+  };
+  await page.route('**/api/eval', route => route.fulfill({ json: { report } }));
+  await approve(page);
+  await page.locator('#evaluate').click();
+  const result = page.locator('#report .result');
+  await expect(result).toContainText('Attempt 2');
+  expect(await result.locator('> div').allTextContents()).toEqual([
+    '2 attempts',
+    '1 pass · 1 failure · Pass rate: 50%',
+    'pass@k: yes · Flaky: yes',
+    'Duration (ms): min 900 · median 1000 · max 1100 · mean 1001',
+    'Slow attempts: 1, 2',
+    'HTTP errors: 4 · Page errors: 5',
+    'Attempt 1: pass',
+    'Attempt 2: fail · Failed step: 3 · Cause: <b>timeout</b>',
+  ]);
+  await expectMeasured(result, ['900', '1000', '1100', '1001', '1', '2', '1', '2']);
+  await expect(result.locator('b')).toHaveCount(0);
+  await expectAccessible(page, '#report');
+});
+
+test('saved requests, agent history and saved workflows set dates and versions apart', async ({ page }) => {
+  const received = '2026-12-20T10:00:00Z', created = '2026-12-19T09:30:00Z';
+  await page.route('**/api/requests/list', route => route.fulfill({ json: { requests: [
+    { id: 1, body: '<b>Check</b> the license', received },
+  ] } }));
+  await page.route('**/api/agent-history', route => route.fulfill({ json: { records: [
+    { id: '1', created, provider: '<i>mock</i>', kind: 'repair', accepted: true, decision: 'approved', proposal: { note: '<img src=x>' } },
+  ] } }));
+  await page.route('**/api/projects/list', route => route.fulfill({ json: { projects: [
+    { id: 'p1', title: '<b>Drivers</b>', review: 'Draft', revision: 12 },
+  ] } }));
+  await page.route('**/api/knowledge/list', route => route.fulfill({ json: [
+    { id: 'k1', title: 'Licenses', version: 3 },
+  ] }));
+  await page.reload();
+
+  const workflows = page.locator('#workflow-list button');
+  await expect(workflows).toHaveCount(2);
+  expect(await workflows.allTextContents()).toEqual([
+    '<b>Drivers</b>Draft · v12No GitHub issue linked',
+    'LicensesApproved · Knowledge base v3No GitHub issue linked',
+  ]);
+  await expect(workflows.first()).toHaveAccessibleName('<b>Drivers</b> Draft · v12 No GitHub issue linked');
+  await expectMeasured(workflows.first(), ['v12']);
+  await expectMeasured(workflows.last(), ['v3']);
+
+  await page.locator('#saved-requests summary').click();
+  const request = page.locator('#request-history .row');
+  await expect(request).toHaveCount(1);
+  const date = await localTime(page, received);
+  expect(await fullText(request)).toBe('<b>Check</b> the license' + date + 'Delete request');
+  await expectMeasured(request, [date]);
+  await expect(page.locator('#workflow-list b, #request-history b')).toHaveCount(0);
+  await expectAccessible(page);
+
+  await page.locator('#agent-history').click();
+  const record = page.locator('#content section');
+  await expect(record).toHaveCount(1);
+  const time = await localTime(page, created);
+  expect(await fullText(record.locator('p'))).toBe(time + ' · <i>mock</i> · repair · Accepted · approved');
+  await expect(record.locator('pre')).toHaveText('{"note":"<img src=x>"}');
+  await expectMeasured(record.locator('p'), [time]);
+  await expect(record.locator('i, img')).toHaveCount(0);
+});
+
+test('amber marks pending proposals and a count above zero', async ({ page }) => {
+  let pending = 2;
+  await page.route('**/api/proposals/take', route => route.fulfill({ json: { pending } }));
+  const count = page.locator('#inbox-count');
+  await expect(count).toHaveText('2');
+  await expectColors(count, '--accent', '--accent-soft');
+  await expect(page.locator('#inbox')).toHaveAccessibleName('Approval inbox 2');
+
+  await openInbox(page);
+  const details = page.locator('#dialog').getByRole('listitem').locator('p');
+  const times = [await localTime(page, '2026-12-20T10:00:00Z'), await localTime(page, '2026-12-20T09:00:00Z')];
+  expect(await details.allTextContents()).toEqual([times[0] + ' · mcp · pending', times[1] + ' · mcp · discarded']);
+  await expectMeasured(details.first(), [times[0]]);
+  await expectColors(details.first().getByText('pending', { exact: true }), '--accent', '--accent-soft');
+  await expect(details.last().locator('.awaiting-review')).toHaveCount(0);
+  await expect(page.locator('#dialog').getByRole('status')).toHaveText('1 pending');
+  await expect(page.locator('#dialog li b')).toHaveCount(0);
+  await expect(count).toHaveText('1');
+  await expectColors(count, '--accent', '--accent-soft');
+  await expectAccessible(page, '#dialog');
+
+  pending = 0;
+  await page.keyboard.press('Escape');
+  await page.mouse.move(0, 0);
+  await expect(count).toHaveText('0');
+  await expect(count).toHaveCSS('color', await token(page, '--ink-2'));
+  await expect(count).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+});
+
+test('the project status sets its revision apart and announces only real changes', async ({ page }) => {
+  await page.route('**/api/projects/save', route => {
+    const { plan } = route.request().postDataJSON();
+    return route.fulfill({ json: { id: 'p1', revision: 7, plan } });
+  });
+  const status = page.getByRole('status', { name: 'Local project' });
+  await expect(status).toHaveText('Unsaved scenario');
+  await status.evaluate(element => {
+    window['changes'] = [];
+    new MutationObserver(() => window['changes'].push(element.textContent))
+      .observe(element, { childList: true, characterData: true, subtree: true });
+  });
+  const changes = () => page.evaluate(() => window['changes']);
+
+  await page.locator('#name').fill('');
+  await page.locator('#name').pressSequentially('<b>Drivers</b>');
+  await expect(page.locator('#preview')).toContainText('<b>Drivers</b>');
+  expect(await changes()).toEqual([]);
+
+  await page.locator('#save-revision').click();
+  await page.locator('#submit').click();
+  await expect(status).toContainText('Saved');
+  expect(await fullText(status)).toBe('<b>Drivers</b> · v7 · Saved');
+  await expectMeasured(status, ['v7']);
+
+  await page.locator('#goal').pressSequentially('Reject expired licenses');
+  expect(await fullText(status)).toBe('<b>Drivers</b> · v7 · Unsaved changes');
+  await expectMeasured(status, ['v7']);
+  expect(await changes()).toEqual(['<b>Drivers</b> · v7 · Saved', '<b>Drivers</b> · v7 · Unsaved changes']);
+  await expect(status.locator('b')).toHaveCount(0);
+});
+
+test('a project comparison tints added and removed lines', async ({ page }) => {
+  const step = { action: 'click', locator: { by: 'label', name: 'Save' } };
+  const revisions = [
+    { id: 'p1', revision: 2, review: 'Draft', saved: '2026-12-20T10:00:00Z', requirement: 'New <b>rule</b>\nTwo lines', notes: '',
+      plan: { title: 'Drivers', url: '/demo', steps: [step, step] } },
+    { id: 'p1', revision: 1, review: 'Draft', saved: '2026-12-19T10:00:00Z', requirement: 'Old', notes: '',
+      plan: { title: 'Drivers', url: '/demo', steps: [step] } },
+  ];
+  await page.route('**/api/projects/list', route => route.fulfill({ json: { projects: [{ ...revisions[0], title: 'Drivers' }] } }));
+  await page.route('**/api/projects/history', route => route.fulfill({ json: { revisions } }));
+  await page.route('**/api/projects/read', route => route.fulfill({
+    json: revisions.find(({ revision }) => revision === route.request().postDataJSON().revision),
+  }));
+  await page.locator('#projects').click();
+  const preview = page.getByRole('region', { name: 'Project preview' });
+  await expect(preview).toContainText('Step 2');
+  const removed = '− "Old"', added = ['+ "New <b>rule</b>\\nTwo lines"', '+ ' + JSON.stringify(step)];
+  expect(await fullText(preview)).toBe(['Requirement', removed, added[0], 'Step 2', added[1]].join('\n'));
+  expect(await preview.locator('.diff-removed').allTextContents()).toEqual([removed]);
+  expect(await preview.locator('.diff-added').allTextContents()).toEqual(added);
+  await expectColors(preview.locator('.diff-removed'), '--bad', '--bad-soft');
+  await expectColors(preview.locator('.diff-added').first(), '--ok', '--ok-soft');
+  await expect(preview.locator('b')).toHaveCount(0);
+  await expectAccessible(page, '#dialog');
+
+  await page.locator('#revision-list').selectOption('1');
+  await expect(page.locator('#submit')).toHaveText('Restore as new revision');
+  expect(await preview.locator('.diff-added').allTextContents()).toEqual(['+ "Old"']);
+});
