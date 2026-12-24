@@ -56,6 +56,8 @@ const files = new Map([
   ['/filename.js', ['filename.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
+  ['/fonts/host-grotesk.woff2', ['fonts/host-grotesk.woff2', 'font/woff2']],
+  ['/fonts/atkinson-hyperlegible-mono.woff2', ['fonts/atkinson-hyperlegible-mono.woff2', 'font/woff2']],
   ['/sample.json', ['../examples/sample.json', 'application/json']],
   ['/demo', ['demo.html', 'text/html']],
 ]);
@@ -367,7 +369,12 @@ export function makeServer(
         }));
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
-        let body = await readFile(new URL('../web/' + asset[0], import.meta.url), 'utf8');
+        const bytes = await readFile(new URL('../web/' + asset[0], import.meta.url));
+        if (asset[1] === 'font/woff2') {
+          res.writeHead(200, { 'Content-Type': asset[1] });
+          return res.end(bytes);
+        }
+        let body = bytes.toString('utf8');
         if (path === '/demo')
           body = body.replace(
             'BUILD_VARIANT',
