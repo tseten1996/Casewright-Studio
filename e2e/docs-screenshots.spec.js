@@ -43,6 +43,9 @@ test('main workspace with the sample loaded', async ({ page }) => {
   await expect(page.locator('#approve')).toBeEnabled();
   await expect(page.locator('#total')).toHaveText('5');
   await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
+  // Keep the last visible button whole at the bottom edge.
+  await page.locator('html').evaluate(root => { root.style.zoom = '0.99'; });
+  await expect(page.locator('#compare')).toBeInViewport({ ratio: 1 });
   // The full workspace includes every card and the highlighted code, so it needs more than one panel.
   await save(page, 'studio.png', { limit: 220000 });
 });
