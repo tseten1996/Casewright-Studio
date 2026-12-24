@@ -6,7 +6,7 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
 2. **Agent proposals (MCP)**. A client can call `propose_plan` to queue an unsaved draft for review. Studio waits for human review. The client cannot save, approve, export or run the test. See [MCP client setup and tools](../README.md#read-workflows-and-propose-drafts-from-an-mcp-client).
 
-3. **Approval Inbox**. Open **Approval inbox** in the header (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
+3. **Approval Inbox**. Open **Approval inbox** in the project bar (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
 
    ![Approval inbox with two pending MCP proposals and Open as draft and Discard buttons](screenshots/inbox.png)
 
@@ -30,7 +30,7 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
    At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
 
-7. **Repair a broken locator**. If a target is missing, choose a **Repair adapter** (offline mock, OpenAI, Claude or GitHub Copilot) and select **Suggest repair with agent**. Confirm before any remote call. Review the replacement, then choose **Load repair as draft**. The unapproved draft changes only the failed locator and can never change assertions. Review and approve it before rerunning. See [Agent adapters and self-healing](model.md#agent-adapters-and-self-healing).
+7. **Repair a broken locator**. If a target is missing, choose a **Repair adapter** (offline mock, OpenAI, Claude or GitHub Copilot) and select **Suggest repair with agent**. Confirm before any remote call. Review the replacement, then choose **Load repair as draft**. The unapproved draft changes only the failed locator and can never change assertions. Review and approve it before rerunning. Studio refuses repair when a local run points to a [likely app bug](runner.md#app-bug-or-broken-locator). It skips repairs you dismissed since it last started and can reuse one you approved earlier without calling a provider. A reused repair is still an unapproved draft. See [Rejected and approved repairs](model.md#rejected-and-approved-repairs) and [Agent adapters and self-healing](model.md#agent-adapters-and-self-healing).
 
 8. **Proof Pack**. Choose **Request proof**, enter environment variable names whose values Studio should scrub, and confirm the run. Never enter the values themselves. Review every flagged screenshot and check **I reviewed every flagged screenshot** to enable **Copy PR summary**. See [PR proof packs](runner.md#pr-proof-packs).
 

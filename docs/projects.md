@@ -33,7 +33,7 @@ Memory holds start URLs and locators, including any container text. It never sto
 
 ## Workflow graph
 
-Studio keeps a small graph of which saved workflows use each route and locator. Code inside Studio can ask it which current workflows a route or locator change affects. There is no screen for it yet. The graph is plaintext, stays on this computer and never approves, changes or runs a test.
+Studio keeps a small graph of which saved workflows use each route and locator. Code inside Studio can ask it which current workflows a route or locator change affects. MCP clients can query it with the read-only `impact_graph` tool. See [Read memory from an MCP client](#read-memory-from-an-mcp-client). There is no screen for it yet. The graph is plaintext, stays on this computer and never approves, changes or runs a test.
 
 - `graph_workflows` keeps one row per current project revision or knowledge workflow version, with its source, ID, version and plan digest.
 - `graph_references` keeps one row per route or locator that a workflow uses, with its step number, action and either the route or a hash of the locator. Routes are start URLs, stored as step 0, and paths from page URL checks.

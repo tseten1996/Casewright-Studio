@@ -1,7 +1,9 @@
+import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { makeServer } from '../src/server.js';
 import plan from '../examples/sample.json' with { type: 'json' };
 
 test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');
@@ -37,7 +39,10 @@ async function capture(panel, name, options) {
   await panel.evaluate(element => {
     element.style.borderRadius = '0';
     element.style.margin = '0';
-    if (element.matches('dialog')) element.style.height = Math.ceil(element.getBoundingClientRect().height) + 'px';
+    if (!element.matches('dialog')) return;
+    // Every modal reuses one dialog, so drop the height set by an earlier capture.
+    element.style.height = '';
+    element.style.height = Math.ceil(element.getBoundingClientRect().height) + 'px';
   });
   const page = panel.page();
   await page.mouse.move(0, 0);
@@ -139,6 +144,20 @@ test('approved test ready to export', async ({ page }) => {
   await capture(page.locator('.output'), 'export', { limit: 80000 });
 });
 
+async function listen(server, port = 0) {
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+// Pickers show the start of a random ID. Changing the ID itself would break later requests.
+async function fixDisplayedId(picker) {
+  await picker.locator('option').evaluate(option => {
+    option.textContent = option.textContent.replace(/[0-9a-f]{6}$/, '1a2b3c');
+  });
+  await expect(picker.locator('option')).toHaveText(/ · 1a2b3c$/);
+}
+
 test('comparison of the healthy and faulty demo builds', async ({ page }) => {
   await approve(page);
   // Real run times vary, so show fixed durations beside the real results.
@@ -196,6 +215,96 @@ test('proof review before copying the PR summary', async ({ page }) => {
   await page.getByRole('button', { name: 'Run proof' }).click();
   await expect(page.getByRole('button', { name: 'Copy PR summary' })).toBeVisible();
   await capture(page.getByRole('dialog'), 'proof');
+});
+
+test('saved project, knowledge base entry and workflow list', async ({ page }) => {
+  // A private server keeps saved entries out of the main workspace image.
+  const studio = makeServer(':memory:');
+  try {
+    await page.goto(await listen(studio));
+    await page.setViewportSize(wide);
+    await page.locator('#save-revision').click();
+    await page.getByRole('button', { name: 'Create project' }).click();
+    await expect(page.locator('#project-status')).toContainText('v1 · Saved');
+
+    await page.route('**/api/projects/history', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const revision of json.revisions) revision.saved = now;
+      await route.fulfill({ response, json });
+    });
+    await page.locator('#projects').click();
+    const projects = page.getByRole('dialog', { name: 'Local projects' });
+    await expect(projects.locator('#project-info')).toHaveText('First revision · Draft');
+    await expect(projects.getByRole('button', { name: 'Delete all local baselines…' })).toBeVisible();
+    await fixDisplayedId(projects.locator('#project-list'));
+    await capture(projects, 'projects');
+    await projects.getByRole('button', { name: 'Cancel' }).click();
+
+    await approve(page);
+    // Record results first so the entry has a confidence score.
+    await page.locator('#compare').click();
+    await expect(page.getByRole('status', { name: 'Run results' }))
+      .toContainText('Only the faulty build failed', { timeout: 45000 });
+    await page.locator('#save-knowledge').click();
+    const entry = page.getByRole('dialog', { name: 'Save to knowledge base' });
+    const summary = entry.getByLabel(/^Workflow summary/);
+    await summary.fill('Verify that submitting a blank license shows an error and leaves the driver list empty.');
+    await summary.blur();
+    await capture(entry, 'save-workflow');
+    await entry.getByRole('button', { name: 'Save workflow' }).click();
+
+    const workflows = page.getByRole('complementary', { name: 'Saved workflows' });
+    await expect(workflows).toContainText('Draft · v1');
+    await expect(workflows).toContainText('Approved · Knowledge base v1');
+    await expect(workflows.getByRole('button', { name: 'Save approved specs' })).toBeVisible();
+    await capture(workflows, 'workflows');
+
+    await page.locator('#knowledge').click();
+    const knowledge = page.getByRole('dialog', { name: 'Knowledge base' });
+    await expect(knowledge.locator('#workflow-status')).toHaveText(
+      'Version 1 loaded. Confidence: 100% · 1 clean run · 0 failures · 1 expected faulty-build failure excluded');
+    await fixDisplayedId(knowledge.locator('#workflow'));
+    // The full plan, outcome and spec digest hold more text than the other dialogs.
+    await capture(knowledge, 'knowledge', { limit: 80000 });
+  } finally {
+    studio.close();
+  }
+});
+
+test('confirmation and passing run of a local app', async ({ page }) => {
+  const app = makeServer(':memory:');
+  let studio;
+  try {
+    // The images show this origin, so the port must stay the same.
+    const target = await listen(app, 4390);
+    studio = makeServer(':memory:', target);
+    await page.goto(await listen(studio));
+    await page.getByLabel('Start URL').fill(target + '/demo');
+    await approve(page);
+    await page.locator('#run-local').click();
+    const dialog = page.getByRole('dialog', { name: 'Run against this local app?' });
+    await expect(dialog.locator('#run-target')).toHaveText(target + '/demo');
+    await capture(dialog, 'local-confirm');
+
+    // Real run times vary, so show a fixed duration beside the real result.
+    await page.route('**/api/local', async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.durationMs = 1000;
+      await route.fulfill({ response, json });
+    });
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: 'Start run' }).click();
+    const report = page.getByRole('status', { name: 'Run results' });
+    await expect(report).toContainText('Local app · Passed · 1.0s', { timeout: 20000 });
+    await expect(report).toContainText('Navigation · GET /demo · 200');
+    await expect(report).not.toContainText('Loading');
+    await capture(report, 'local');
+  } finally {
+    studio?.close();
+    app.close();
+  }
 });
 
 async function openDashboardTab(page, name) {

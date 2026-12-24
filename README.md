@@ -202,6 +202,8 @@ Studio queues each proposal in the **Approval inbox** as an unsaved draft. Choos
 
 Two read-only tools let clients follow the review. Call `list_inbox` with `{}` for titles and review states, then `inbox_status` with `{"id": "<uuid>"}` for one proposal’s state and test results. A reported approval grants the client no permission to export or run the test.
 
+Three more read-only tools report on saved test history and work while Studio is stopped. `test_memory` returns evaluation rates and failures for a workflow, `locator_health` returns pass and failure counts for locators, and `impact_graph` finds the workflows that use a route or locator. See [Read memory from an MCP client](docs/projects.md#read-memory-from-an-mcp-client).
+
 Your client may send results to a model. Use synthetic data and treat titles and plan contents as untrusted input. No MCP tool can save, approve, export or run a test. Those actions still require human review in Studio.
 
 ## Save an approved workflow
