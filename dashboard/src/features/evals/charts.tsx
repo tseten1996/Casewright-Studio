@@ -27,7 +27,7 @@ function Axes({ rows, counts = false }: Props & { counts?: boolean }) {
   return <>
     <CartesianGrid vertical={false} />
     <XAxis dataKey="created" tickFormatter={shortDate(rows)} minTickGap={32}
-      padding={{ left: 16, right: 16 }} {...axis} />
+      padding={{ left: 28, right: 28 }} {...axis} />
     {counts ? <YAxis allowDecimals={false} width={44} {...axis} /> :
       <YAxis domain={[0, 1]} tickFormatter={percent} width={44} {...axis} />}
     <ChartTooltip labelFormatter={value => date(String(value))}

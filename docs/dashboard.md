@@ -122,8 +122,21 @@ default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; 
 ```
 
 The components come from the [shadcn/ui new-york-v4 registry](https://ui.shadcn.com/r/styles/new-york-v4/tabs.json).
-The chart wrapper omits the dynamic style element. Pass values such as
-`var(--chart-1)` from the five static chart colors to series fills or strokes.
+The chart wrapper omits the dynamic style element. Pass a static color token from
+[dashboard/src/styles.css](../dashboard/src/styles.css) to series fills or strokes:
+
+| Token | Meaning |
+| --- | --- |
+| `--chart-1` | Passed |
+| `--chart-2` | Machine readings, such as the flaky rate |
+| `--chart-5` | Failed |
+| `--chart-cause-1` to `--chart-cause-5` | Known failure causes, from light to dark |
+| `--color-primary` | Decisions made by a person |
+| `--color-muted-foreground` | Unknown causes and cancelled proofs |
+
+The theme values match `:root` in `web/style.css`. Change both files together.
+Show a text label or count beside each color.
+
 Avoid scroll-lock components that inject styles. The browser test checks for
 CSP violations and off-origin requests on the shell and during chart hover and resize.
 

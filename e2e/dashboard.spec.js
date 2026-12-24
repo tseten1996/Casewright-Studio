@@ -294,12 +294,15 @@ test('Evals ticks show dates, or times within one day, with full tooltips', asyn
   for (const tick of await chart.locator('.recharts-cartesian-axis-tick-value').all()) {
     await expect(tick).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono/);
     await expect(tick).toHaveCSS('font-variant-numeric', 'tabular-nums');
+    await expect(tick).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   }
   await chart.getByRole('img').first().hover();
   const full = await page.evaluate(value => new Date(value).toLocaleString(), evals[1].created);
   await expect(chart.locator('.recharts-tooltip-wrapper')).toContainText(full);
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
   await expect(ticks).toHaveText([/^\d+:\d\d [AP]M$/]);
+  const [label, surface] = [await ticks.boundingBox(), await chart.boundingBox()];
+  expect(label.x + label.width).toBeLessThanOrEqual(surface.x + surface.width);
 });
 
 test('dashboard series use the pass, failure and neutral colors', async ({ page }) => {
@@ -319,6 +322,8 @@ test('dashboard series use the pass, failure and neutral colors', async ({ page 
   expect(await paths('Daily runs in UTC').evaluateAll(bars => bars.map(bar => getComputedStyle(bar).fill)))
     .toEqual([passed, passed, failed]);
   await expect(paths('Top failure causes')).toHaveCSS('fill', failed);
+  await expect(paths('Proposals by decision')).toHaveCount(3);
+  for (const bar of await paths('Proposals by decision').all()) await expect(bar).toHaveCSS('fill', await color('--color-primary'));
   await expect(paths('Retained verdicts').first()).toHaveCSS('fill', passed);
   await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await expect(page.getByText('Failed 1', { exact: true }).locator('[aria-hidden]')).toHaveCSS('background-color', failed);
@@ -344,6 +349,46 @@ test('Evals charts share a compact grid and stack on phones', async ({ page }) =
   expect(new Set(stacked.map(box => box.left)).size).toBe(1);
   expect(stacked[1].top).toBeGreaterThanOrEqual(stacked[0].bottom);
   expect(stacked[2].top).toBeGreaterThanOrEqual(stacked[1].bottom);
+});
+
+test('Activity panels share rows on desktop and stack on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const panel = await openSeeded(page, 'Activity');
+  const names = ['Daily runs (UTC)', 'Top failure causes', 'Agent Repairs', 'Proof Packs'];
+  const tops = () => Promise.all([...names.map(name => panel.getByRole('heading', { name, exact: true })),
+    panel.getByRole('table', { name: 'Runs by kind and browser' })]
+    .map(item => item.evaluate(element => element.getBoundingClientRect().top)));
+  const [daily, causes, repairs, proofs, breakdown] = await tops();
+  expect(causes).toBe(daily);
+  expect(Math.abs(breakdown - daily)).toBeLessThan(20);
+  expect(proofs).toBe(repairs);
+  expect(repairs).toBeGreaterThan(daily);
+  await page.setViewportSize({ width: 390, height: 800 });
+  const [dailyPhone, causesPhone, repairsPhone, proofsPhone, breakdownPhone] = await tops();
+  const stacked = [dailyPhone, causesPhone, breakdownPhone, repairsPhone, proofsPhone];
+  expect(stacked).toEqual(stacked.toSorted((a, b) => a - b));
+  expect(new Set(stacked).size).toBe(5);
+  const wide = panel.getByRole('group', { name: 'Repair proposals' });
+  expect(await wide.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  await wide.focus();
+  await expect(wide).toBeFocused();
+});
+
+test('Activity sets counts and dates in mono and names in the reading font', async ({ page }) => {
+  const panel = await openSeeded(page, 'Activity');
+  const mono = /^"?Atkinson Hyperlegible Mono/;
+  const reading = /^"?Host Grotesk/;
+  const proof = panel.getByRole('table', { name: 'Recent verdicts' }).getByRole('row').nth(1);
+  await expect(proof.locator('time')).toHaveCSS('font-family', mono);
+  await expect(proof.getByRole('cell').nth(1)).toHaveCSS('font-family', reading);
+  const runs = panel.getByRole('table', { name: 'Runs by kind and browser' });
+  await expect(runs.getByRole('cell').first()).toHaveCSS('font-family', reading);
+  await expect(runs.getByRole('cell').nth(2)).toHaveCSS('font-family', mono);
+  await expect(runs.getByRole('columnheader', { name: 'Passed' })).toHaveCSS('font-family', reading);
+  await expect(panel.getByText('Passed 2', { exact: true }).locator('span').last()).toHaveCSS('font-family', mono);
+  const ticks = panel.getByRole('group', { name: 'Top failure causes' }).locator('.recharts-cartesian-axis-tick-value');
+  await expect(ticks.first()).toHaveCSS('font-family', mono);
+  await expect(ticks.last()).toHaveCSS('font-family', reading);
 });
 
 test('failure causes show totals that follow the plan filter', async ({ page }) => {
@@ -385,6 +430,17 @@ test('chart tooltips use readable panel colors', async ({ page }) => {
   await page.getByRole('tab', { name: 'Activity' }).click();
   const runsChart = page.getByRole('group', { name: 'Daily runs in UTC' });
   await check(runsChart, runsChart.locator('.recharts-bar-rectangle path').first());
+});
+
+test('the last daily-runs date fits inside the chart', async ({ page }) => {
+  const runs = Array.from({ length: 12 }, (_, i) => ({ ...run, created: new Date(Date.UTC(2026, 0, 1 + i)).toISOString() }));
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
+  const chart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  const last = chart.locator('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value').last();
+  await expect(last).toHaveText('Jan 12');
+  const [label, surface] = [await last.boundingBox(), await chart.boundingBox()];
+  expect(label.x + label.width).toBeLessThanOrEqual(surface.x + surface.width);
 });
 
 test('a single failure stays visible among many passes', async ({ page }) => {
