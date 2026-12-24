@@ -129,3 +129,69 @@ for (const fault of modes) {
     assert.deepEqual(store.composeDraft('receipt', [next]), { plan: titled('Receipt review'), sources: [{ ...next }] });
   });
 }
+
+for (const [name, fault, prepare] of [
+  ['an older database without an index', undefined, 'DROP TABLE knowledge_index'],
+  ['a database with missed index writes', 'failed write', ''],
+] as const) {
+  test(name + ' matches on first open and is backfilled', t => {
+    const file = database(t);
+    const older = openProjects(file, faulty(fault).wrap);
+    const first = older.saveKnowledge(titled('Draft review'));
+    const invoice = older.saveKnowledge(titled('Invoice review'), first.id);
+    const receipt = older.saveKnowledge(titled('Receipt review'));
+    older.close();
+    const db = new DatabaseSync(file);
+    db.exec(prepare);
+    const store = openProjects(file);
+    t.after(() => { db.close(); store.close(); });
+    assert.deepEqual(store.submitRequest('review').matches,
+      [{ ...receipt, title: 'Receipt review' }, { ...invoice, title: 'Invoice review' }]);
+    assert.deepEqual(store.submitRequest('draft').matches, []);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+
+    // Only an indexed row can be ruled out without decoding it.
+    db.exec("UPDATE knowledge SET content = '{}' WHERE title = 'Invoice review'");
+    assert.equal(store.submitRequest('receipt').skipped, undefined);
+  });
+}
+
+test('damaged rows without an index entry are scanned and never indexed', t => {
+  const file = database(t);
+  const older = openProjects(file);
+  older.saveKnowledge(titled('Invoice review'));
+  const receipt = older.saveKnowledge(titled('Receipt review'));
+  older.close();
+  const db = new DatabaseSync(file);
+  db.exec("DROP TABLE knowledge_index; UPDATE knowledge SET title = 'Changed' WHERE title = 'Invoice review'");
+  const store = openProjects(file);
+  t.after(() => { db.close(); store.close(); });
+  assert.deepEqual(store.submitRequest('receipt'),
+    { received: true, matches: [{ ...receipt, title: 'Receipt review' }], skipped: 1 });
+  assert.deepEqual(db.prepare('SELECT id FROM knowledge_index').all().map(row => row.id), [receipt.id]);
+});
+
+test('reopening an indexed database adds no duplicate entries', t => {
+  const file = database(t);
+  const first = openProjects(file);
+  first.saveKnowledge(titled('Invoice review'));
+  first.close();
+  const store = openProjects(file);
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); store.close(); });
+  assert.equal(db.prepare('SELECT count(*) AS entries FROM knowledge_index').get().entries, 1);
+});
+
+test('rejected requests are neither saved nor used to query the index', t => {
+  const index = faulty();
+  const store = openProjects(':memory:', index.wrap);
+  t.after(() => store.close());
+  const saved = store.saveKnowledge(titled('Invoice review'));
+  const before = index.statements.length;
+  for (const request of ['', '   ', 'invoice\0', 'invoice '.repeat(200), 'invoice password=synthetic', 'invoice Bearer synthetic']) {
+    assert.throws(() => store.submitRequest(request), { status: 400 });
+    assert.throws(() => store.composeDraft(request, [saved]), { status: 400 });
+  }
+  assert.equal(index.statements.length, before);
+  assert.deepEqual(store.listRequests().requests, []);
+});

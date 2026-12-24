@@ -36,5 +36,11 @@ export function knowledgeIndex(db: IndexDatabase) {
       )) IS NOT TRUE ORDER BY rowid DESC`).all(query) as KnowledgeRow[]);
   }
 
-  return { add, candidates };
+  // Current versions with no entry. Empty when the index itself is unavailable.
+  function unindexed() {
+    return attempt(() => db.prepare(`${currentKnowledge}
+      AND ((id, version) IN (SELECT id, version FROM knowledge_index)) IS NOT TRUE`).all() as KnowledgeRow[]) ?? [];
+  }
+
+  return { add, candidates, unindexed };
 }

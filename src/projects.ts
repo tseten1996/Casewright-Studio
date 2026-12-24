@@ -222,6 +222,15 @@ export function openProjects(file = defaultFile, indexDatabase = (db: DatabaseSy
   }
 
   const index = knowledgeIndex(indexDatabase(db));
+  const missing = [];
+  for (const row of index.unindexed()) {
+    try {
+      missing.push({ ...row, words: currentWorkflow(row).words });
+    } catch {
+      // Leave damaged rows out so each search still scans and counts them.
+    }
+  }
+  if (missing.length) index.add(missing);
 
   const history = {
     record(provider, kind, proposal, accepted, digest) {
