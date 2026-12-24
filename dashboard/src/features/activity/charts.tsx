@@ -1,4 +1,4 @@
-import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Rectangle, XAxis, YAxis, type BarShapeProps } from 'recharts';
 import { ChartContainer, ChartTooltip } from '@/components/ui/chart';
 import type { bucketByDay } from './metrics';
 
@@ -12,11 +12,17 @@ const failed = 'var(--chart-5)';
 const shortDay = (day: string) =>
   new Date(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
+// Trim only the shared edge: a stroke around each bar would cover narrow ones.
+function FailedSegment(props: BarShapeProps) {
+  const gap = props.payload.passed ? 2 : 0;
+  return <Rectangle {...props} height={Math.max(0, props.height - gap)} />;
+}
+
 export function RunsChart({ days }: { days: Days }) {
-  // The stroke separates stacked segments, so keep a small count taller than its stroke.
+  // Keep small counts visible, including the 2px gap above passed runs.
   const segment = (key: 'passed' | 'failed') => ({
-    dataKey: key, stackId: 'runs', stroke: 'var(--color-card)', strokeWidth: 2, maxBarSize: 48,
-    minPointSize: (_: unknown, index: number) => days[index]?.[key] ? 4 : 0, isAnimationActive: false,
+    dataKey: key, stackId: 'runs', maxBarSize: 48, isAnimationActive: false,
+    minPointSize: (_: unknown, index: number) => days[index]?.[key] ? 4 : 0,
   });
   return <ChartContainer config={{}} className={size} aria-label="Daily runs in UTC">
     <BarChart data={days}>
@@ -25,7 +31,7 @@ export function RunsChart({ days }: { days: Days }) {
       <YAxis allowDecimals={false} width={36} {...axis} />
       <ChartTooltip isAnimationActive={false} itemStyle={tooltipText} />
       <Bar {...segment('passed')} fill={passed} />
-      <Bar {...segment('failed')} fill={failed} />
+      <Bar {...segment('failed')} fill={failed} shape={FailedSegment} />
     </BarChart>
   </ChartContainer>;
 }

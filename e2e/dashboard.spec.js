@@ -268,8 +268,43 @@ test('dashboard series use the pass, failure and neutral colors', async ({ page 
 test('a single failure stays visible among many passes', async ({ page }) => {
   const runs = [...Array(499).fill(run), { ...run, passed: false, cause: 'timed out' }];
   await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
-  const failed = page.getByRole('group', { name: 'Daily runs in UTC' }).locator('.recharts-bar').nth(1).locator('path');
-  expect((await failed.boundingBox()).height).toBeGreaterThanOrEqual(4);
+  const bars = page.getByRole('group', { name: 'Daily runs in UTC' }).locator('.recharts-bar-rectangle path');
+  await expect(bars).toHaveCount(2);
+  const [passed, failed] = [await bars.nth(0).boundingBox(), await bars.nth(1).boundingBox()];
+  expect(failed.height).toBeGreaterThanOrEqual(2);
+  expect(passed.y - failed.y - failed.height).toBeCloseTo(2);
+});
+
+test('daily runs keep both colors when many days narrow the bars', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const runs = Array.from({ length: 100 }, (_, i) => ({
+    ...run, passed: i % 2 === 0, created: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
+  }));
+  await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
+  const chart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  await expect(chart.locator('.recharts-bar-rectangle path')).toHaveCount(100);
+  const png = (await chart.screenshot()).toString('base64');
+  // Decode on a blank page because the dashboard CSP blocks data: images.
+  const blank = await context.newPage();
+  const colors = await blank.evaluate(async png => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const draw = canvas.getContext('2d');
+    if (!draw) throw new Error('Canvas unavailable');
+    draw.drawImage(image, 0, 0);
+    const { data } = draw.getImageData(0, 0, image.width, image.height);
+    const counts = { passed: 0, failed: 0 };
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 1] - data[i] > 40) counts.passed++;
+      if (data[i] - data[i + 1] > 60) counts.failed++;
+    }
+    return counts;
+  }, png);
+  // Each series has 50 bars, 2px wide and 42px tall. Require one solid pixel column per bar.
+  expect(colors.passed).toBeGreaterThan(50 * 42);
+  expect(colors.failed).toBeGreaterThan(50 * 42);
 });
 
 test('numeric Activity columns are right-aligned', async ({ page }) => {
