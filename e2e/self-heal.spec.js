@@ -82,3 +82,57 @@ test('keyboard review skips a dismissed repair and reuses an approved one as an 
     for (const server of servers) server.close();
   }
 });
+
+test('the editor explains a likely app bug, refuses repair and keeps the approved plan', async ({ page }) => {
+  const servers = [];
+  async function bind(server) {
+    servers.push(server.listen(0, '127.0.0.1'));
+    await once(server, 'listening');
+    return 'http://127.0.0.1:' + server.address().port;
+  }
+  try {
+    const target = await bind(createServer((req, res) => {
+      if (req.url === '/api/items') return res.writeHead(500).end('response-private');
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<button onclick="fetch('/api/items')">Load</button><button>Store</button>`);
+    }));
+    await page.goto(await bind(makeServer(':memory:', target)));
+    await page.locator('#open').click();
+    await page.locator('#source').fill(JSON.stringify({
+      title: 'Save item', url: target + '/items', steps: [
+        { action: 'click', locator: { by: 'role', role: 'button', name: 'Load' } },
+        { action: 'click', locator: { by: 'role', role: 'button', name: 'Save' } },
+        { action: 'visible', locator: { by: 'role', role: 'button', name: 'Store' } },
+      ],
+    }));
+    await page.locator('#submit').click();
+    await page.locator('#approve').click();
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    const preview = await page.locator('#preview').textContent();
+    await page.locator('#run-local').click();
+    await page.getByRole('checkbox').check();
+    await page.locator('#submit').click();
+
+    const report = page.locator('#report .fail').last();
+    await expect(report).toContainText('Likely app bug.', { timeout: 12000 });
+    await expect(report).toContainText('Choose Request proof');
+    await expect(report).toContainText('Cause: target not found');
+    await expect(report).not.toContainText('response-private');
+    for (const name of ['Suggest repair with agent', 'Ask mock agent for a repair']) {
+      const refused = page.waitForResponse(response => response.status() === 409);
+      await report.getByRole('button', { name }).click();
+      await refused;
+      await expect(page.locator('#toast')).toContainText('Locator repair is blocked. Likely app bug.');
+      await expect(page.locator('#dialog')).toBeHidden();
+    }
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    await expect(page.locator('#preview')).toHaveText(preview);
+    await expect(page.locator('#request-proof')).toBeEnabled();
+    await page.locator('#agent-history').click();
+    await expect(page.locator('#content section')).toHaveCount(0);
+  } finally {
+    for (const server of servers) server.close();
+  }
+});
