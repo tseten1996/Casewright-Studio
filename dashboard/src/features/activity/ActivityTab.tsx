@@ -17,11 +17,13 @@ type Activity = {
   proofs: { total: number; byVerdict: Record<string, number>; recent: { created: string; verdict: string }[] };
 };
 
+const mono = 'font-mono tabular-nums';
+
 function Section({ title, total, children }: { title: string; total: number; children: ReactNode }) {
   return <Card className="min-w-0 px-4">
     <div className="flex items-center gap-2">
       <CardTitle><h2>{title}</h2></CardTitle>
-      <Badge variant="secondary">{total}</Badge>
+      <Badge variant="outline" className={mono}>{total}</Badge>
     </div>
     {children}
   </Card>;
@@ -31,14 +33,13 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
-function Breakdown({ title, headers, rows }: { title: string; headers: string[]; rows: (string | number)[][] }) {
-  const align = (value?: string | number) => typeof value === 'number' ? 'text-right tabular-nums' : undefined;
+function Breakdown({ title, headers, rows }: { title: string; headers: string[]; rows: ReactNode[][] }) {
   return <Table aria-label={title}>
     <TableHeader><TableRow>
-      {headers.map((header, j) => <TableHead key={header} className={align(rows[0]?.[j])}>{header}</TableHead>)}
+      {headers.map((header, j) => <TableHead key={header} className={typeof rows[0]?.[j] === 'number' ? 'text-right' : undefined}>{header}</TableHead>)}
     </TableRow></TableHeader>
     <TableBody>{rows.map((row, i) => <TableRow key={i}>
-      {row.map((value, j) => <TableCell key={headers[j]} className={align(value)}>{value}</TableCell>)}
+      {row.map((value, j) => <TableCell key={headers[j]} className={typeof value === 'number' ? `text-right ${mono}` : undefined}>{value}</TableCell>)}
     </TableRow>)}</TableBody>
   </Table>;
 }
@@ -53,24 +54,22 @@ function Runs({ runs }: { runs: Run[] }) {
     group[passed ? 'passed' : 'failed']++;
     groups.set(key, group);
   }
-  return <>
-    <div className="grid gap-4 md:grid-cols-2">
-      <div className="min-w-0">
-        <h3 className="text-sm font-semibold">Daily runs (UTC)</h3>
-        <div className="mt-1 mb-2 flex gap-4 text-xs">
-          <ChartKey color="var(--chart-1)">Passed {passes}</ChartKey>
-          <ChartKey color="var(--chart-5)">Failed {runs.length - passes}</ChartKey>
-        </div>
-        <RunsChart days={bucketByDay(runs)} />
+  return <div className="-mx-4 -mb-4 grid grid-cols-1 divide-y border-t lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+    <div className="p-4">
+      <h3 className="text-sm font-medium">Daily runs (UTC)</h3>
+      <div className="mt-1 mb-2 flex gap-4 text-xs">
+        <ChartKey color="var(--chart-1)">Passed <span className={mono}>{passes}</span></ChartKey>
+        <ChartKey color="var(--chart-5)">Failed <span className={mono}>{runs.length - passes}</span></ChartKey>
       </div>
-      <div className="min-w-0">
-        <h3 className="text-sm font-semibold">Top failure causes</h3>
-        {causes.length ? <CausesChart data={causes} /> : <Empty>No failures recorded.</Empty>}
-      </div>
+      <RunsChart days={bucketByDay(runs)} />
+    </div>
+    <div className="p-4">
+      <h3 className="mb-2 text-sm font-medium">Top failure causes</h3>
+      {causes.length ? <CausesChart data={causes} /> : <Empty>No failures recorded.</Empty>}
     </div>
     <Breakdown title="Runs by kind and browser" headers={['Kind', 'Browser', 'Passed', 'Failed']}
       rows={[...groups.values()].map(group => [group.kind, group.browser, group.passed, group.failed])} />
-  </>;
+  </div>;
 }
 
 function Repairs({ repairs }: { repairs: Activity['repairs'] }) {
@@ -80,7 +79,7 @@ function Repairs({ repairs }: { repairs: Activity['repairs'] }) {
     counts.set(label, (counts.get(label) ?? 0) + group.count);
   }
   return <>
-    <h3 className="text-sm font-semibold">Proposals by decision</h3>
+    <h3 className="text-sm font-medium">Proposals by decision</h3>
     <RepairOutcomeChart data={[...counts].map(([label, count]) => ({ label, count }))} />
     <Breakdown title="Repair proposals" headers={['Kind', 'Provider', 'Accepted', 'Decision', 'Proposals']}
       rows={repairs.groups.map(group => [group.kind, group.provider, group.accepted ? 'Yes' : 'No',
@@ -93,11 +92,12 @@ function Proofs({ proofs }: { proofs: Activity['proofs'] }) {
   return <>
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-sm">Newest 10 bundles</span>
-      {verdicts.map(({ label, count }) => <Badge key={label} variant="outline">{label} {count}</Badge>)}
+      {verdicts.map(({ label, count }) => <Badge key={label} variant="outline">{label} <span className={mono}>{count}</span></Badge>)}
     </div>
     <ProofVerdictChart data={verdicts} />
     <Breakdown title="Recent verdicts" headers={['Created', 'Verdict']}
-      rows={proofs.recent.map(row => [new Date(row.created).toLocaleString(), row.verdict])} />
+      rows={proofs.recent.map(row => [
+        <time className={mono} dateTime={row.created}>{new Date(row.created).toLocaleString()}</time>, row.verdict])} />
   </>;
 }
 
@@ -120,11 +120,13 @@ export function ActivityTab() {
     <Section title="Runs" total={runs.length}>
       {runs.length ? <Runs runs={runs} /> : <Empty>No runs recorded yet.</Empty>}
     </Section>
-    <Section title="Agent Repairs" total={repairs.total}>
-      {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
-    </Section>
-    <Section title="Proof Packs" total={proofs.total}>
-      {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
-    </Section>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Section title="Agent Repairs" total={repairs.total}>
+        {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
+      </Section>
+      <Section title="Proof Packs" total={proofs.total}>
+        {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
+      </Section>
+    </div>
   </div>;
 }

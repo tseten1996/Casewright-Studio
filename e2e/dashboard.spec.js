@@ -29,6 +29,40 @@ async function openSeeded(page, name, { evals: rows = evals, activity: data = ac
   return page.getByRole('tabpanel', { name });
 }
 
+/** The computed value of a color variable on the open page. */
+function token(page, name) {
+  return page.evaluate(name => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(${name})`;
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  }, name);
+}
+
+/** Contrast between two opaque computed colors. */
+function contrast(page, ...colors) {
+  return page.evaluate(colors => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('Canvas unavailable');
+    const [light, dark] = colors.map(color => {
+      // Chromium returns oklch() as written, so let the canvas convert it to sRGB.
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }).sort((a, b) => b - a);
+    return (light + 0.05) / (dark + 0.05);
+  }, colors);
+}
+
+const style = (locator, property) => locator.evaluate((element, property) => getComputedStyle(element)[property], property);
+
 test('dashboard tabs are accessible, local and CSP compliant', async ({ page, baseURL }) => {
   const external = [];
   await page.route('**/*', route => {
@@ -244,6 +278,10 @@ test('Evals summary shares one card and wraps to two columns', async ({ page }) 
   await expect(values).toHaveText(['2', '50%', '50%', '150 ms']);
   const columns = () => values.evaluateAll(cells => new Set(cells.map(cell => cell.getBoundingClientRect().left)).size);
   expect(await columns()).toBe(4);
+  for (const value of await values.all()) {
+    await expect(value).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono/);
+    await expect(value).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  }
   await page.setViewportSize({ width: 390, height: 800 });
   expect(await columns()).toBe(2);
 });
@@ -253,33 +291,156 @@ test('Evals ticks show dates, or times within one day, with full tooltips', asyn
   const chart = panel.getByRole('group', { name: 'Pass rate', exact: true });
   const ticks = chart.locator('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value');
   await expect(ticks).toHaveText([/^Jan \d$/, /^Jan \d$/]);
+  for (const tick of await chart.locator('.recharts-cartesian-axis-tick-value').all()) {
+    await expect(tick).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono/);
+    await expect(tick).toHaveCSS('font-variant-numeric', 'tabular-nums');
+    await expect(tick).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
+  }
   await chart.getByRole('img').first().hover();
   const full = await page.evaluate(value => new Date(value).toLocaleString(), evals[1].created);
   await expect(chart.locator('.recharts-tooltip-wrapper')).toContainText(full);
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
   await expect(ticks).toHaveText([/^\d+:\d\d [AP]M$/]);
+  const [label, surface] = [await ticks.boundingBox(), await chart.boundingBox()];
+  expect(label.x + label.width).toBeLessThanOrEqual(surface.x + surface.width);
 });
 
 test('dashboard series use the pass, failure and neutral colors', async ({ page }) => {
-  const token = name => page.evaluate(name => {
-    const probe = document.body.appendChild(document.createElement('i'));
-    probe.style.color = `var(${name})`;
-    const { color } = getComputedStyle(probe);
-    probe.remove();
-    return color;
-  }, name);
   const panel = await openSeeded(page, 'Evals');
-  await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  const color = name => token(page, name);
+  const points = panel.getByRole('group', { name: 'Pass rate', exact: true }).locator('circle');
+  await expect(points.nth(0)).toHaveCSS('fill', await color('--chart-5'));
+  await expect(points.nth(1)).toHaveCSS('fill', await color('--chart-2'));
+  await expect(panel.getByRole('group', { name: /^Flaky rate/ }).locator('.recharts-area-curve'))
+    .toHaveCSS('stroke', await color('--chart-2'));
+  await expect(panel.locator('[name="timed out"]').first()).toHaveCSS('fill', await color('--chart-cause-4'));
+  await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await page.getByRole('tab', { name: 'Activity' }).click();
-  const [passed, failed] = [await token('--chart-1'), await token('--chart-5')];
+  const [passed, failed] = [await token(page, '--chart-1'), await token(page, '--chart-5')];
   const paths = name => page.getByRole('group', { name }).locator('.recharts-bar-rectangle path');
   await expect(paths('Daily runs in UTC')).toHaveCount(3);
   expect(await paths('Daily runs in UTC').evaluateAll(bars => bars.map(bar => getComputedStyle(bar).fill)))
     .toEqual([passed, passed, failed]);
   await expect(paths('Top failure causes')).toHaveCSS('fill', failed);
+  await expect(paths('Proposals by decision')).toHaveCount(3);
+  for (const bar of await paths('Proposals by decision').all()) await expect(bar).toHaveCSS('fill', await color('--color-primary'));
   await expect(paths('Retained verdicts').first()).toHaveCSS('fill', passed);
-  await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await expect(page.getByText('Failed 1', { exact: true }).locator('[aria-hidden]')).toHaveCSS('background-color', failed);
+});
+
+test('Evals charts share a compact grid and stack on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const panel = await openSeeded(page, 'Evals');
+  const boxes = () => panel.locator('[data-slot="chart"]').evaluateAll(charts => charts.map(chart => {
+    const { left, right, top, bottom, width } = (chart.closest('[data-slot="card"]') ?? chart).getBoundingClientRect();
+    return { left, right, top, bottom, width };
+  }));
+  await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
+  const [pass, flaky, causes] = await boxes();
+  expect(flaky.top).toBe(pass.top);
+  expect(flaky.left).toBeGreaterThanOrEqual(pass.right);
+  expect(pass.width).toBeGreaterThan(flaky.width);
+  expect(causes.left).toBe(flaky.left);
+  expect(causes.top).toBeGreaterThanOrEqual(flaky.bottom);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(900);
+  await page.setViewportSize({ width: 390, height: 800 });
+  const stacked = await boxes();
+  expect(new Set(stacked.map(box => box.left)).size).toBe(1);
+  expect(stacked[1].top).toBeGreaterThanOrEqual(stacked[0].bottom);
+  expect(stacked[2].top).toBeGreaterThanOrEqual(stacked[1].bottom);
+});
+
+test('Activity panels share rows on desktop and stack on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const panel = await openSeeded(page, 'Activity');
+  const names = ['Daily runs (UTC)', 'Top failure causes', 'Agent Repairs', 'Proof Packs'];
+  const tops = () => Promise.all([...names.map(name => panel.getByRole('heading', { name, exact: true })),
+    panel.getByRole('table', { name: 'Runs by kind and browser' })]
+    .map(item => item.evaluate(element => element.getBoundingClientRect().top)));
+  const [daily, causes, repairs, proofs, breakdown] = await tops();
+  expect(causes).toBe(daily);
+  expect(Math.abs(breakdown - daily)).toBeLessThan(20);
+  expect(proofs).toBe(repairs);
+  expect(repairs).toBeGreaterThan(daily);
+  await page.setViewportSize({ width: 390, height: 800 });
+  const [dailyPhone, causesPhone, repairsPhone, proofsPhone, breakdownPhone] = await tops();
+  const stacked = [dailyPhone, causesPhone, breakdownPhone, repairsPhone, proofsPhone];
+  expect(stacked).toEqual(stacked.toSorted((a, b) => a - b));
+  expect(new Set(stacked).size).toBe(5);
+  const wide = panel.getByRole('group', { name: 'Repair proposals' });
+  expect(await wide.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  await wide.focus();
+  await expect(wide).toBeFocused();
+});
+
+test('Activity sets counts and dates in mono and names in the reading font', async ({ page }) => {
+  const panel = await openSeeded(page, 'Activity');
+  const mono = /^"?Atkinson Hyperlegible Mono/;
+  const reading = /^"?Host Grotesk/;
+  const proof = panel.getByRole('table', { name: 'Recent verdicts' }).getByRole('row').nth(1);
+  await expect(proof.locator('time')).toHaveCSS('font-family', mono);
+  await expect(proof.getByRole('cell').nth(1)).toHaveCSS('font-family', reading);
+  const runs = panel.getByRole('table', { name: 'Runs by kind and browser' });
+  await expect(runs.getByRole('cell').first()).toHaveCSS('font-family', reading);
+  await expect(runs.getByRole('cell').nth(2)).toHaveCSS('font-family', mono);
+  await expect(runs.getByRole('columnheader', { name: 'Passed' })).toHaveCSS('font-family', reading);
+  await expect(panel.getByText('Passed 2', { exact: true }).locator('span').last()).toHaveCSS('font-family', mono);
+  const ticks = panel.getByRole('group', { name: 'Top failure causes' }).locator('.recharts-cartesian-axis-tick-value');
+  await expect(ticks.first()).toHaveCSS('font-family', mono);
+  await expect(ticks.last()).toHaveCSS('font-family', reading);
+});
+
+test('failure causes show totals that follow the plan filter', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  await expect(panel.getByText('timed out 1', { exact: true })).toBeVisible();
+  await expect(panel.getByText('unknown 2', { exact: true })).toBeVisible();
+  await expect(panel.getByText('target not found 0', { exact: true })).toBeVisible();
+  await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
+  await expect(panel.getByText('timed out 1', { exact: true })).toBeVisible();
+  await expect(panel.getByText('unknown 0', { exact: true })).toBeVisible();
+});
+
+test('failure cause colors stay distinct on a panel, with a gap between segments', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals', { evals: [{ ...demo, causes: { 'timed out': 2, unknown: 1 } }] });
+  const card = await token(page, '--color-card');
+  const ramp = await Promise.all([1, 2, 3, 4, 5].map(i => token(page, '--chart-cause-' + i)));
+  expect(new Set(ramp).size).toBe(5);
+  for (const color of ramp) expect(await contrast(page, color, card), color).toBeGreaterThanOrEqual(3);
+  const bars = panel.getByRole('group', { name: 'Failure causes' }).locator('.recharts-bar-rectangle path');
+  await expect(bars).toHaveCount(2);
+  const [lower, upper] = [await bars.nth(0).boundingBox(), await bars.nth(1).boundingBox()];
+  expect(lower.y - upper.y - upper.height).toBeCloseTo(1);
+});
+
+test('chart tooltips use readable panel colors', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  const card = await token(page, '--color-card');
+  const check = async (chart, target) => {
+    await target.hover();
+    const tooltip = chart.locator('.recharts-default-tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toHaveCSS('background-color', card);
+    await expect(tooltip).toHaveCSS('box-shadow', 'none');
+    for (const text of await tooltip.locator('.recharts-tooltip-label, .recharts-tooltip-item').all())
+      expect(await contrast(page, await style(text, 'color'), card)).toBeGreaterThanOrEqual(4.5);
+  };
+  const evalsChart = panel.getByRole('group', { name: 'Pass rate', exact: true });
+  await check(evalsChart, evalsChart.locator('circle').first());
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  const runsChart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  await check(runsChart, runsChart.locator('.recharts-bar-rectangle path').first());
+});
+
+test('the last daily-runs date fits inside the chart', async ({ page }) => {
+  const runs = Array.from({ length: 12 }, (_, i) => ({ ...run, created: new Date(Date.UTC(2026, 0, 1 + i)).toISOString() }));
+  await page.setViewportSize({ width: 390, height: 800 });
+  await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
+  const chart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  const last = chart.locator('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value').last();
+  await expect(last).toHaveText('Jan 12');
+  const [label, surface] = [await last.boundingBox(), await chart.boundingBox()];
+  expect(label.x + label.width).toBeLessThanOrEqual(surface.x + surface.width);
 });
 
 test('a single failure stays visible among many passes', async ({ page }) => {
@@ -341,14 +502,65 @@ test('keyboard focus is visible on charts and the tab panel', async ({ page }) =
   const panel = await openSeeded(page, 'Evals');
   const surface = panel.locator('svg.recharts-surface').first();
   await expect(surface).toBeVisible();
+  const ring = await token(page, '--color-ring');
+  for (const surface of ['--color-background', '--color-card'])
+    expect(await contrast(page, ring, await token(page, surface)), surface).toBeGreaterThanOrEqual(3);
   for (const target of [panel, panel.getByRole('combobox'), surface]) {
     await page.keyboard.press('Tab');
     await expect(target).toBeFocused();
     await expect(target).toHaveCSS('outline-style', 'solid');
     await expect(target).toHaveCSS('outline-width', '2px');
-    // #1f8f76 is 4:1 on the white card and 3.8:1 on the page background.
-    await expect(target).toHaveCSS('outline-color', 'rgb(31, 143, 118)');
+    await expect(target).toHaveCSS('outline-color', ring);
   }
+});
+
+test('Dashboard shares the Studio theme', async ({ page }) => {
+  await page.goto('/');
+  const studio = {};
+  for (const name of ['--ground', '--panel', '--ink', '--line', '--focus']) studio[name] = await token(page, name);
+  await page.goto('/dashboard');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'dark');
+  await expect(page.locator('body')).toHaveCSS('background-color', studio['--ground']);
+  await expect(page.locator('body')).toHaveCSS('color', studio['--ink']);
+  const panel = page.locator('[data-slot="card"]');
+  await expect(panel).toHaveCSS('background-color', studio['--panel']);
+  await expect(panel).toHaveCSS('border-top-color', studio['--line']);
+  await expect(panel).toHaveCSS('border-top-left-radius', '10px');
+  expect(await token(page, '--color-ring')).toBe(studio['--focus']);
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCSS('font-weight', '500');
+  const back = page.getByRole('link', { name: 'Back to Studio' });
+  await expect(back).toHaveCSS('color', studio['--ink']);
+  await expect(back).toHaveCSS('text-decoration-line', 'underline');
+  await back.hover();
+  await expect(back).toHaveCSS('color', await token(page, '--color-primary'));
+});
+
+test('the system color scheme does not change the dashboard', async ({ page }) => {
+  await page.route('/api/dashboard/connections', route => route.fulfill({ json: { connections:
+    ['configured', 'not-configured', 'unavailable'].map(status =>
+      ({ id: status, label: status, status, reason: 'Synthetic', setup: 'None', envVars: [] })) } }));
+  const colors = [];
+  for (const colorScheme of /** @type {const} */ (['light', 'dark'])) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto('/dashboard');
+    await expect(page.locator('[data-slot="badge"]')).toHaveCount(3);
+    colors.push(await page.locator('[data-slot="tabs-trigger"], [data-slot="badge"], [data-slot="card"]')
+      .evaluateAll(elements => elements.map(element => {
+        const { color, backgroundColor, borderTopColor } = getComputedStyle(element);
+        return [color, backgroundColor, borderTopColor];
+      })));
+  }
+  expect(colors[0]).toHaveLength(7);
+  expect(colors[1]).toEqual(colors[0]);
+  const badge = name => page.locator('[data-slot="badge"]').filter({ hasText: name });
+  await expect(badge(/^Configured/)).toHaveCSS('color', await token(page, '--chart-2'));
+  await expect(badge('Unavailable')).toHaveCSS('color', await token(page, '--chart-5'));
+  await expect(badge('Not configured')).toHaveCSS('color', await token(page, '--color-foreground'));
+  const selected = page.getByRole('tab', { selected: true });
+  await expect(selected).toHaveCSS('color', await token(page, '--color-foreground'));
+  expect(await contrast(page, await style(selected, 'borderTopColor'), await token(page, '--color-card')))
+    .toBeGreaterThanOrEqual(3);
 });
 
 test.describe('request states', () => {
