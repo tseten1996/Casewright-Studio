@@ -527,7 +527,33 @@ export function resolveRowSteps(steps: Step[], values: Row['values']): Step[] {
   return steps.map(step => hasParameter(step) ? { ...step, value: values[step.parameter] } : step);
 }
 
+// A chunk is one array entry of output. It can span several physical lines.
+interface Chunk {
+  text: string;
+  step?: number;
+}
+
+function chunks(texts: string[], step?: number): Chunk[] {
+  return texts.map(text => ({ text, step }));
+}
+
+function joinChunks(source: Chunk[], stepCount: number) {
+  const stepLines: number[][] = Array.from({ length: stepCount }, () => []);
+  let line = 1;
+  for (const { text, step } of source) {
+    for (const _ of text.split('\n')) {
+      if (step !== undefined) stepLines[step].push(line);
+      line++;
+    }
+  }
+  return { code: source.map(({ text }) => text).join('\n'), stepLines };
+}
+
 export function compilePlan(input: unknown, options?: CompileOptions): string {
+  return compilePlanWithLines(input, options).code;
+}
+
+export function compilePlanWithLines(input: unknown, options?: CompileOptions): { code: string; stepLines: number[][] } {
   const { title, url, steps, rows, loginStatePath } = validatePlan(input, options);
   const observe = options?.observeDemo && url === '/demo';
   const imports = [
@@ -542,28 +568,36 @@ export function compilePlan(input: unknown, options?: CompileOptions): string {
   if (loginStatePath && !options?.studioRun)
     imports.push(`test.use({ storageState: ${quote(loginStatePath)} });`, '');
   if (!rows || options?.originalValues) {
-    return [...imports, ...compileTest(title, url, steps, observe, observe && options.baselines), ''].join('\n');
+    const body = compileTest(title, url, steps, observe, observe && options.baselines);
+    return joinChunks([...chunks(imports), ...body, ...chunks([''])], steps.length);
   }
-  const tests = rows.map(({ name, values }, index) => {
+  const tests = rows.flatMap(({ name, values }, index) => {
     // Named baselines share a directory across all tests in this spec.
     const resolved = resolveRowSteps(steps, values).map(step => step.action === 'screenshot'
       ? { ...step, value: `row-${index + 1}-${step.value}` }
       : step);
-    return compileTest(name, url, resolved, observe).map(line => '  ' + line).join('\n');
+    const body = compileTest(name, url, resolved, observe).map(({ text, step }) => ({ text: '  ' + text, step }));
+    return index ? [...chunks(['']), ...body] : body;
   });
-  return [...imports, `test.describe(${quote(title)}, () => {`, tests.join('\n\n'), '});', ''].join('\n');
+  return joinChunks([
+    ...chunks([...imports, `test.describe(${quote(title)}, () => {`]), ...tests, ...chunks(['});', '']),
+  ], steps.length);
 }
 
-function compileTest(title: string, url: string, steps: Step[], observe: boolean, baselines?: Baselines) {
-  const lines: string[] = [];
-  if (observe) lines.push('  const capture = demoObserver(page, test.info());');
-  function emitStep(index: number, statement: string, ...cleanup: string[]) {
-    if (!observe) return lines.push(statement, ...cleanup);
-    if (index === -1) return lines.push(statement, ...cleanup, '  await capture(0);');
+function compileTest(title: string, url: string, steps: Step[], observe: boolean, baselines?: Baselines): Chunk[] {
+  const lines: Chunk[] = [];
+  function emit(texts: string[], step?: number) {
+    lines.push(...chunks(texts, step));
+  }
+  if (observe) emit(['  const capture = demoObserver(page, test.info());']);
+  function emitStep(index: number, statement: string, cleanup: Chunk[] = []) {
+    const body = [...chunks([statement], index === -1 ? undefined : index), ...cleanup];
+    if (!observe) return lines.push(...body);
+    if (index === -1) return lines.push(...body, ...chunks(['  await capture(0);']));
     // Preserve evidence from a failing step without swallowing its Playwright error.
-    lines.push(`  test.info().annotations.push({ type: 'demo-step-start', description: '${index + 1}' });`,
-      '  try {', '  ' + statement, ...cleanup.map(line => '  ' + line),
-      '  } finally {', `    await capture(${index + 1});`, '  }');
+    emit([`  test.info().annotations.push({ type: 'demo-step-start', description: '${index + 1}' });`, '  try {']);
+    lines.push(...body.map(({ text, step }) => ({ text: '  ' + text, step })));
+    emit(['  } finally {', `    await capture(${index + 1});`, '  }']);
   }
   const relative = url === '/demo' && steps.some(step => isRequestCheck(step.action));
   const origin = relative ? 'new URL(baseURL!).origin' : quote(URL.parse(url)?.origin ?? '');
@@ -574,41 +608,41 @@ function compileTest(title: string, url: string, steps: Step[], observe: boolean
         : `  expect(await status${i + 1}).toBe(${steps[i].status});`);
       continue;
     }
-    const cleanup = [];
+    const cleanup: Chunk[] = [];
     for (const index of requestChecks(steps, i + 1)) {
       const { action, method, path } = steps[index];
       const match = `request.method() === ${quote(method)} && url.origin === ${origin} && url.pathname === ${quote(path)}`;
       if (action === 'noRequest') {
         const n = index + 1;
-        lines.push(
+        emit([
           `  let sent${n} = false;`,
           `  const observe${n} = (request: Request) => {`,
           '    const url = new URL(request.url());',
           `    if (${match}) sent${n} = true;`,
           '  };',
           `  page.on('request', observe${n});`,
-        );
-        cleanup.push(`  page.off('request', observe${n});`);
+        ], index);
+        cleanup.push(...chunks([`  page.off('request', observe${n});`], index));
         continue;
       }
-      lines.push(
+      emit([
         `  const status${index + 1} = page.waitForRequest(request => {`,
         '    const url = new URL(request.url());',
         `    return ${match};`,
         `  }, { timeout: ${requestTimeout} })`,
         '    .then(async request => (await request.response())?.status())',
         '    .catch(() => null);',
-      );
+      ], index);
     }
     // A trigger can resolve before its request events arrive. A locator round
     // trip also retries if navigation replaces the execution context.
-    if (cleanup.length) cleanup.unshift("  await page.locator(':root').waitFor({ state: 'attached' });");
-    emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i], baselines), ...cleanup);
+    if (cleanup.length) cleanup.unshift(...chunks(["  await page.locator(':root').waitFor({ state: 'attached' });"]));
+    emitStep(i, i === -1 ? `  await page.goto(${quote(url)});` : compileStep(steps[i], baselines), cleanup);
   }
   return [
-    `test(${quote(title)}, async ({ page${relative ? ', baseURL' : ''} }) => {`,
+    ...chunks([`test(${quote(title)}, async ({ page${relative ? ', baseURL' : ''} }) => {`]),
     ...lines,
-    '});',
+    ...chunks(['});']),
   ];
 }
 

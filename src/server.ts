@@ -38,7 +38,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { type Plan, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
+import { type Plan, isAssertion, validatePlan, validateStep, validateRows, compilePlan, compilePlanWithLines, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runOutcomes, type MemoryStore } from './memory-store.js';
 import { approvedChoice, limitCandidates, sessionRejections, type RepairDraft } from './repair-memory.js';
@@ -667,9 +667,10 @@ export function makeServer(
         '/api/replay-confirm', '/api/replay', '/api/proof', '/api/proof-confirm', '/api/local-confirm', '/api/local'].includes(path);
       let plan: Plan;
       let code: string;
+      let stepLines: number[][];
       try {
         plan = validatePlan(data.plan, { allowRedacted });
-        code = compilePlan(plan, { allowRedacted });
+        ({ code, stepLines } = compilePlanWithLines(plan, { allowRedacted }));
       } catch (error) {
         if (path !== '/api/guard' && path !== '/api/approve' && path !== '/api/preview') throw error;
         if (!lintPlan(data.plan).some(f => f.rule === 'plan/no-assertion')) throw error;
@@ -677,11 +678,11 @@ export function makeServer(
         // from every compiled row and the normalized plan before hashing or export.
         const steps = [...data.plan.steps, { action: 'url', path: '/draft-end' }];
         plan = validatePlan({ ...data.plan, steps }, { allowRedacted });
-        const lines = compilePlan(plan, { allowRedacted }).split('\n');
-        const check = 'await expect(page).toHaveURL(url => url.pathname === "/draft-end");';
-        const kept = lines.filter(line => line.trim() !== check);
-        if (lines.length - kept.length !== (plan.rows?.length ?? 1)) throw error;
-        code = kept.join('\n');
+        const compiled = compilePlanWithLines(plan, { allowRedacted });
+        const removed = compiled.stepLines.pop();
+        code = compiled.code.split('\n').filter((_, i) => !removed.includes(i + 1)).join('\n');
+        stepLines = compiled.stepLines.map(lines =>
+          lines.map(line => line - removed.filter(gone => gone < line).length));
         plan.steps.pop();
         if (path === '/api/preview' && approvals.get(data.token)?.digest !== hash(plan)) throw error;
       }
@@ -690,7 +691,7 @@ export function makeServer(
         if (!baseline) fail('Approve the baseline version first.', 404);
         return send(comparePlans(baseline.plan, plan));
       }
-      if (path === '/api/preview') return send(data.importing === true ? { plan } : { code });
+      if (path === '/api/preview') return send(data.importing === true ? { plan } : { code, stepLines });
       if (path === '/api/approve') {
         if (data.reviewed !== true) fail('Review the assertions first.');
         if (data.acceptWeakening !== undefined &&
@@ -732,7 +733,7 @@ export function makeServer(
           repairDrafts.delete(data.recordId);
           await remember(memory => memory.recordApprovedRepair(repaired));
         }
-        return send({ token, code, lint });
+        return send({ token, code, stepLines, lint });
       }
       const approval = approvals.get(data.token);
       if (approval?.digest !== hash(plan)) fail('Review and approve this version first.', 403);
