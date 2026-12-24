@@ -21,7 +21,10 @@ const plan = { title: 'Save item', url: route, steps: [
 
 test('a rejection excludes one candidate for its exact route and failed locator', () => {
   const rejections = sessionRejections();
-  rejections.decide('first', { ...failed, after: store }, 'discarded');
+  rejections.track('first', { ...failed, after: store });
+  rejections.decide('unknown', 'discarded');
+  assert.deepEqual(rejections.remaining(failed, candidates), [0, 1, 2]);
+  rejections.decide('first', 'discarded');
   assert.deepEqual(rejections.remaining(failed, candidates), [1, 2]);
   assert.deepEqual(rejections.remaining(failed, [{ name: 'Store', role: 'button', by: 'role' }]), []);
   assert.deepEqual(rejections.remaining({ route: route + '/new', before: save }, candidates), [0, 1, 2]);
@@ -31,18 +34,36 @@ test('a rejection excludes one candidate for its exact route and failed locator'
 
 test('adding a proposal removes only the rejection made by that proposal', () => {
   const rejections = sessionRejections();
-  for (const id of ['first', 'second']) rejections.decide(id, { ...failed, after: store }, 'discarded');
-  rejections.decide('first', { ...failed, after: store }, 'added');
+  for (const id of ['first', 'second']) {
+    rejections.track(id, { ...failed, after: store });
+    rejections.decide(id, 'discarded');
+  }
+  rejections.decide('first', 'added');
   assert.deepEqual(rejections.remaining(failed, candidates), [1, 2]);
-  rejections.decide('second', { ...failed, after: store }, 'added');
+  rejections.decide('second', 'added');
   assert.deepEqual(rejections.remaining(failed, candidates), [0, 1, 2]);
 });
 
 test('the oldest rejection is dropped at the limit', () => {
   const rejections = sessionRejections();
   const names = Array.from({ length: 257 }, (_, i): PlanLocator => ({ by: 'label', name: 'Item ' + i }));
-  names.forEach((after, i) => rejections.decide(String(i), { ...failed, after }, 'discarded'));
+  names.forEach((after, i) => {
+    rejections.track(String(i), { ...failed, after });
+    rejections.decide(String(i), 'discarded');
+  });
   assert.deepEqual(rejections.remaining(failed, names), [0]);
+});
+
+test('a rejection can be removed after its proposal expires, but an expired proposal cannot be rejected', () => {
+  const rejections = sessionRejections();
+  rejections.track('dismissed', { ...failed, after: store });
+  rejections.track('pending', { ...failed, after: keep });
+  rejections.decide('dismissed', 'discarded');
+  for (let i = 0; i < 1024; i++) rejections.track(String(i), { ...failed, after: item });
+  rejections.decide('pending', 'discarded');
+  assert.deepEqual(rejections.remaining(failed, candidates), [1, 2]);
+  rejections.decide('dismissed', 'added');
+  assert.deepEqual(rejections.remaining(failed, candidates), [0, 1, 2]);
 });
 
 test('the provider sees only remaining candidates and its choice maps back to the original index', async t => {

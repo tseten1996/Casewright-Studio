@@ -5,6 +5,7 @@ import { requestProposal, type ProposalProvider, type RepairRequest } from './pr
 export type FailedLocator = { route: string; before: PlanLocator };
 export type RepairDraft = FailedLocator & { after: PlanLocator };
 
+const proposalLimit = 1024;
 const rejectionLimit = 256;
 
 function repairKey({ route, before, after }: RepairDraft): string {
@@ -14,12 +15,26 @@ function repairKey({ route, before, after }: RepairDraft): string {
 // Rejections last for one server session. Each belongs to the proposal that was dismissed.
 export function sessionRejections() {
   const rejected = new Map<string, string>();
+  // Decisions can arrive long after a proposal, so this outlasts the drafts awaiting approval.
+  const proposals = new Map<string, string>();
   return {
-    decide(id: string, draft: RepairDraft, decision: 'added' | 'discarded') {
-      rejected.delete(id);
-      if (decision === 'added') return;
-      if (rejected.size >= rejectionLimit) rejected.delete(rejected.keys().next().value);
-      rejected.set(id, repairKey(draft));
+    track(id: string, draft: RepairDraft) {
+      if (proposals.size >= proposalLimit) proposals.delete(proposals.keys().next().value);
+      proposals.set(id, repairKey(draft));
+    },
+    // Approval is final. History ignores later decisions too.
+    approve(id: string) {
+      proposals.delete(id);
+    },
+    decide(id: string, decision: 'added' | 'discarded') {
+      if (decision === 'added') {
+        rejected.delete(id);
+        return;
+      }
+      const key = proposals.get(id);
+      if (!key) return;
+      if (!rejected.has(id) && rejected.size >= rejectionLimit) rejected.delete(rejected.keys().next().value);
+      rejected.set(id, key);
     },
     // Returns original trace indexes, because the editor verifies the index of each draft.
     remaining(failed: FailedLocator, candidates: PlanLocator[]): number[] {

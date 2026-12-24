@@ -233,9 +233,11 @@ export function makeServer(
   function trackRepair(plan: Plan, stepIndex: number, draft: { recordId?: string; plan?: Plan }) {
     if (!draft.recordId || !draft.plan) return;
     if (repairDrafts.size >= 64) repairDrafts.delete(repairDrafts.keys().next().value);
-    repairDrafts.set(draft.recordId, {
+    const repair = {
       route: plan.url, before: plan.steps[stepIndex].locator, after: draft.plan.steps[stepIndex].locator,
-    });
+    };
+    repairDrafts.set(draft.recordId, repair);
+    rejections.track(draft.recordId, repair);
   }
 
   // Both repair routes choose their provider here, after their approval and consent checks.
@@ -364,8 +366,7 @@ export function makeServer(
         if (path.endsWith('/delete')) history().delete(data.id);
         else {
           history().decide(data.id, data.decision);
-          const draft = repairDrafts.get(data.id);
-          if (draft) rejections.decide(data.id, draft, data.decision);
+          rejections.decide(data.id, data.decision);
         }
         return send({ ok: true });
       }
@@ -678,8 +679,9 @@ export function makeServer(
         if (blocked) return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
         const token = randomUUID();
         const digest = hash(plan);
-        const repaired = typeof data.recordId === 'string' && history().approve(data.recordId, digest)
-          ? repairDrafts.get(data.recordId) : undefined;
+        const proposalApproved = typeof data.recordId === 'string' && history().approve(data.recordId, digest);
+        if (proposalApproved) rejections.approve(data.recordId);
+        const repaired = proposalApproved ? repairDrafts.get(data.recordId) : undefined;
         const approval: Approval = { plan, digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
         if (guard) approval.guard = {
           baselineDigest: baseline.digest, reportDigest: guard.digest,

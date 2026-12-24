@@ -114,7 +114,7 @@ Studio checks the approval and trace, validates the choice and shows the failed 
 Both repair routes check your earlier decisions before calling a provider. The approval, adapter and consent checks still come first, so a remote adapter needs consent even when Studio can answer locally.
 
 - **Rejected candidates.** Dismissing a repair excludes that candidate for the same start URL and failed locator. Studio removes it from the list the provider receives. Undoing a loaded repair also rejects it, and redoing it makes the candidate available again. When every candidate was rejected, Studio reports **No repair available** without calling a provider.
-- **Session only.** Studio keeps the latest 256 rejections in server memory and never saves them. Restarting Studio clears them.
+- **Session only.** Studio keeps the latest 256 rejections in server memory and never saves them. It can record a dismissal for any of the latest 1,024 repair drafts. Restarting Studio clears them.
 - **Approved repairs.** Studio reuses a repair you approved earlier for the same start URL and failed locator when exactly one eligible locator remains. That locator must be among the current trace candidates, must not be rejected and must not have failed in its latest recorded result. Otherwise the selected provider is asked as usual, including when local memory cannot be read.
 
 A reused repair makes no network request and appears in **Agent history** with the provider `memory`. It is a new draft, so loading it clears approval and it needs review like any other. Studio never reuses a repair to change an assertion.

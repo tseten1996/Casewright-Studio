@@ -229,6 +229,33 @@ for (const route of ['heal', 'repair']) {
   });
 }
 
+for (const route of ['heal', 'repair']) {
+  test('/api/' + route + ' honors late decisions after 64 newer drafts', async t => {
+    const { start } = await repairStudio(t);
+    const { failedRun, decide, post } = await start();
+    const { suggest } = await failedRun();
+    async function newerDrafts() {
+      for (let i = 0; i < 64; i++) await suggest(route);
+    }
+    const first = await suggest(route);
+    await decide(first.recordId, 'discarded');
+    await newerDrafts();
+    await decide(first.recordId, 'added');
+    const pending = await suggest(route);
+    assert.equal(pending.index, 0, 'late redo');
+
+    await newerDrafts();
+    await decide(pending.recordId, 'discarded');
+    assert.equal((await suggest(route)).index, 1, 'late dismissal');
+
+    // History ignores decisions after approval, so they must not reject the locator either.
+    await decide(pending.recordId, 'added');
+    await post('approve', { plan: pending.plan, reviewed: true, recordId: pending.recordId });
+    await decide(pending.recordId, 'discarded');
+    assert.equal((await suggest(route)).index, 0, 'decision after approval');
+  });
+}
+
 test('memory never drafts a change to an assertion', async t => {
   const { start, calls, memory, history, route } = await repairStudio(t);
   const { suggest } = await (await start()).failedRun('/items', { action: 'text', locator: save, value: 'Save' });
