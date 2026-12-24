@@ -8,12 +8,19 @@ import type { Plan, Step } from '../src/plan.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
+declare global {
+  /** Defined by web/theme.js, which runs before this module. */
+  interface Window {
+    casewrightTheme: { get(): string, set(theme: string): void };
+  }
+}
+
 // Controls in index.html and the dialog templates below.
 function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
-    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'undo'): HTMLElementTagNameMap['button'];
+    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'theme-toggle' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
@@ -59,6 +66,13 @@ function icon(name) {
 document
   .querySelectorAll('[data-icon]')
   .forEach((e) => e.insertAdjacentHTML('afterbegin', icon((e as HTMLElement).dataset.icon)));
+function syncTheme() {
+  $('theme-toggle').setAttribute('aria-pressed', String(window.casewrightTheme.get() === 'light'));
+}
+window.addEventListener('casewright-theme', syncTheme);
+$('theme-toggle').onclick = () =>
+  window.casewrightTheme.set(window.casewrightTheme.get() === 'light' ? 'dark' : 'light');
+syncTheme();
 const escapeHTML = (s: unknown) =>
   String(s).replace(
     /[&<>"']/g,

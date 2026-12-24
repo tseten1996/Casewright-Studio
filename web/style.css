@@ -13,30 +13,6 @@
   font-display: swap;
 }
 :root {
-  color-scheme: dark;
-  --ground: oklch(17% 0.008 250);
-  --panel: oklch(21% 0.009 250);
-  --deep: oklch(13.5% 0.007 250);
-  --ink: oklch(95% 0.005 250);
-  --ink-2: oklch(83% 0.008 250);
-  --muted: oklch(71% 0.01 250);
-  --line: oklch(31% 0.01 250);
-  --line-2: oklch(42% 0.012 250);
-  /* At least 3:1 on a panel. */
-  --control: oklch(56% 0.012 250);
-  /* Amber marks a person: actions, focus and approval. */
-  --accent: oklch(82% 0.15 80);
-  --focus: oklch(82% 0.15 80);
-  --accent-ink: oklch(18% 0.04 75);
-  --accent-soft: oklch(29% 0.05 80);
-  /* Cool blue marks a machine: connection, recording and runs in progress. */
-  --cool: oklch(77% 0.12 245);
-  --cool-soft: oklch(29% 0.05 245);
-  /* Outcomes, errors, destructive text and diffs only. */
-  --ok: oklch(76% 0.15 150);
-  --ok-soft: oklch(24.5% 0.03 150);
-  --bad: oklch(70% 0.17 25);
-  --bad-soft: oklch(24.5% 0.035 25);
   --mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
   --text-11: 11px;
   --text-12: 12px;
@@ -599,7 +575,7 @@ dialog {
   background: var(--panel);
 }
 dialog::backdrop {
-  background: color-mix(in oklch, var(--deep) 70%, transparent);
+  background: var(--backdrop);
 }
 #form > .between {
   padding-bottom: var(--space-3);
