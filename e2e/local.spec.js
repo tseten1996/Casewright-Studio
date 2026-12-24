@@ -63,6 +63,17 @@ async function fixture(fn) {
             setTimeout(() => { saved.textContent = '<img src=x onerror=alert(1)>'; }, 600);
           };
         </script>`,
+        '/errors': `<img src="/token/path-private"><script>
+          document.querySelector('input').oninput = () => console.error('input-private');
+          console.error('console-private');
+          console.warn('warning-private');
+          throw new Error('exception-private');
+        </script>`,
+        '/noisy': `<script>
+          setTimeout(() => { for (let i = 0; i < 60; i++) console.error('later-private'); });
+          for (let i = 0; i < 60; i++) console.error('console-private');
+          throw new Error('exception-private');
+        </script>`,
         '/shared': '<script>new SharedWorker("/worker.js")</script>',
         '/rtc': '<script>new RTCPeerConnection()</script>',
         '/image': '<img src="' + other + '/pixel">',
@@ -346,6 +357,27 @@ test('distinguishes missing, duplicate and disabled controls from other errors',
       const result = await runLocal(input, target, new AbortController().signal);
       expect(result, path).toMatchObject({ passed: false, cause, message: expect.stringContaining('Step 2 failed.') });
     }
+  });
+});
+
+test('the worker keeps only the kind and step of app errors, up to 50', async () => {
+  await fixture(async ({ target }) => {
+    const input = plan(target + '/errors');
+    input.steps[2].locator.name = 'missing';
+    const result = await runLocal(input, target, new AbortController().signal);
+    expect(result).toMatchObject({ passed: false, failedStep: 3, cause: 'target not found' });
+    expect(result.errors).toContainEqual({ kind: 'console', step: 0 });
+    expect(result.errors).toContainEqual({ kind: 'page', step: 0 });
+    // The fixture requests a missing file, which Chromium also logs to the console.
+    expect(result.errors.filter(({ step }) => step === 0)).toHaveLength(2);
+    // Fill logs one error, so it cannot come from the click.
+    expect(result.errors).toContainEqual({ kind: 'console', step: 1 });
+    expect(JSON.stringify(result)).not.toContain('private');
+
+    const noisy = await runLocal({ ...input, url: target + '/noisy' }, target, new AbortController().signal);
+    expect(noisy.errors).toHaveLength(50);
+    expect(noisy.errors.filter(({ kind }) => kind === 'page'), 'console noise must not hide a page error')
+      .toEqual([{ kind: 'page', step: 0 }]);
   });
 });
 
