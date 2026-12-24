@@ -63,8 +63,9 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       title.className = 'project-title';
       title.textContent = active.title;
       next.append(title, ' · ', measured('v' + active.revision), edited ? ' · Unsaved changes' : ' · Saved');
+    } else {
+      next.append('Unsaved scenario');
     }
-    else next.append('Unsaved scenario');
     // Rewriting the same text would make a screen reader repeat it on every edit.
     if ($('project-status').textContent !== next.textContent) $('project-status').replaceChildren(next);
   }

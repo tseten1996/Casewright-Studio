@@ -60,7 +60,7 @@ for (const font of ['host-grotesk', 'atkinson-hyperlegible-mono']) {
 }
 
 test('main workspace with the sample loaded', async ({ page }) => {
-  await page.setViewportSize(wide);
+  await page.setViewportSize({ width: 1440, height: 863 });
   await expect(page.locator('#approve')).toBeEnabled();
   await expect(page.locator('#total')).toHaveText('5');
   await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
