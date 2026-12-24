@@ -1,4 +1,4 @@
-import { knowledgeIndex, type KnowledgeRow } from './knowledge-index.js';
+import { currentKnowledge, knowledgeIndex, type IndexDatabase, type KnowledgeRow } from './knowledge-index.js';
 import { metricsStore, metricsTables } from './metrics-store.js';
 import { memoryTables, sqliteMemoryStore } from './sqlite-memory-store.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -182,7 +182,7 @@ export function readSavedWorkflows(ref?: { source: string, id: string, version: 
 }
 
 // Keep the transaction synchronous and short. No browser or model work runs inside it.
-export function openProjects(file = defaultFile) {
+export function openProjects(file = defaultFile, indexDatabase = (db: DatabaseSync): IndexDatabase => db) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   try {
@@ -221,7 +221,7 @@ export function openProjects(file = defaultFile) {
     throw error;
   }
 
-  const index = knowledgeIndex(db);
+  const index = knowledgeIndex(indexDatabase(db));
 
   const history = {
     record(provider, kind, proposal, accepted, digest) {
@@ -445,7 +445,9 @@ export function openProjects(file = defaultFile) {
     const candidates = [];
     let skipped = 0;
     if (!terms.size) return { candidates, skipped };
-    for (const row of index.candidates(terms)) {
+    const rows = index.candidates(terms) ??
+      db.prepare(currentKnowledge + ' ORDER BY rowid DESC').iterate() as Iterable<KnowledgeRow>;
+    for (const row of rows) {
       let workflow;
       try {
         workflow = currentWorkflow(row);
