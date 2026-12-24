@@ -59,14 +59,23 @@ default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; 
 Match the existing interface. Reuse its variables, classes and components before adding
 new ones.
 
-- **Palette:** light green and slate, with an accent green, slate ink, mist background and
-  white cards. Use the `:root` variables in `web/style.css` and the theme tokens in
-  `dashboard/src/styles.css`.
-- **Workspace structure:** keep the subtle dot-grid header texture, the `.layout` grid of
-  cards and native `<dialog>` modals.
+- **Tokens:** use the `:root` variables in `web/style.css` and the theme tokens in
+  `dashboard/src/styles.css`. Change both files together so shared values stay in step.
+- **Palette:** pale ink on three graphite surfaces: `--ground` for the page, `--panel` for
+  cards and dialogs, and `--deep` for fields and code.
+- **Signals:** amber marks people: actions, focus and approval. Cool blue marks machines:
+  connection, recording, runs in progress and readings. Use green and crimson only for
+  outcomes, errors, destructive text and diffs.
+- **Type:** Host Grotesk for reading and controls. Atkinson Hyperlegible Mono for measured
+  values and code. Both fonts are bundled in `web/fonts/` with their licenses. Do not load
+  fonts from another origin.
+- **Shape:** 10px radius (`--radius-lg`) for panels and 6px (`--radius-md`) for controls.
+  Give form fields the control border, `--control` or `--color-input`, which keeps at least
+  3:1 contrast on a panel.
+- **Workspace structure:** keep the `.layout` grid of cards and native `<dialog>` modals.
 - **Dashboard components:** compose from `dashboard/src/components/ui/`.
-- **Decoration:** add no decorative gradients, glow effects or emoji. The header texture
-  is the one deliberate exception and needs no companions.
+- **Decoration:** separate panels with 1px hairline borders. Add no shadows, gradients,
+  glows, textures or emoji.
 - **Motion:** limit it to short state transitions, and honor `prefers-reduced-motion`.
 - **Copy:** name the action or state plainly. Leave out filler, slogans and hype.
 - **Dependencies:** do not add a UI library when existing code or the platform will do.
