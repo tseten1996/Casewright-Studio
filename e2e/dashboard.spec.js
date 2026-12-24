@@ -1,6 +1,34 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 
+const demo = {
+  created: '2026-01-02T10:00:00.000Z', planDigest: 'a'.repeat(64), label: '<b>x</b>',
+  k: 2, passRate: 0.5, passAtK: true, flaky: true, medianMs: 200, causes: { 'timed out': 1 },
+};
+const evals = [demo, {
+  ...demo, created: '2026-01-01T10:00:00.000Z', planDigest: 'b'.repeat(64), label: null,
+  passRate: 0, passAtK: false, flaky: false, medianMs: 100, causes: { unknown: 2 },
+}];
+const run = { created: demo.created, kind: 'demo', browser: 'chromium', passed: true };
+const proposal = { kind: 'repair', provider: '<img src=x>', accepted: true, decision: 'added', count: 3 };
+const activity = {
+  runs: [run, { ...run, passed: false, cause: '<b>timeout</b>' },
+    { ...run, created: '2026-01-01T10:00:00.000Z', kind: 'local', browser: 'firefox' }],
+  repairs: { total: 6, groups: [proposal,
+    { ...proposal, accepted: false, decision: 'discarded', count: 1 },
+    { ...proposal, kind: 'check', provider: 'mock', decision: 'pending', count: 2 }] },
+  proofs: { total: 3, byVerdict: { passed: 2, cancelled: 1 },
+    recent: ['cancelled', 'passed', 'passed'].map(verdict => ({ created: demo.created, verdict })) },
+};
+
+async function openSeeded(page, name, { evals: rows = evals, activity: data = activity } = {}) {
+  await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals: rows } }));
+  await page.route('/api/dashboard/activity', route => route.fulfill({ json: data }));
+  await page.goto('/dashboard');
+  await page.getByRole('tab', { name }).click();
+  return page.getByRole('tabpanel', { name });
+}
+
 test('dashboard tabs are accessible, local and CSP compliant', async ({ page, baseURL }) => {
   const external = [];
   await page.route('**/*', route => {
@@ -34,7 +62,7 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
       await expect(panel.locator('code').filter({ hasText: /^MODEL_NAME$/ })).toHaveCount(1);
       await expect(page.locator('body')).not.toContainText(/sk-|ghp_/);
     } else if (name === 'Evals') {
-      await expect(panel.getByRole('alert')).toHaveText('No evaluations recorded yet. Run Evaluate in Studio.');
+      await expect(panel.getByRole('status')).toHaveText('No evaluations recorded yet. Run Evaluate in Studio.');
     } else {
       await expect(panel).toContainText('No runs recorded');
       await expect(panel).toContainText('No repair proposals');
@@ -72,17 +100,10 @@ test('seeded evals filter locally and show untrusted labels literally', async ({
   page.on('request', request => {
     if (request.method() !== 'GET' || new URL(request.url()).origin !== baseURL) unexpected.push(request.url());
   });
-  const demo = {
-    created: '2026-01-02T10:00:00.000Z', planDigest: 'a'.repeat(64), label: '<b>x</b>',
-    k: 2, passRate: 0.5, passAtK: true, flaky: true, medianMs: 200, causes: { 'timed out': 1 },
-  };
   let reads = 0;
   await page.route('/api/dashboard/evals', route => {
     reads++;
-    return route.fulfill({ json: { evals: [demo, {
-      ...demo, created: '2026-01-01T10:00:00.000Z', planDigest: 'b'.repeat(64), label: null,
-      passRate: 0, passAtK: false, flaky: false, medianMs: 100, causes: { unknown: 2 },
-    }] } });
+    return route.fulfill({ json: { evals } });
   });
   await page.goto('/dashboard');
   await page.getByRole('tab', { name: 'Evals' }).click();
@@ -136,18 +157,7 @@ test('seeded Activity shows read-only run, repair and proof counts', async ({ pa
   page.on('request', request => {
     if (request.method() !== 'GET' || new URL(request.url()).origin !== baseURL) unexpected.push(request.url());
   });
-  const created = '2026-01-02T10:00:00.000Z';
-  const run = { created, kind: 'demo', browser: 'chromium', passed: true };
-  const proposal = { kind: 'repair', provider: '<img src=x>', accepted: true, decision: 'added', count: 3 };
-  await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
-    runs: [run, { ...run, passed: false, cause: '<b>timeout</b>' },
-      { ...run, created: '2026-01-01T10:00:00.000Z', kind: 'local', browser: 'firefox' }],
-    repairs: { total: 6, groups: [proposal,
-      { ...proposal, accepted: false, decision: 'discarded', count: 1 },
-      { ...proposal, kind: 'check', provider: 'mock', decision: 'pending', count: 2 }] },
-    proofs: { total: 3, byVerdict: { passed: 2, cancelled: 1 },
-      recent: ['cancelled', 'passed', 'passed'].map(verdict => ({ created, verdict })) },
-  } }));
+  await page.route('/api/dashboard/activity', route => route.fulfill({ json: activity }));
   await page.goto('/dashboard');
   await page.getByRole('tab', { name: 'Activity' }).click();
   const charts = page.locator('[data-slot="chart"]');
@@ -182,4 +192,167 @@ test('one approved healthy Studio run increases the Activity pass count by one',
   await page.goto('/dashboard');
   await page.getByRole('tab', { name: 'Activity' }).click();
   await expect(page.getByText(`Passed ${passed + 1}`, { exact: true })).toBeVisible();
+});
+
+const chartNames = {
+  Evals: ['Pass rate', 'Flaky rate · trailing 10 evaluations', 'Failure causes'],
+  Activity: ['Daily runs in UTC', 'Top failure causes', 'Proposals by decision', 'Retained verdicts'],
+};
+for (const width of [1280, 390]) {
+  test(`seeded dashboard is accessible without page scroll at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const panel = await openSeeded(page, 'Connections');
+    const table = panel.locator('[data-slot="table-container"]');
+    await expect(table.getByRole('row')).toHaveCount(11);
+    const scrolls = () => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(width === 390);
+    for (const name of ['Connections', 'Evals', 'Activity']) {
+      await page.getByRole('tab', { name }).click();
+      const names = chartNames[name] ?? [];
+      const charts = page.getByRole('tabpanel', { name }).locator('[data-slot="chart"]');
+      await expect(charts.locator('svg.recharts-surface')).toHaveCount(names.length);
+      for (const [i, label] of names.entries()) {
+        await expect(charts.nth(i)).toHaveRole('group');
+        await expect(charts.nth(i)).toHaveAccessibleName(label);
+      }
+      expect(await scrolls(), name).toBe(false);
+      expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id), name).toEqual([]);
+    }
+  });
+}
+
+test('Evals summary shares one card and wraps to two columns', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  const values = panel.locator('[data-slot="card"]').first().locator('[data-slot="card-content"]');
+  await expect(values).toHaveText(['2', '50%', '50%', '150 ms']);
+  const columns = () => values.evaluateAll(cells => new Set(cells.map(cell => cell.getBoundingClientRect().left)).size);
+  expect(await columns()).toBe(4);
+  await page.setViewportSize({ width: 390, height: 800 });
+  expect(await columns()).toBe(2);
+});
+
+test('Evals ticks show dates, or times within one day, with full tooltips', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  const chart = panel.getByRole('group', { name: 'Pass rate', exact: true });
+  const ticks = chart.locator('.recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value');
+  await expect(ticks).toHaveText([/^Jan \d$/, /^Jan \d$/]);
+  await chart.getByRole('img').first().hover();
+  const full = await page.evaluate(value => new Date(value).toLocaleString(), evals[1].created);
+  await expect(chart.locator('.recharts-tooltip-wrapper')).toContainText(full);
+  await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
+  await expect(ticks).toHaveText([/^\d+:\d\d [AP]M$/]);
+});
+
+test('dashboard series use the pass, failure and neutral colors', async ({ page }) => {
+  const token = name => page.evaluate(name => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(${name})`;
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  }, name);
+  const panel = await openSeeded(page, 'Evals');
+  await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  const [passed, failed] = [await token('--chart-1'), await token('--chart-5')];
+  const paths = name => page.getByRole('group', { name }).locator('.recharts-bar-rectangle path');
+  await expect(paths('Daily runs in UTC')).toHaveCount(3);
+  expect(await paths('Daily runs in UTC').evaluateAll(bars => bars.map(bar => getComputedStyle(bar).fill)))
+    .toEqual([passed, passed, failed]);
+  await expect(paths('Top failure causes')).toHaveCSS('fill', failed);
+  await expect(paths('Retained verdicts').first()).toHaveCSS('fill', passed);
+  await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  await expect(page.getByText('Failed 1', { exact: true }).locator('[aria-hidden]')).toHaveCSS('background-color', failed);
+});
+
+test('a single failure stays visible among many passes', async ({ page }) => {
+  const runs = [...Array(499).fill(run), { ...run, passed: false, cause: 'timed out' }];
+  await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
+  const bars = page.getByRole('group', { name: 'Daily runs in UTC' }).locator('.recharts-bar-rectangle path');
+  await expect(bars).toHaveCount(2);
+  const [passed, failed] = [await bars.nth(0).boundingBox(), await bars.nth(1).boundingBox()];
+  expect(failed.height).toBeGreaterThanOrEqual(2);
+  expect(passed.y - failed.y - failed.height).toBeCloseTo(2);
+});
+
+test('daily runs keep both colors when many days narrow the bars', async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const runs = Array.from({ length: 100 }, (_, i) => ({
+    ...run, passed: i % 2 === 0, created: new Date(Date.UTC(2026, 0, 1 + i)).toISOString(),
+  }));
+  await openSeeded(page, 'Activity', { activity: { ...activity, runs } });
+  const chart = page.getByRole('group', { name: 'Daily runs in UTC' });
+  await expect(chart.locator('.recharts-bar-rectangle path')).toHaveCount(100);
+  const png = (await chart.screenshot()).toString('base64');
+  // Decode on a blank page because the dashboard CSP blocks data: images.
+  const blank = await context.newPage();
+  const colors = await blank.evaluate(async png => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + png;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const draw = canvas.getContext('2d');
+    if (!draw) throw new Error('Canvas unavailable');
+    draw.drawImage(image, 0, 0);
+    const { data } = draw.getImageData(0, 0, image.width, image.height);
+    const counts = { passed: 0, failed: 0 };
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 1] - data[i] > 40) counts.passed++;
+      if (data[i] - data[i + 1] > 60) counts.failed++;
+    }
+    return counts;
+  }, png);
+  // Each series has 50 bars, 2px wide and 42px tall. Require one solid pixel column per bar.
+  expect(colors.passed).toBeGreaterThan(50 * 42);
+  expect(colors.failed).toBeGreaterThan(50 * 42);
+});
+
+test('numeric Activity columns are right-aligned', async ({ page }) => {
+  const panel = await openSeeded(page, 'Activity');
+  const table = panel.getByRole('table', { name: 'Runs by kind and browser' });
+  for (const name of ['Passed', 'Failed'])
+    await expect(table.getByRole('columnheader', { name })).toHaveCSS('text-align', 'right');
+  const cells = table.getByRole('row').nth(1).getByRole('cell');
+  await expect(cells.nth(1)).toHaveCSS('text-align', /left|start/);
+  for (const i of [2, 3]) {
+    await expect(cells.nth(i)).toHaveCSS('text-align', 'right');
+    await expect(cells.nth(i)).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  }
+});
+
+test('keyboard focus is visible on charts and the tab panel', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals');
+  const surface = panel.locator('svg.recharts-surface').first();
+  await expect(surface).toBeVisible();
+  for (const target of [panel, panel.getByRole('combobox'), surface]) {
+    await page.keyboard.press('Tab');
+    await expect(target).toBeFocused();
+    await expect(target).toHaveCSS('outline-style', 'solid');
+    await expect(target).toHaveCSS('outline-width', '2px');
+    // #1f8f76 is 4:1 on the white card and 3.8:1 on the page background.
+    await expect(target).toHaveCSS('outline-color', 'rgb(31, 143, 118)');
+  }
+});
+
+test.describe('request states', () => {
+  test.use({ contextOptions: { reducedMotion: 'reduce' } });
+
+  for (const [name, path, noun] of [['Evals', 'evals', 'evaluations'], ['Activity', 'activity', 'activity']]) {
+    test(`${name} shows a still skeleton, then a load error`, async ({ page }) => {
+      let respond = () => {};
+      const ready = new Promise(resolve => { respond = () => resolve(undefined); });
+      await page.route('/api/dashboard/' + path, async route => {
+        await ready;
+        await route.fulfill({ status: 500, json: {} });
+      });
+      await page.goto('/dashboard');
+      await page.getByRole('tab', { name }).click();
+      const skeleton = page.getByRole('status', { name: 'Loading ' + noun });
+      await expect(skeleton).toHaveCSS('animation-name', 'none');
+      respond();
+      const alert = page.getByRole('alert');
+      await expect(alert).toHaveText(`Could not load ${noun}.`);
+      expect((await alert.boundingBox()).height).toBeLessThan(60);
+    });
+  }
 });

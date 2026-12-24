@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Alert } from '@/components/ui/alert';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Card } from '@/components/ui/card';
+import { Card, CardTitle } from '@/components/ui/card';
+import { ChartKey } from '@/components/ui/chart';
+import { Skeleton } from '@/components/ui/skeleton';
 import { getJson } from '@/lib/api';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { CausesChart, ProofVerdictChart, RepairOutcomeChart, RunsChart } from './charts';
@@ -16,22 +18,27 @@ type Activity = {
 };
 
 function Section({ title, total, children }: { title: string; total: number; children: ReactNode }) {
-  return <Card className="min-w-0 px-5">
+  return <Card className="min-w-0 px-4">
     <div className="flex items-center gap-2">
-      <h2 className="text-lg font-semibold">{title}</h2>
+      <CardTitle><h2>{title}</h2></CardTitle>
       <Badge variant="secondary">{total}</Badge>
     </div>
     {children}
   </Card>;
 }
 
+function Empty({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-muted-foreground">{children}</p>;
+}
+
 function Breakdown({ title, headers, rows }: { title: string; headers: string[]; rows: (string | number)[][] }) {
+  const align = (value?: string | number) => typeof value === 'number' ? 'text-right tabular-nums' : undefined;
   return <Table aria-label={title}>
     <TableHeader><TableRow>
-      {headers.map(header => <TableHead key={header}>{header}</TableHead>)}
+      {headers.map((header, j) => <TableHead key={header} className={align(rows[0]?.[j])}>{header}</TableHead>)}
     </TableRow></TableHeader>
     <TableBody>{rows.map((row, i) => <TableRow key={i}>
-      {row.map((value, j) => <TableCell key={headers[j]}>{value}</TableCell>)}
+      {row.map((value, j) => <TableCell key={headers[j]} className={align(value)}>{value}</TableCell>)}
     </TableRow>)}</TableBody>
   </Table>;
 }
@@ -47,18 +54,18 @@ function Runs({ runs }: { runs: Run[] }) {
     groups.set(key, group);
   }
   return <>
-    <div className="grid gap-5 md:grid-cols-2">
+    <div className="grid gap-4 md:grid-cols-2">
       <div className="min-w-0">
-        <h3 className="text-sm font-medium">Daily runs (UTC)</h3>
-        <div className="flex gap-3 text-sm">
-          <span className="flex items-center gap-1"><span aria-hidden className="size-2 rounded-sm bg-(--chart-1)" />Passed {passes}</span>
-          <span className="flex items-center gap-1"><span aria-hidden className="size-2 rounded-sm bg-(--chart-2)" />Failed {runs.length - passes}</span>
+        <h3 className="text-sm font-semibold">Daily runs (UTC)</h3>
+        <div className="mt-1 mb-2 flex gap-4 text-xs">
+          <ChartKey color="var(--chart-1)">Passed {passes}</ChartKey>
+          <ChartKey color="var(--chart-5)">Failed {runs.length - passes}</ChartKey>
         </div>
         <RunsChart days={bucketByDay(runs)} />
       </div>
       <div className="min-w-0">
-        <h3 className="text-sm font-medium">Top failure causes</h3>
-        {causes.length ? <CausesChart data={causes} /> : <p>No failures recorded.</p>}
+        <h3 className="text-sm font-semibold">Top failure causes</h3>
+        {causes.length ? <CausesChart data={causes} /> : <Empty>No failures recorded.</Empty>}
       </div>
     </div>
     <Breakdown title="Runs by kind and browser" headers={['Kind', 'Browser', 'Passed', 'Failed']}
@@ -73,7 +80,7 @@ function Repairs({ repairs }: { repairs: Activity['repairs'] }) {
     counts.set(label, (counts.get(label) ?? 0) + group.count);
   }
   return <>
-    <h3 className="text-sm font-medium">Proposals by decision</h3>
+    <h3 className="text-sm font-semibold">Proposals by decision</h3>
     <RepairOutcomeChart data={[...counts].map(([label, count]) => ({ label, count }))} />
     <Breakdown title="Repair proposals" headers={['Kind', 'Provider', 'Accepted', 'Decision', 'Proposals']}
       rows={repairs.groups.map(group => [group.kind, group.provider, group.accepted ? 'Yes' : 'No',
@@ -104,18 +111,20 @@ export function ActivityTab() {
     return () => { active = false; };
   }, []);
 
-  if (!data) return <p role="status">Loading activity…</p>;
-  if (data === 'error') return <Alert variant="destructive">Could not load activity.</Alert>;
+  if (!data) return <Skeleton role="status" aria-label="Loading activity" className="h-64" />;
+  if (data === 'error') return (
+    <Alert variant="destructive"><AlertDescription>Could not load activity.</AlertDescription></Alert>
+  );
   const { runs, repairs, proofs } = data;
-  return <div className="grid gap-5">
+  return <div className="grid grid-cols-1 gap-4">
     <Section title="Runs" total={runs.length}>
-      {runs.length ? <Runs runs={runs} /> : <p>No runs recorded yet.</p>}
+      {runs.length ? <Runs runs={runs} /> : <Empty>No runs recorded yet.</Empty>}
     </Section>
     <Section title="Agent Repairs" total={repairs.total}>
-      {repairs.total ? <Repairs repairs={repairs} /> : <p>No repair proposals yet.</p>}
+      {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
     </Section>
     <Section title="Proof Packs" total={proofs.total}>
-      {proofs.total ? <Proofs proofs={proofs} /> : <p>No retained Proof Packs.</p>}
+      {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
     </Section>
   </div>;
 }
