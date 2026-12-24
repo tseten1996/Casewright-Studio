@@ -171,6 +171,20 @@ test('test_memory clusters failures by kind, cause and step and labels demo runs
   ]);
 });
 
+test('test_memory omits failures past the last step of the plan', async t => {
+  const { seed, read } = await workspace(t);
+  const short: Plan = { ...orders, steps: [{ action: 'visible', locator: saved }] };
+  let ref: object;
+  await seed(store => {
+    ref = { source: 'knowledge', ...store.saveKnowledge(short) };
+    for (const step of [1, 2, 999, undefined]) fail(store, 'local', step, 'timed out', short);
+  });
+  assert.deepEqual((await read('test_memory', ref)).failures.toSorted((a, b) => (a.failedStep ?? 0) - (b.failedStep ?? 0)), [
+    { kind: 'local', cause: 'timed out', count: 1, mayIncludeFaultyBuilds: false },
+    { kind: 'local', cause: 'timed out', failedStep: 1, count: 1, mayIncludeFaultyBuilds: false },
+  ]);
+});
+
 test('test_memory returns at most 20 clusters and says when more exist', async t => {
   const { seed, read } = await workspace(t);
   const long: Plan = { ...orders, steps: Array.from({ length: 21 }, () => ({ action: 'visible', locator: saved })) };

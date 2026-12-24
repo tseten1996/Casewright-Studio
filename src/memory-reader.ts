@@ -45,7 +45,10 @@ export async function readMemory<T>(read: (memory: ProjectMemory) => Promise<T>,
       planResults(ref) {
         const [head] = workflowHeads(db, ref);
         if (head?.version !== ref.version) return;
-        return metrics.planResults(createHash('sha256').update(JSON.stringify(head.plan)).digest('hex'));
+        const results = metrics.planResults(createHash('sha256').update(JSON.stringify(head.plan)).digest('hex'));
+        // A step the plan does not have means a tampered row. A failure can also have no recorded step.
+        const failures = results.failures.filter(({ failedStep = 0 }) => failedStep <= head.plan.steps.length);
+        return { ...results, failures };
       },
     });
   } finally {
