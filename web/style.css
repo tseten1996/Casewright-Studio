@@ -566,6 +566,25 @@ p,
   background: var(--bad-soft);
   color: var(--bad);
 }
+.measured {
+  color: var(--cool);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.awaiting-review {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.diff-added {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.diff-removed {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
 footer {
   padding: var(--space-6) 0 var(--space-8);
   color: var(--muted);
@@ -865,7 +884,7 @@ dialog {
   overflow-wrap: anywhere;
   color: var(--ink);
 }
-#workflow-list span {
+#workflow-list button > span {
   color: var(--ink-2);
   font-size: var(--text-12);
 }
