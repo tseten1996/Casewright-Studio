@@ -459,3 +459,41 @@ test('agent records survive restart and deletion cannot be undone by a late deci
   db.history.approve(id, 'digest');
   assert.deepEqual(db.history.list(), []);
 });
+
+test('opening a database from before the graph adds its current workflows', async t => {
+  const file = database(t);
+  const before = openProjects(file);
+  const project = before.request('save', initial);
+  const knowledge = before.saveKnowledge(plan);
+  const damaged = before.saveKnowledge(plan);
+  before.close();
+  const db = new DatabaseSync(file);
+  db.exec('DROP TABLE graph_references; DROP TABLE graph_workflows');
+  db.prepare("UPDATE knowledge SET content = 'private' WHERE id = ?").run(damaged.id);
+  db.close();
+
+  const store = openProjects(file);
+  t.after(() => store.close());
+  const found = await store.graph.impact({ route: plan.url });
+  assert.deepEqual(found.map(({ source, id, version }) => ({ source, id, version })), [
+    { source: 'knowledge', ...knowledge }, { source: 'project', id: project.id, version: 1 },
+  ]);
+  assert.deepEqual(store.request('read', { id: project.id, revision: 1 }).plan, plan);
+});
+
+test('a graph that cannot be updated does not stop the database from opening', async t => {
+  const file = database(t);
+  const before = openProjects(file);
+  const { id } = before.request('save', initial);
+  before.close();
+  const db = new DatabaseSync(file);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER graph_full BEFORE INSERT ON graph_workflows BEGIN SELECT RAISE(ABORT, 'private'); END");
+
+  const store = openProjects(file);
+  t.after(() => store.close());
+  assert.deepEqual(store.request('read', { id, revision: 1 }).plan, plan);
+  db.exec('DROP TRIGGER graph_full');
+  await store.graph.sync();
+  assert.deepEqual((await store.graph.impact({ route: plan.url })).map(match => match.id), [id]);
+});
