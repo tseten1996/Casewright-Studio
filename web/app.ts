@@ -2922,6 +2922,9 @@ try {
     $('import-issue').hidden = false;
     $('import-issue').onclick = openImport;
   }
+  // Studio always listens on loopback. A trusted origin means this page came through the private proxy.
+  $('access').append(location.origin === info.studioOrigin ? 'Loopback' : 'Private HTTPS');
+  $('access').hidden = false;
   $('mode').textContent = info.agentProvider === 'openai' ? 'OpenAI agent enabled' : info.provider.enabled ? 'Model configured' : 'Local mode';
   $('connection').setAttribute('aria-label', $('mode').textContent + ' · Model settings');
   example();

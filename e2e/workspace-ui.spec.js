@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
-import { openScenario } from './scenario.js';
+import { approve, openScenario } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
@@ -26,13 +26,6 @@ test.afterEach(() => {
   expect(violations).toEqual([]);
   expect(offOrigin).toEqual([]);
 });
-
-async function approve(page) {
-  await page.locator('#approve').click();
-  await page.locator('#reviewed').check();
-  await page.locator('#submit').click();
-  await expect(page.locator('#badge')).toHaveText('Approved');
-}
 
 async function openBlockedReview(page) {
   for (let step = 5; step >= 2; step--)

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, expect, firefox, webkit } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { openScenario } from './scenario.js';
+import { openScenario } from './helpers.js';
 import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {

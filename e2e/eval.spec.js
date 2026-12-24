@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { test, expect } from '@playwright/test';
-import { openScenario } from './scenario.js';
+import { openScenario } from './helpers.js';
 
 async function approve(page) {
   await page.locator('#approve').click();

@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { runDemo } from '../src/runner.js';
 import { runLocal } from '../src/local-runner.js';
-import { openScenario } from './scenario.js';
+import { openScenario } from './helpers.js';
 
 /** @returns {{title: string, url: string, rows?: object[], steps: Array<{action: string, locator?: {name: string, by: string, role?: string}, [key: string]: unknown}>}} */
 const plan = url => ({

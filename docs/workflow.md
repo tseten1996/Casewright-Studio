@@ -50,7 +50,7 @@ After approving the test, set **Attempts (k)** above 1 and choose **Evaluate**. 
 
 > **Safety model**
 >
-> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
+> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
 
 | Environment variable | Where to configure it |
 | --- | --- |

@@ -3,6 +3,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 import { makeServer } from '../src/server.js';
+import { approve, contrast } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
 
@@ -14,13 +15,6 @@ const railToggle = page => page.getByRole('button', { name: 'Sidebar', exact: tr
 async function open(page, url = '/') {
   await page.goto(url);
   await expect(page.locator('#preview')).toContainText('toHaveCount');
-}
-
-async function approve(page) {
-  await page.locator('#approve').click();
-  await page.locator('#reviewed').check();
-  await page.locator('#submit').click();
-  await expect(page.locator('#badge')).toHaveText('Approved');
 }
 
 test.describe('themes', () => {
@@ -131,10 +125,44 @@ test.describe('shell', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
     await expect(bar.getByText('Workspace', { exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(bar.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('rel', 'noopener noreferrer');
-    // The model is optional, so its state stays apart from the loopback status.
-    await expect(bar.getByText('Loopback only')).toBeVisible();
-    await expect(bar.locator('#connection')).not.toContainText('Loopback');
     await expect(bar.locator('#badge')).toHaveText('Draft');
+  });
+
+  test('the bar names the current connection whether or not a model is configured', async ({ page }) => {
+    const trusted = 'https://studio.example.test';
+    const server = makeServer(':memory:', undefined, undefined, undefined, undefined, undefined, trusted)
+      .listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const local = 'http://127.0.0.1:' + /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    let enabled = false;
+    try {
+      // Stands in for the private HTTPS proxy, which keeps the Host the browser sent.
+      await page.route('**/*', async route => {
+        const { host, pathname } = new URL(route.request().url());
+        const response = await route.fetch({ url: local + pathname, headers: { ...route.request().headers(), host } });
+        if (pathname !== '/api/info') return route.fulfill({ response });
+        await route.fulfill({ response, json: { ...await response.json(), provider: {
+          enabled, model: 'synthetic', origin: 'https://model.example.test',
+        } } });
+      });
+      for (enabled of [false, true]) for (const [origin, label] of [[local, 'Loopback'], [trusted, 'Private HTTPS']]) {
+        await open(page, origin);
+        await expect(page.locator('#access')).toHaveText(label);
+        await expect(page.locator('#access')).toBeVisible();
+        await expect(page.locator('#mode')).toHaveText(enabled ? 'Model configured' : 'Local mode');
+      }
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      server.close();
+    }
+  });
+
+  test('the bar makes no connection claim before the server answers', async ({ page }) => {
+    await page.route('**/api/info', route => route.abort());
+    await page.goto('/');
+    await expect(page.locator('#preview')).toContainText('Start the local server');
+    await expect(page.locator('#access')).toBeHidden();
+    await expect(page.getByRole('banner')).not.toContainText(/Loopback|HTTPS/);
   });
 
   test('panes scroll on their own, and a short window scrolls the page', async ({ page }) => {
@@ -201,38 +229,24 @@ test.describe('shell', () => {
   }
 });
 
-/** The WCAG contrast between two token values on the page. */
-function contrast(page, ...tokens) {
-  return page.evaluate(tokens => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 1;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    const [high, low] = tokens.map(token => {
-      context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(token);
-      context.fillRect(0, 0, 1, 1);
-      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => {
-        const channel = value / 255;
-        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    }).sort((a, b) => b - a);
-    return (high + 0.05) / (low + 0.05);
-  }, tokens);
-}
-
 test('text, controls and focus keep their contrast in both themes', async ({ page }) => {
   await open(page);
+  /** Contrast between two color tokens in the current theme. */
+  const tokenContrast = async (...names) => contrast(page, ...await page.evaluate(names => {
+    const style = getComputedStyle(document.documentElement);
+    return names.map(name => style.getPropertyValue(name));
+  }, names));
   for (const theme of ['dark', 'light']) {
     await page.evaluate(theme => window.casewrightTheme.set(theme), theme);
     for (const surface of ['--ground', '--panel', '--deep']) {
       for (const text of ['--ink', '--ink-2', '--muted', '--accent', '--cool', '--ok', '--bad'])
-        expect(await contrast(page, text, surface), `${theme} ${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        expect(await tokenContrast(text, surface), `${theme} ${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
       for (const mark of ['--control', '--focus'])
-        expect(await contrast(page, mark, surface), `${theme} ${mark} on ${surface}`).toBeGreaterThanOrEqual(3);
+        expect(await tokenContrast(mark, surface), `${theme} ${mark} on ${surface}`).toBeGreaterThanOrEqual(3);
     }
     for (const [text, fill] of [['--accent-ink', '--accent'], ['--accent', '--accent-soft'], ['--cool', '--cool-soft'],
       ['--ok', '--ok-soft'], ['--bad', '--bad-soft']])
-      expect(await contrast(page, text, fill), `${theme} ${text} on ${fill}`).toBeGreaterThanOrEqual(4.5);
+      expect(await tokenContrast(text, fill), `${theme} ${text} on ${fill}`).toBeGreaterThanOrEqual(4.5);
   }
 });
 

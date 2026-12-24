@@ -4,7 +4,7 @@ import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { makeServer } from '../src/server.js';
-import { openScenario } from './scenario.js';
+import { openScenario } from './helpers.js';
 import plan from '../examples/sample.json' with { type: 'json' };
 
 test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');

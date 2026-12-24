@@ -149,7 +149,7 @@ button,
 .tools {
   gap: var(--space-3);
 }
-.loopback {
+#access {
   color: var(--ink-2);
   font-size: var(--text-13);
   white-space: nowrap;
