@@ -641,6 +641,7 @@ $('inbox').onclick = () => {
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const list = document.createElement('ul');
+  list.className = 'inbox-list';
   $('content').append(refresh, status, list);
 
   async function openDraft(id: string) {
