@@ -3,21 +3,22 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 
+async function bind(servers, server) {
+  servers.push(server.listen(0, '127.0.0.1'));
+  await once(server, 'listening');
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
 test('keyboard review skips a dismissed repair and reuses an approved one as an unapproved draft', async ({ page }) => {
   test.setTimeout(60_000);
   const servers = [];
-  async function bind(server) {
-    servers.push(server.listen(0, '127.0.0.1'));
-    await once(server, 'listening');
-    return 'http://127.0.0.1:' + server.address().port;
-  }
   try {
-    const target = await bind(createServer((req, res) => {
+    const target = await bind(servers, createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
       res.end('<button>Store &lt;img&gt;</button><button>Keep</button>' +
         '<output data-testid="saved">Pear</output>');
     }));
-    await page.goto(await bind(makeServer(':memory:', target)));
+    await page.goto(await bind(servers, makeServer(':memory:', target)));
     async function approve() {
       await page.locator('#approve').click();
       await page.locator('#reviewed').check();
@@ -85,18 +86,13 @@ test('keyboard review skips a dismissed repair and reuses an approved one as an 
 
 test('the editor explains a likely app bug, refuses repair and keeps the approved plan', async ({ page }) => {
   const servers = [];
-  async function bind(server) {
-    servers.push(server.listen(0, '127.0.0.1'));
-    await once(server, 'listening');
-    return 'http://127.0.0.1:' + server.address().port;
-  }
   try {
-    const target = await bind(createServer((req, res) => {
+    const target = await bind(servers, createServer((req, res) => {
       if (req.url === '/api/items') return res.writeHead(500).end('response-private');
       res.setHeader('Content-Type', 'text/html');
       res.end(`<button onclick="fetch('/api/items')">Load</button><button>Store</button>`);
     }));
-    await page.goto(await bind(makeServer(':memory:', target)));
+    await page.goto(await bind(servers, makeServer(':memory:', target)));
     await page.locator('#open').click();
     await page.locator('#source').fill(JSON.stringify({
       title: 'Save item', url: target + '/items', steps: [

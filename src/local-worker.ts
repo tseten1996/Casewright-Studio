@@ -44,7 +44,8 @@ async function stop() {
 process.on('disconnect', stop);
 
 type Capture = {
-  requests: ReturnType<typeof requestSummary>[], omitted: number, errors: AppError[], candidate?: string, needsBaseline?: boolean,
+  requests: ReturnType<typeof requestSummary>[], omitted: number, errors: AppError[],
+  serverErrors: Record<number, number>, candidate?: string, needsBaseline?: boolean,
 };
 
 async function execute(
@@ -114,6 +115,9 @@ async function execute(
           else report.omitted++;
           const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
           entry.status = response.status();
+          // Count by arrival step, even for requests that started earlier or are not listed.
+          if (entry.status >= 500 && entry.status <= 599)
+            report.serverErrors[step] = (report.serverErrors[step] ?? 0) + 1;
           if (entry.status < 300 || entry.status >= 400) {
             await route.fulfill({ response });
             return;
@@ -233,7 +237,7 @@ async function execute(
 
 process.on('message', async (data: WorkerInput) => {
   if (data.stop) return stop();
-  const report: Capture = { requests: [], omitted: 0, errors: [] };
+  const report: Capture = { requests: [], omitted: 0, errors: [], serverErrors: {} };
   const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);
   if (process.connected) {
     // A review PNG can exceed the IPC buffer. Drain the write before closing.

@@ -86,13 +86,13 @@ For **Likely app bug**, the report explains the verdict and Studio refuses [loca
 
 A verdict is a hint, so check your app's logs before filing a bug. Keep these limits in mind.
 
-- An unrelated 5xx response or page error near the failed step also gives `likely-app-bug`. An older error, or a request beyond the 500 listed, does not.
+- An unrelated 5xx response or page error near the failed step also gives `likely-app-bug`. An older error does not. Studio counts a response during the step when it arrives, which can be later than the step listed for its request. Responses beyond the 500 listed requests still count.
 - A page URL or request check that fails has the cause **unknown**, so its verdict is `undetermined`. The same applies when the start page itself returns an error status.
 - Each data row gets its own verdict. Earlier passing runs are ignored for plans with rows, because Studio does not record which row passed.
 - If local history cannot be read, Studio uses the current run only. It keeps the latest 2,000 run results.
 - Demo runs and evaluation attempts have no verdict.
 
-The worker records only the kind and step of the latest 50 page and console errors. Error text stays out of reports and saved history, but a downloaded trace can contain it.
+The worker records only the number of 5xx responses per step, and the kind and step of the latest 50 page and console errors. Error text stays out of reports and saved history, but a downloaded trace can contain it.
 
 ### Execution boundaries
 

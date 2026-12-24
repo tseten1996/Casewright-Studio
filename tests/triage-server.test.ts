@@ -19,11 +19,18 @@ const load: PlanLocator = { by: 'role', role: 'button', name: 'Load' };
 const item: PlanLocator = { by: 'label', name: 'Item' };
 const status: PlanLocator = { by: 'testId', name: 'status' };
 
+// Work the page starts during navigation, before the first step.
+const loads: Record<string, string> = {
+  '/late': `<script>fetch('/held')</script>`,
+  '/crowded': Array.from({ length: 500 }, (_, index) => `<img src="/api/200?${index}">`).join(''),
+};
 const clicks: Record<string, string> = {
   '/http-500': `fetch('/api/500?key=query-private')`,
   '/http-404': `fetch('/api/404?key=query-private')`,
   '/exception': `throw new Error('exception-private')`,
   '/console': `console.error('console-private')`,
+  '/late': `fetch('/release')`,
+  '/crowded': `fetch('/api/500')`,
 };
 
 // The remote adapter runs through a spy, so each call is one the provider would have received.
@@ -49,13 +56,23 @@ async function workspace(t: TestContext) {
   }
 
   const app = { status: 'Ready' };
+  let release: () => void;
   const target = await listen(createServer((req, res) => {
+    if (req.url === '/held') {
+      release = () => res.writeHead(500).end('response-private');
+      return;
+    }
+    if (req.url === '/release') {
+      // Step 2 waits four seconds for its missing target, so this response arrives during it.
+      setTimeout(release, 500);
+      return res.end();
+    }
     const code = /^\/api\/(\d+)/.exec(req.url)?.[1];
     if (code) return res.writeHead(Number(code)).end('response-private');
     res.setHeader('Content-Type', 'text/html');
     res.end(`<label>Item<input oninput="if (this.value === 'Bad') fetch('/api/500')"></label>
       <button onclick="${clicks[req.url] ?? ''}">Load</button><button>Store</button>
-      <output data-testid="status">${app.status}</output>`);
+      <output data-testid="status">${app.status}</output>${loads[req.url] ?? ''}`);
   }));
 
   // Keep traces out of the user's home folder. The server reads it only here.
@@ -119,6 +136,23 @@ for (const [path, evidence] of [
     const edited = { ...plan, steps: plan.steps.with(1, { action: 'click', locator: store }) };
     await post('local-confirm', { plan: edited, token, confirm: true }, 403);
     assert.ok((await post('approve', { plan: edited, reviewed: true })).token);
+  });
+}
+
+for (const [path, reason] of [
+  ['/late', 'to a request that started during navigation'], ['/crowded', 'beyond the 500 listed requests'],
+]) {
+  test('an HTTP 500 response ' + reason + ' still blocks repair', async t => {
+    const { local, calls } = await workspace(t);
+    const { run, repair } = await local(path, missingAfterLoad);
+    assert.equal(run.cause, 'target not found');
+    if (path === '/late') assert.deepEqual(run.requests.filter(({ status }) => status === 500),
+      [{ method: 'GET', path: '/held', step: null, status: 500 }]);
+    else assert.deepEqual([run.requests.length, run.requests.some(({ status }) => status === 500)], [500, false]);
+    assert.equal(run.triage.verdict, 'likely-app-bug');
+    assert.equal(run.triage.evidence.serverErrors, 1);
+    for (const route of ['heal', 'repair']) await repair(route, 409);
+    assert.equal(calls.mock.callCount(), 0);
   });
 }
 
