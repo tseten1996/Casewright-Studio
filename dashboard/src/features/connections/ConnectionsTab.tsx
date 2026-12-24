@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { getJson } from '@/lib/api';
@@ -37,7 +38,7 @@ export function ConnectionsTab() {
   );
 
   return (
-    <div className="rounded-lg border bg-card">
+    <Card className="py-0">
       <Table aria-label="Connections">
         <TableHeader>
           <TableRow>
@@ -62,6 +63,6 @@ export function ConnectionsTab() {
           ))}
         </TableBody>
       </Table>
-    </div>
+    </Card>
   );
 }

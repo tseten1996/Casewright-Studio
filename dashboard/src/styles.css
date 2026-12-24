@@ -16,15 +16,21 @@
   font-display: swap;
 }
 
+/* Keep the theme and chart values in step with :root in web/style.css. */
 :root {
-  --chart-1: #086651;
-  --chart-2: #3459b3;
-  --chart-3: #b45309;
-  --chart-4: #7543ab;
-  --chart-5: #be345a;
+  color-scheme: dark;
+  /* Passed, machine readings and failed. */
+  --chart-1: oklch(76% 0.15 150);
+  --chart-2: oklch(77% 0.12 245);
+  --chart-5: oklch(70% 0.17 25);
+  /* Failure causes step down in lightness. Each is at least 3:1 on a panel. */
+  --chart-cause-1: oklch(90% 0.05 25);
+  --chart-cause-2: oklch(81% 0.1 25);
+  --chart-cause-3: oklch(72% 0.16 25);
+  --chart-cause-4: oklch(63% 0.19 25);
+  --chart-cause-5: oklch(54% 0.18 25);
 }
 
-/* Keep in step with :root in web/style.css. */
 @theme {
   --font-sans: 'Host Grotesk', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
   --font-mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
@@ -32,24 +38,24 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
-  --color-background: #f6f8f7;
-  --color-foreground: #1c2929;
-  --color-card: white;
-  --color-card-foreground: #1c2929;
-  --color-popover: white;
-  --color-popover-foreground: #1c2929;
-  --color-primary: #086651;
-  --color-primary-foreground: white;
-  --color-secondary: #ddefe8;
-  --color-secondary-foreground: #164b3d;
-  --color-muted: #f0f3f2;
-  --color-muted-foreground: #647171;
-  --color-accent: #ddefe8;
-  --color-accent-foreground: #164b3d;
-  --color-border: #dfe5e3;
-  --color-input: #7d8c89;
-  --color-ring: #1f8f76;
-  --color-destructive: #ac253a;
+  --color-background: oklch(17% 0.008 250);
+  --color-foreground: oklch(95% 0.005 250);
+  --color-card: oklch(21% 0.009 250);
+  --color-card-foreground: oklch(95% 0.005 250);
+  --color-popover: oklch(21% 0.009 250);
+  --color-popover-foreground: oklch(95% 0.005 250);
+  --color-primary: oklch(82% 0.15 80);
+  --color-primary-foreground: oklch(18% 0.04 75);
+  --color-secondary: oklch(29% 0.05 245);
+  --color-secondary-foreground: oklch(77% 0.12 245);
+  --color-muted: oklch(31% 0.01 250);
+  --color-muted-foreground: oklch(71% 0.01 250);
+  --color-accent: oklch(31% 0.01 250);
+  --color-accent-foreground: oklch(83% 0.008 250);
+  --color-border: oklch(31% 0.01 250);
+  --color-input: oklch(56% 0.012 250);
+  --color-ring: oklch(82% 0.15 80);
+  --color-destructive: oklch(70% 0.17 25);
 }
 
 @layer base {

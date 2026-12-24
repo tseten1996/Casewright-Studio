@@ -29,6 +29,40 @@ async function openSeeded(page, name, { evals: rows = evals, activity: data = ac
   return page.getByRole('tabpanel', { name });
 }
 
+/** The computed value of a color variable on the open page. */
+function token(page, name) {
+  return page.evaluate(name => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(${name})`;
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  }, name);
+}
+
+/** Contrast between two opaque computed colors. */
+function contrast(page, ...colors) {
+  return page.evaluate(colors => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('Canvas unavailable');
+    const [light, dark] = colors.map(color => {
+      // Chromium returns oklch() as written, so let the canvas convert it to sRGB.
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => {
+        const channel = value / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }).sort((a, b) => b - a);
+    return (light + 0.05) / (dark + 0.05);
+  }, colors);
+}
+
+const style = (locator, property) => locator.evaluate((element, property) => getComputedStyle(element)[property], property);
+
 test('dashboard tabs are accessible, local and CSP compliant', async ({ page, baseURL }) => {
   const external = [];
   await page.route('**/*', route => {
@@ -261,24 +295,17 @@ test('Evals ticks show dates, or times within one day, with full tooltips', asyn
 });
 
 test('dashboard series use the pass, failure and neutral colors', async ({ page }) => {
-  const token = name => page.evaluate(name => {
-    const probe = document.body.appendChild(document.createElement('i'));
-    probe.style.color = `var(${name})`;
-    const { color } = getComputedStyle(probe);
-    probe.remove();
-    return color;
-  }, name);
   const panel = await openSeeded(page, 'Evals');
-  await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  await expect(panel.locator('[name="unknown"]').first()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await page.getByRole('tab', { name: 'Activity' }).click();
-  const [passed, failed] = [await token('--chart-1'), await token('--chart-5')];
+  const [passed, failed] = [await token(page, '--chart-1'), await token(page, '--chart-5')];
   const paths = name => page.getByRole('group', { name }).locator('.recharts-bar-rectangle path');
   await expect(paths('Daily runs in UTC')).toHaveCount(3);
   expect(await paths('Daily runs in UTC').evaluateAll(bars => bars.map(bar => getComputedStyle(bar).fill)))
     .toEqual([passed, passed, failed]);
   await expect(paths('Top failure causes')).toHaveCSS('fill', failed);
   await expect(paths('Retained verdicts').first()).toHaveCSS('fill', passed);
-  await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token('--color-muted-foreground'));
+  await expect(paths('Retained verdicts').last()).toHaveCSS('fill', await token(page, '--color-muted-foreground'));
   await expect(page.getByText('Failed 1', { exact: true }).locator('[aria-hidden]')).toHaveCSS('background-color', failed);
 });
 
@@ -341,14 +368,65 @@ test('keyboard focus is visible on charts and the tab panel', async ({ page }) =
   const panel = await openSeeded(page, 'Evals');
   const surface = panel.locator('svg.recharts-surface').first();
   await expect(surface).toBeVisible();
+  const ring = await token(page, '--color-ring');
+  for (const surface of ['--color-background', '--color-card'])
+    expect(await contrast(page, ring, await token(page, surface)), surface).toBeGreaterThanOrEqual(3);
   for (const target of [panel, panel.getByRole('combobox'), surface]) {
     await page.keyboard.press('Tab');
     await expect(target).toBeFocused();
     await expect(target).toHaveCSS('outline-style', 'solid');
     await expect(target).toHaveCSS('outline-width', '2px');
-    // #1f8f76 is 4:1 on the white card and 3.8:1 on the page background.
-    await expect(target).toHaveCSS('outline-color', 'rgb(31, 143, 118)');
+    await expect(target).toHaveCSS('outline-color', ring);
   }
+});
+
+test('Dashboard shares the Studio theme', async ({ page }) => {
+  await page.goto('/');
+  const studio = {};
+  for (const name of ['--ground', '--panel', '--ink', '--line', '--focus']) studio[name] = await token(page, name);
+  await page.goto('/dashboard');
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'dark');
+  await expect(page.locator('body')).toHaveCSS('background-color', studio['--ground']);
+  await expect(page.locator('body')).toHaveCSS('color', studio['--ink']);
+  const panel = page.locator('[data-slot="card"]');
+  await expect(panel).toHaveCSS('background-color', studio['--panel']);
+  await expect(panel).toHaveCSS('border-top-color', studio['--line']);
+  await expect(panel).toHaveCSS('border-top-left-radius', '10px');
+  expect(await token(page, '--color-ring')).toBe(studio['--focus']);
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCSS('font-weight', '500');
+  const back = page.getByRole('link', { name: 'Back to Studio' });
+  await expect(back).toHaveCSS('color', studio['--ink']);
+  await expect(back).toHaveCSS('text-decoration-line', 'underline');
+  await back.hover();
+  await expect(back).toHaveCSS('color', await token(page, '--color-primary'));
+});
+
+test('the system color scheme does not change the dashboard', async ({ page }) => {
+  await page.route('/api/dashboard/connections', route => route.fulfill({ json: { connections:
+    ['configured', 'not-configured', 'unavailable'].map(status =>
+      ({ id: status, label: status, status, reason: 'Synthetic', setup: 'None', envVars: [] })) } }));
+  const colors = [];
+  for (const colorScheme of /** @type {const} */ (['light', 'dark'])) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto('/dashboard');
+    await expect(page.locator('[data-slot="badge"]')).toHaveCount(3);
+    colors.push(await page.locator('[data-slot="tabs-trigger"], [data-slot="badge"], [data-slot="card"]')
+      .evaluateAll(elements => elements.map(element => {
+        const { color, backgroundColor, borderTopColor } = getComputedStyle(element);
+        return [color, backgroundColor, borderTopColor];
+      })));
+  }
+  expect(colors[0]).toHaveLength(7);
+  expect(colors[1]).toEqual(colors[0]);
+  const badge = name => page.locator('[data-slot="badge"]').filter({ hasText: name });
+  await expect(badge(/^Configured/)).toHaveCSS('color', await token(page, '--chart-2'));
+  await expect(badge('Unavailable')).toHaveCSS('color', await token(page, '--chart-5'));
+  await expect(badge('Not configured')).toHaveCSS('color', await token(page, '--color-foreground'));
+  const selected = page.getByRole('tab', { selected: true });
+  await expect(selected).toHaveCSS('color', await token(page, '--color-foreground'));
+  expect(await contrast(page, await style(selected, 'borderTopColor'), await token(page, '--color-card')))
+    .toBeGreaterThanOrEqual(3);
 });
 
 test.describe('request states', () => {
