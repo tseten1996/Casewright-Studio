@@ -70,9 +70,26 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
     }
     await expect(page).toHaveURL('/dashboard');
   }
+  const fonts = await page.evaluate(() => Promise.all(['Host Grotesk', 'Atkinson Hyperlegible Mono']
+    .map(async family => (await document.fonts.load('16px "' + family + '"')).map(face => face.status))));
+  expect(fonts).toEqual([['loaded'], ['loaded']]);
+  await expect(page.locator('body')).toHaveCSS('font-family', /^"?Host Grotesk"?, Inter,/);
   expect(await page.evaluate(() => window['violations'])).toEqual([]);
   expect(external).toEqual([]);
   expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id)).toEqual([]);
+});
+
+test('dashboard renders on fallback fonts when the font files fail to load', async ({ page }) => {
+  const aborted = new Set();
+  await page.route('**/fonts/*.woff2', route => {
+    aborted.add(new URL(route.request().url()).pathname);
+    return route.abort();
+  });
+  await page.goto('/dashboard');
+  const panel = page.getByRole('tabpanel', { name: 'Connections' });
+  await expect(panel.getByRole('row')).toHaveCount(11);
+  await expect(panel.locator('code').first()).toHaveCSS('font-family', /^"?Atkinson Hyperlegible Mono"?, ui-monospace,/);
+  await expect.poll(() => [...aborted].sort()).toEqual(['/fonts/atkinson-hyperlegible-mono.woff2', '/fonts/host-grotesk.woff2']);
 });
 
 test('opening Dashboard preserves the unsaved Studio editor', async ({ page }) => {

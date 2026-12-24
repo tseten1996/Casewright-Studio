@@ -174,3 +174,25 @@ test('editing an approved plan withdraws export and execution', async ({ page })
   await expect(page.locator('#export')).toBeHidden();
   for (const control of gated) await expect(page.locator(control)).toBeDisabled();
 });
+
+test('the workspace loads and uses the bundled fonts', async ({ page }) => {
+  const statuses = await page.evaluate(() => Promise.all(['Host Grotesk', 'Atkinson Hyperlegible Mono']
+    .map(async family => (await document.fonts.load('16px "' + family + '"')).map(face => face.status))));
+  expect(statuses).toEqual([['loaded'], ['loaded']]);
+  await expect(page.locator('body')).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
+  await expect(page.locator('#preview')).toHaveCSS('font-family', /^"Atkinson Hyperlegible Mono", ui-monospace,/);
+});
+
+test('approval works on fallback fonts when the font files fail to load', async ({ page }) => {
+  const aborted = new Set();
+  await page.route('**/fonts/*.woff2', route => {
+    aborted.add(new URL(route.request().url()).pathname);
+    return route.abort();
+  });
+  await page.reload();
+  await expect(page.locator('#preview')).toContainText('toHaveCount');
+  await expect(page.locator('#export')).toBeHidden();
+  await approve(page);
+  await expect(page.locator('#export')).toBeVisible();
+  await expect.poll(() => [...aborted].sort()).toEqual(['/fonts/atkinson-hyperlegible-mono.woff2', '/fonts/host-grotesk.woff2']);
+});

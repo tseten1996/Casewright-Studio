@@ -101,7 +101,19 @@ Run `npm ci` and `npm run build`. The dashboard has its own TypeScript project,
 checked by `npm run typecheck`. esbuild bundles React, the shadcn/ui tabs and
 cards, and the Recharts helpers into a single production module. Tailwind v4
 compiles local styles to CSS. The HTML references only these two same-origin
-files. The system font stack needs no downloads.
+files.
+
+Studio serves two bundled Latin variable fonts from its own loopback server, so
+neither page downloads fonts from the internet:
+
+| File in `web/fonts/` | Use | Source package | License |
+| --- | --- | --- | --- |
+| `host-grotesk.woff2` | Reading text | `@fontsource-variable/host-grotesk` 5.3.1 | SIL Open Font License 1.1, `host-grotesk-LICENSE.txt` |
+| `atkinson-hyperlegible-mono.woff2` | Code | `@fontsource-variable/atkinson-hyperlegible-mono` 5.3.1 | SIL Open Font License 1.1, `atkinson-hyperlegible-mono-LICENSE.txt` |
+
+The build and desktop packages include the fonts and their license files. If a
+font cannot load, both pages use the system fonts. Characters outside the Latin
+files also use the system fonts.
 
 The shell and both assets inherit the default Studio policy unchanged:
 
