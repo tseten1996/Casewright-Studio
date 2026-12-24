@@ -57,28 +57,56 @@ default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; 
 ## Interface rules
 
 Match the existing interface. Reuse its variables, classes and components before adding
-new ones.
+new ones. The workspace structure, themes, shared token file and syntax tokens below are the
+target for the workbench redesign. Do not extend the card layout they replace.
 
-- **Tokens:** use the `:root` variables in `web/style.css` and the theme tokens in
-  `dashboard/src/styles.css`. Change both files together so shared values stay in step.
-- **Palette:** pale ink on three graphite surfaces: `--ground` for the page, `--panel` for
-  cards and dialogs, and `--deep` for fields and code.
+- **Tokens:** the target is one shared token file used by both frontends. Until that file
+  lands, use the `:root` variables in `web/style.css` and the theme tokens in
+  `dashboard/src/styles.css`, and change both files together so shared values stay in step.
+- **Themes:** Dark IDE is the default. Crisp Daylight is an explicit choice. Both remap the
+  same semantic tokens, so components never name a theme. The operating system preference
+  does not choose the theme.
+- **Palette:** Dark IDE sets pale ink on three graphite surfaces: `--ground` for the page,
+  `--panel` for panes and dialogs, and `--deep` for fields and code. Crisp Daylight gives the
+  same three roles their own light values.
 - **Signals:** amber marks people: actions, focus and approval. Cool blue marks machines:
   connection, recording, runs in progress and readings. Use green and crimson only for
   outcomes, errors, destructive text and diffs.
+- **Syntax colors:** code may use a separate syntax token group. Syntax tokens must never
+  signal status, and outcome tokens must never color syntax.
 - **Type:** Host Grotesk for reading and controls. Atkinson Hyperlegible Mono for measured
   values and code. Both fonts are bundled in `web/fonts/` with their licenses. Do not load
   fonts from another origin.
-- **Shape:** 10px radius (`--radius-lg`) for panels and 6px (`--radius-md`) for controls.
+- **Shape:** square, edge-to-edge panes. 10px radius (`--radius-lg`) for dialogs and other
+  floating panels, and 6px (`--radius-md`) for controls.
   Give form fields the control border, `--control` or `--color-input`, which keeps at least
   3:1 contrast on a panel.
-- **Workspace structure:** keep the `.layout` grid of cards and native `<dialog>` modals.
+- **Workspace structure:** a full-bleed workbench with one compact bar, a collapsible left
+  rail, and edge-to-edge panes divided by 1px hairlines. Do not nest pane cards or round
+  them. Keep native `<dialog>` modals.
 - **Dashboard components:** compose from `dashboard/src/components/ui/`.
-- **Decoration:** separate panels with 1px hairline borders. Add no shadows, gradients,
-  glows, textures or emoji.
+- **Logo:** the mark is drawn inline in `web/index.html` and `dashboard/src/components/Logo.tsx`
+  with `currentColor` and theme variables, and with fixed colors in `web/favicon.svg`. Keep
+  the path data identical in all three.
+- **Decoration:** separate panes with 1px hairline borders. Add no gradients, glows, glass,
+  textures, decorative shadows, side-stripe accents on rounded boxes, eyebrow labels or emoji
+  icons.
 - **Motion:** limit it to short state transitions, and honor `prefers-reduced-motion`.
 - **Copy:** name the action or state plainly. Leave out filler, slogans and hype.
 - **Dependencies:** do not add a UI library when existing code or the platform will do.
+
+### Impeccable standards
+
+Studio and Dashboard are Operate surfaces in the terms of the Impeccable design skill: people
+are in the middle of a task, so familiar patterns, density and consistency come first. The
+skill is optional guidance for authors, not a project dependency.
+
+- **Distill:** give each view one primary action. Disclose secondary options progressively.
+- **Layout:** group related items by proximity and alignment before adding a container.
+- **Colorize:** compose each theme on its own surfaces and check its contrast. Do not invert
+  one theme to get the other.
+- **Polish:** complete the hover, focus, active, disabled, loading, empty and error states
+  that apply, and check narrow widths.
 
 ### Accessibility
 
