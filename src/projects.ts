@@ -1,3 +1,4 @@
+import { knowledgeIndex, type KnowledgeRow } from './knowledge-index.js';
 import { metricsStore, metricsTables } from './metrics-store.js';
 import { memoryTables, sqliteMemoryStore } from './sqlite-memory-store.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -129,6 +130,22 @@ function decodeKnowledge(content) {
   return { plan: knowledgePlan(plan), summary: workflowSummary(summary), spec, expectedOutcome, issue, runs };
 }
 
+function workflowWords({ title, steps }: Plan, summary: string) {
+  const fields = [title, summary];
+  for (const step of steps) {
+    fields.push(step.locator?.name ?? step.path);
+    if (step.action === 'text') fields.push(step.value);
+  }
+  return keywords(fields.join(' '));
+}
+
+function currentWorkflow({ id, version, title, content }: KnowledgeRow) {
+  checkWorkflowRef(id, version);
+  const { plan, summary } = decodeKnowledge(content);
+  if (plan.title !== title) fail('Workflow title does not match its plan.');
+  return { plan, words: workflowWords(plan, summary) };
+}
+
 const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
 
 // Use a separate connection so agent reads cannot initialize or migrate Studio storage.
@@ -203,6 +220,8 @@ export function openProjects(file = defaultFile) {
     db.close();
     throw error;
   }
+
+  const index = knowledgeIndex(db);
 
   const history = {
     record(provider, kind, proposal, accepted, digest) {
@@ -426,27 +445,18 @@ export function openProjects(file = defaultFile) {
     const candidates = [];
     let skipped = 0;
     if (!terms.size) return { candidates, skipped };
-    const rows = db.prepare(`SELECT id, version, title, content FROM knowledge AS k
-      WHERE version = (SELECT max(version) FROM knowledge WHERE id = k.id)
-      ORDER BY rowid DESC`);
-    for (const { id, version, title, content } of rows.iterate()) {
-      let plan, summary;
+    for (const row of index.candidates(terms)) {
+      let workflow;
       try {
-        checkWorkflowRef(id, version);
-        ({ plan, summary } = decodeKnowledge(content));
-        if (plan.title !== title) fail('Workflow title does not match its plan.');
+        workflow = currentWorkflow(row);
       } catch {
         // Never return untrusted metadata or stored code for an invalid entry.
         skipped++;
         continue;
       }
-      const fields = [title, summary];
-      for (const step of plan.steps) {
-        fields.push(step.locator?.name ?? step.path);
-        if (step.action === 'text') fields.push(step.value);
-      }
-      const score = terms.intersection(keywords(fields.join(' '))).size;
-      if (score) candidates.push({ score, plan, entry: { id, version, title } });
+      const { id, version, title } = row;
+      const score = terms.intersection(workflow.words).size;
+      if (score) candidates.push({ score, plan: workflow.plan, entry: { id, version, title } });
     }
     return { candidates: candidates.sort((a, b) => b.score - a.score), skipped };
   }
@@ -459,8 +469,9 @@ export function openProjects(file = defaultFile) {
       revision: specRevision(code),
       code,
     };
+    const text = workflowSummary(summary);
     const content = JSON.stringify({
-      plan, summary: workflowSummary(summary), expectedOutcome: expectedOutcome(plan), spec, runs, issue,
+      plan, summary: text, expectedOutcome: expectedOutcome(plan), spec, runs, issue,
     });
     const create = id === undefined;
     if (create) id = randomUUID();
@@ -468,9 +479,11 @@ export function openProjects(file = defaultFile) {
     // Allocate the next version and append it in one SQLite write.
     const saved = db.prepare(`INSERT INTO knowledge (id, version, title, content)
       SELECT ?, coalesce(max(version), 0) + 1, ?, ? FROM knowledge WHERE id = ?
-      HAVING ? OR count(*) > 0 RETURNING id, version`).get(id, plan.title, content, id, Number(create));
+      HAVING ? OR count(*) > 0 RETURNING id, version`)
+      .get(id, plan.title, content, id, Number(create)) as { id: string, version: number };
     if (!saved) fail('Workflow not found.', 404);
-    return saved as { id: string, version: number };
+    index.add([{ ...saved, words: workflowWords(plan, text) }]);
+    return saved;
   }
 
   function updateRuns({ id, version }, runs) {
