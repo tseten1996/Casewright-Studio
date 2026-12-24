@@ -776,7 +776,7 @@ export function makeServer(
             ? await (evalRunners.local ?? runLocal)(plan, target, signal, undefined, undefined, viewport)
             : await (evalRunners.demo ?? runDemo)(plan, base, data.faulty === true, undefined, 'chromium', viewport);
           const { passed, failedStep, cause, durationMs, requests } = result;
-          if (data.faulty !== true && !signal.aborted) await rememberRun(plan, result);
+          if ((local || data.faulty !== true) && !signal.aborted) await rememberRun(plan, result);
           return { passed, failedStep: failedStep > 0 ? failedStep : undefined, cause, durationMs, requests };
         };
         running = true;

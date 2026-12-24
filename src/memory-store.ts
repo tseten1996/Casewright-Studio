@@ -36,13 +36,23 @@ export function locatorKey(locator: PlanLocator): string {
   return createHash('sha256').update(JSON.stringify(validateLocator(locator))).digest('hex');
 }
 
+// Count a locator once per run. Any failure outweighs its passes.
+function oncePerLocator(outcomes: LocatorOutcome[]): LocatorOutcome[] {
+  const merged = new Map<string, LocatorOutcome>();
+  for (const { locator, passed } of outcomes) {
+    const key = locatorKey(locator);
+    merged.set(key, { locator, passed: passed && merged.get(key)?.passed !== false });
+  }
+  return [...merged.values()];
+}
+
 const route: z.ZodType<string> = z.unknown().transform(routeKey);
 const locator: z.ZodType<PlanLocator> = z.unknown().transform(safeLocator);
 const count = z.int().nonnegative();
 const timestamp = z.iso.datetime({ precision: 3 });
 
 export const outcomesInput = z.strictObject({
-  route, outcomes: z.array(z.strictObject({ locator, passed: z.boolean() })),
+  route, outcomes: z.array(z.strictObject({ locator, passed: z.boolean() })).transform(oncePerLocator),
 });
 export const repairInput = z.strictObject({ route, before: locator, after: locator });
 export const healthQuery = z.strictObject({
@@ -50,9 +60,15 @@ export const healthQuery = z.strictObject({
 });
 export const repairQuery = z.strictObject({ route, before: locator });
 
+// Each flip starts a new streak, and the last streak matches the last result.
+function possibleHistory({ passes, failures, flips, lastPassed }: LocatorHealth) {
+  const [same, other] = lastPassed ? [passes, failures] : [failures, passes];
+  return (flips === 0) === (other === 0) && same > Math.floor(flips / 2) && other >= Math.ceil(flips / 2);
+}
+
 export const locatorHealth = z.strictObject({
   route, locator, passes: count, failures: count, flips: count, lastPassed: z.boolean(), updated: timestamp,
-}).refine(row => (row.lastPassed ? row.passes : row.failures) > 0 && row.flips < row.passes + row.failures);
+}).refine(possibleHistory);
 export const approvedRepair = repairInput.extend({ approvals: count.min(1), approved: timestamp });
 
 const missingTargets = ['target not found', 'target not unique'];
@@ -65,11 +81,8 @@ export function runOutcomes(
   if (!passed && !(Number.isInteger(failedStep) && failedStep >= 1 && failedStep <= steps.length)) return [];
   const missed = !passed && missingTargets.includes(cause);
   const reached = passed ? steps : steps.slice(0, missed ? failedStep : failedStep - 1);
-  const outcomes = new Map<string, LocatorOutcome>();
-  for (const [index, { action, locator }] of reached.entries()) {
-    if (!locator || absenceChecks.includes(action)) continue;
-    // The failed step is always last, so a later result can only turn a pass into a failure.
-    outcomes.set(locatorKey(locator), { locator, passed: !missed || index !== failedStep - 1 });
-  }
-  return [...outcomes.values()];
+  // Only the last step reached can be the one that missed its target.
+  return oncePerLocator(reached.flatMap(({ action, locator }, index) =>
+    locator && !absenceChecks.includes(action)
+      ? [{ locator, passed: !missed || index !== reached.length - 1 }] : []));
 }

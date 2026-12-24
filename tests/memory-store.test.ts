@@ -134,6 +134,19 @@ test('routes keep separate counts and queries filter by route, locator and limit
   await assert.rejects(store.locatorHealth({ limit: 0 }));
 });
 
+for (const results of [[true, true], [true, false], [false, true]]) {
+  test(`one run counts a locator once when its outcomes are ${results.join(' then ')}`, async t => {
+    const store = memory(t);
+    const reordered: PlanLocator = { name: 'Save', role: 'button', by: 'role' };
+    await store.recordOutcomes({ route, outcomes: [
+      { locator: save, passed: results[0] }, { locator: reordered, passed: results[1] },
+    ] });
+    const [{ passes, failures, flips }] = await store.locatorHealth({});
+    const passed = !results.includes(false);
+    assert.deepEqual({ passes, failures, flips }, { passes: Number(passed), failures: Number(!passed), flips: 0 });
+  });
+}
+
 test('approved repairs match the route and the original locator', async t => {
   const store = memory(t);
   await store.recordApprovedRepair({ route, before: save, after: item });
@@ -186,15 +199,36 @@ for (const [column, value] of [
   });
 }
 
-test('a tampered count starts over on the next result', async t => {
-  const file = databaseFile(t);
-  const { memory, close } = openProjects(file);
-  t.after(close);
-  await record(memory, save, true, false);
-  edit(file, 'UPDATE locator_memory SET flips = 9');
-  await record(memory, save, true);
-  const [{ passes, failures, flips }] = await memory.locatorHealth({});
-  assert.deepEqual({ passes, failures, flips }, { passes: 1, failures: 0, flips: 0 });
+for (const [passes, failures, flips, lastPassed] of [
+  [2, 0, 1, 1], [0, 2, 1, 0], [1, 1, 0, 1], [3, 1, 3, 1], [1, 3, 3, 0], [2, 1, 2, 0], [1, 2, 2, 1],
+]) {
+  const counts = `passes = ${passes}, failures = ${failures}, flips = ${flips}, last_passed = ${lastPassed}`;
+  test(`an impossible history (${counts}) is omitted and starts over on the next result`, async t => {
+    const file = databaseFile(t);
+    const { memory, close } = openProjects(file);
+    t.after(close);
+    await record(memory, item, true);
+    await record(memory, save, true);
+    edit(file, `UPDATE locator_memory SET ${counts} WHERE id = 2`);
+    assert.deepEqual((await memory.locatorHealth({ limit: 1 })).map(row => row.locator), [item]);
+    await record(memory, save, true);
+    const [health] = await memory.locatorHealth({ locators: [save] });
+    assert.deepEqual([health.passes, health.failures, health.flips], [1, 0, 0]);
+  });
+}
+
+test('every sequence of results stays readable with exact counts', async t => {
+  const store = memory(t);
+  for (let bits = 0; bits < 32; bits++) {
+    const results = Array.from({ length: 5 }, (_, index) => Boolean(bits >> index & 1));
+    const locator: PlanLocator = { by: 'text', name: 'Sequence ' + bits };
+    await record(store, locator, ...results);
+    const [{ passes, failures, flips, lastPassed }] = await store.locatorHealth({ locators: [locator] });
+    assert.deepEqual([passes, failures, flips, lastPassed], [
+      results.filter(Boolean).length, results.filter(passed => !passed).length,
+      results.filter((passed, index) => index > 0 && passed !== results[index - 1]).length, results[4],
+    ]);
+  }
 });
 
 for (const [column, value] of [

@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import type { PlanLocator } from '../src/plan.js';
 import { openProjects } from '../src/projects.js';
+import type { runLocal } from '../src/local-runner.js';
 import type { runDemo } from '../src/runner.js';
 import { makeServer } from '../src/server.js';
 
@@ -24,14 +25,15 @@ async function listen(t: TestContext, server: Server) {
   return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
 }
 
-type Runners = { demo?: (...args: unknown[]) => Promise<object>; compare?: Parameters<typeof makeServer>[2]; target?: string };
+type Runner = (...args: unknown[]) => Promise<object>;
+type Runners = { demo?: Runner; local?: Runner; compare?: Parameters<typeof makeServer>[2]; target?: string };
 
-async function workspace(t: TestContext, { demo, compare, target = '' }: Runners = {}) {
+async function workspace(t: TestContext, { demo, local, compare, target = '' }: Runners = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'casewright-memory-'));
   const file = join(folder, 'projects.sqlite');
   const projects = openProjects(file);
   const origin = await listen(t, makeServer(file, target, compare, undefined, undefined, undefined,
-    { demo: demo as typeof runDemo }));
+    { demo: demo as typeof runDemo, local: local as typeof runLocal }));
   t.after(() => {
     projects.close();
     rmSync(folder, { recursive: true, force: true });
@@ -89,6 +91,15 @@ test('faulty evals and cancelled attempts add nothing', async t => {
   finish.resolve();
   assert.equal((await running).report.cancelled, true);
   assert.deepEqual(await health(), [{ route: '/demo', name: 'Drivers', passes: 1, failures: 0, flips: 0 }]);
+});
+
+test('a faulty flag on a local eval does not skip its results, because local runs have no faulty build', async t => {
+  const target = 'http://127.0.0.1:4321';
+  const { post, approved, health } = await workspace(t, { target, local: async () => passing });
+  const body = { ...await approved({ ...plan, url: target }), target: 'local', confirm: true, faulty: true, k: 1 };
+  const { confirmation } = await post('local-confirm', body);
+  assert.equal((await post('eval', { ...body, confirmation })).report.passes, 1);
+  assert.deepEqual(await health(), [{ route: target, name: 'Drivers', passes: 1, failures: 0, flips: 0 }]);
 });
 
 test('a comparison records the healthy build only', async t => {
