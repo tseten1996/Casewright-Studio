@@ -59,8 +59,10 @@ test('repair totals omit proposals and unrecognized dimensions', t => {
   t.after(projects.close);
   const id = projects.history.record('mock', 'repair', { text: 'private' }, true, planDigest);
   projects.history.decide(id, 'added');
+  projects.history.record('memory', 'repair', { choice: 0 }, true, planDigest);
   projects.history.record('private', 'repair', null, false, null);
-  assert.deepEqual(projects.metrics.repairSummary(), { total: 1, groups: [
+  assert.deepEqual(projects.metrics.repairSummary(), { total: 2, groups: [
+    { kind: 'repair', provider: 'memory', accepted: true, decision: 'pending', count: 1 },
     { kind: 'repair', provider: 'mock', accepted: true, decision: 'added', count: 1 },
   ] });
 });

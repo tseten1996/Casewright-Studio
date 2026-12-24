@@ -175,6 +175,9 @@ test('local runs count data rows and only an approved, unedited repair is rememb
   const dismissed = await heal();
   await decide(dismissed.recordId, 'discarded');
   await approve(dismissed);
+  assert.deepEqual(await approvals(), []);
+  // Restore the dismissed candidate so later suggestions can use it again.
+  await decide(dismissed.recordId, 'added');
   const edited = await heal();
   await decide(edited.recordId, 'added');
   await approve({ ...edited, plan: { ...edited.plan, title: 'Edited' } });

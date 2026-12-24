@@ -38,9 +38,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { type Plan, type PlanLocator, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
+import { type Plan, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
 import { runOutcomes, type MemoryStore } from './memory-store.js';
+import { approvedChoice, limitCandidates, sessionRejections, type RepairDraft } from './repair-memory.js';
+import type { Proposal, ProposalProvider } from './proposal.js';
 import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './eval.js';
 import { runDemo } from './runner.js';
 
@@ -77,6 +79,8 @@ async function readBody(req: http.IncomingMessage) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) fail('Send a JSON object.');
   return data;
 }
+
+const allRejected = { status: 'unavailable', reason: 'Every candidate was already rejected.' };
 
 type SaveReview = {
   target: Awaited<ReturnType<typeof destination>>, confirmation: string, binding: string,
@@ -164,7 +168,8 @@ export function makeServer(
   const adapters = listAdapters();
   const repairs = new Map();
   // Repair drafts by proposal record, held until a human approves the exact plan.
-  const repairDrafts = new Map<string, { route: string; before: PlanLocator; after: PlanLocator }>();
+  const repairDrafts = new Map<string, RepairDraft>();
+  const rejections = sessionRejections();
   const deliveries = new Map<string, { proofId: string; destination: string; digest: string }>();
   async function summaryText(proofId: string) {
     const stream = await proofs.read(proofId, 'summary.md');
@@ -228,24 +233,46 @@ export function makeServer(
   function trackRepair(plan: Plan, stepIndex: number, draft: { recordId?: string; plan?: Plan }) {
     if (!draft.recordId || !draft.plan) return;
     if (repairDrafts.size >= 64) repairDrafts.delete(repairDrafts.keys().next().value);
-    repairDrafts.set(draft.recordId, {
+    const repair = {
       route: plan.url, before: plan.steps[stepIndex].locator, after: draft.plan.steps[stepIndex].locator,
-    });
+    };
+    repairDrafts.set(draft.recordId, repair);
+    rejections.track(draft.recordId, repair);
+  }
+
+  // Both repair routes choose their provider here, after their approval and consent checks.
+  // Returns nothing when the reviewer rejected every candidate.
+  async function repairOptions(plan: Plan, stepIndex: number, candidates, provider: ProposalProvider, providerId: string) {
+    const step = plan.steps[stepIndex];
+    const failed = { route: plan.url, before: step.locator };
+    const remaining = rejections.remaining(failed, candidates);
+    if (!remaining.length) return;
+    let choice: number;
+    try {
+      projects ??= openProjects(projectFile);
+      // An approved locator is evidence for an action, never for changing an assertion.
+      if (!isAssertion(step)) choice = await approvedChoice(projects.memory, failed, candidates, remaining);
+    } catch {
+      // Memory is optional. Ask the provider when it cannot be read.
+    }
+    if (choice === undefined) return { provider: limitCandidates(provider, remaining), record: recorder(providerId) };
+    return { provider: { propose: async () => ({ choice }) }, record: recorder('memory') };
   }
 
   const agentProvider = process.env.CASEWRIGHT_AGENT_PROVIDER === 'openai' ? 'openai' : 'mock';
   const agentKey = process.env.OPENAI_API_KEY?.trim();
   async function agentOptions(data) {
-    if (agentProvider === 'mock') return { record: recordProposal };
+    if (agentProvider === 'mock') return { record: recorder(agentProvider) };
     if (data.consent !== true || data.agentProvider !== 'openai')
       fail('Review the OpenAI agent request first.', 403);
     if (!agentKey) fail('Set OPENAI_API_KEY to use the OpenAI agent.');
     const { openAIProvider } = await import('./openai-provider.js');
-    return { provider: openAIProvider(agentKey), record: recordProposal };
+    return { provider: openAIProvider(agentKey), record: recorder(agentProvider) };
   }
 
-  function recordProposal(kind: string, proposal: import('./proposal.js').Proposal | null, accepted: boolean, draft?: object) {
-    return history().record(agentProvider, kind, proposal, accepted, draft && hash(draft));
+  function recorder(provider: string) {
+    return (kind: string, proposal: Proposal | null, accepted: boolean, draft?: object): string =>
+      history().record(provider, kind, proposal, accepted, draft && hash(draft));
   }
   const server = http.createServer(async (req, res) => {
     const address = server.address() as import('node:net').AddressInfo;
@@ -337,7 +364,10 @@ export function makeServer(
       if (path === '/api/agent-history/delete' || path === '/api/agent-history/decision') {
         if (typeof data.id !== 'string') fail('Choose a proposal.');
         if (path.endsWith('/delete')) history().delete(data.id);
-        else history().decide(data.id, data.decision);
+        else {
+          history().decide(data.id, data.decision);
+          rejections.decide(data.id, data.decision);
+        }
         return send({ ok: true });
       }
       if (path === '/api/proposals') {
@@ -649,8 +679,9 @@ export function makeServer(
         if (blocked) return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
         const token = randomUUID();
         const digest = hash(plan);
-        const repaired = typeof data.recordId === 'string' && history().approve(data.recordId, digest)
-          ? repairDrafts.get(data.recordId) : undefined;
+        const proposalApproved = typeof data.recordId === 'string' && history().approve(data.recordId, digest);
+        if (proposalApproved) rejections.approve(data.recordId);
+        const repaired = proposalApproved ? repairDrafts.get(data.recordId) : undefined;
         const approval: Approval = { plan, digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
         if (guard) approval.guard = {
           baselineDigest: baseline.digest, reportDigest: guard.digest,
@@ -915,12 +946,11 @@ export function makeServer(
           const stream = await traces.download(data.trace).catch(() => undefined);
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
+          const options = await repairOptions(plan, repair.stepIndex, pair.candidates, provider, adapter.id);
+          if (!options) return send(allRejected);
           const draft = await proposeHeal({
             plan, failedStep: repair.stepIndex + 1, cause: 'target not found', candidates: pair.candidates,
-          }, provider, controller.signal, {
-            record: (kind, proposal, accepted, draft) =>
-              history().record(adapter.id, kind, proposal, accepted, draft && hash(draft)),
-          });
+          }, options.provider, controller.signal, { record: options.record });
           if (draft.status === 'draft') trackRepair(plan, repair.stepIndex, draft);
           return send(draft);
         } finally {
@@ -937,8 +967,11 @@ export function makeServer(
           const stream = await traces.download(data.trace).catch(() => undefined);
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
+          const { provider = mockProvider({ choice: 0 }) } = await agentOptions(data);
+          const options = await repairOptions(plan, repair.stepIndex, pair.candidates, provider, agentProvider);
+          if (!options) return send(allRejected);
           const { proposeRepair } = await import('./agent.js');
-          const draft = await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, await agentOptions(data));
+          const draft = await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, options);
           trackRepair(plan, repair.stepIndex, draft);
           return send(draft);
         } finally {
