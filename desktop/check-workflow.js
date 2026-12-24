@@ -9,6 +9,9 @@ try {
   const page = await browser.newPage();
   await page.goto(origin);
   await expect(page.locator('#steps li')).toHaveCount(5);
+  const fonts = await page.evaluate(() => Promise.all(['Host Grotesk', 'Atkinson Hyperlegible Mono']
+    .map(async family => (await document.fonts.load('16px "' + family + '"')).map(face => face.status))));
+  expect(fonts).toEqual([['loaded'], ['loaded']]);
   await expect(page.locator('#good')).toBeDisabled();
   await expect(page.locator('#export')).toBeHidden();
   await page.locator('#approve').click();
