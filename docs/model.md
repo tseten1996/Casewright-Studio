@@ -109,6 +109,12 @@ Keep credentials in the server environment. For each remote repair, Studio asks 
 
 Studio checks the approval and trace, validates the choice and shows the failed step’s before and after locators. **Dismiss** leaves the plan unchanged. **Load repair as draft** replaces only that locator and clears approval. Review and approve the draft before exporting or running it. Studio never applies a suggestion or reruns the plan automatically.
 
+### Likely app bugs
+
+When a local run points to a [likely app bug](runner.md#app-bug-or-broken-locator), `POST /api/heal` and `POST /api/repair` return HTTP 409 with the explanation. Studio refuses before it checks earlier repairs or creates a provider, so nothing is sent and an approved repair is not reused. The plan and its approval stay unchanged.
+
+The rules use only error counts, step numbers and local history, so they can be wrong. If the locator really changed, edit it yourself and approve the new version. A new run without app errors makes repair available again.
+
 ### Rejected and approved repairs
 
 Both repair routes check your earlier decisions before calling a provider. The approval, adapter and consent checks still come first, so a remote adapter needs consent even when Studio can answer locally.

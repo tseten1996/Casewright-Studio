@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveRowSteps, validatePlan } from './plan.js';
 import { configuredSecrets, sensitive, traceSkipReason } from './sensitive.js';
+import type { AppError } from './triage.js';
 
 // Never derive the allowlist from a plan, recording or browser request.
 export function localOrigin(value: string, studio?: string) {
@@ -83,6 +84,7 @@ type LocalResult = Partial<WorkerReport> & {
 
 type WorkerReport = {
   requests: { method: string, path: string, step: number | null, status: number | null }[],
+  errors?: AppError[], serverErrors?: Record<number, number>,
   cause?: string, omitted?: number, violations?: import('./plan.js').AccessibilityFailure['violations'],
   passed: boolean, durationMs?: number, message?: string, failedStep?: number,
   candidate?: string, needsBaseline?: boolean, source?: string, trace?: string | void, traceSkipReason?: string,

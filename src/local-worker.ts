@@ -7,6 +7,7 @@ import { failureCause } from './failure.js';
 import { AccessibilityFailure, resolveLocator, performStep, requestChecks, requestTimeout } from './plan.js';
 import { checkTarget, type WorkerInput } from './local-runner.js';
 import { sensitiveSegment } from './sensitive.js';
+import type { AppError } from './triage.js';
 
 // Keep only bounded metadata from the untrusted app. Never decode paths for display.
 function requestSummary(method: string, pathname: string, step: number) {
@@ -28,6 +29,13 @@ function requestSummary(method: string, pathname: string, step: number) {
   };
 }
 
+// Keep the newest 50, because only errors near the failed step affect triage.
+// Console noise goes first so it cannot push out an uncaught page error.
+function recordError(errors: AppError[], error: AppError) {
+  if (errors.length >= 50) errors.splice(Math.max(0, errors.findIndex(({ kind }) => kind === 'console')), 1);
+  errors.push(error);
+}
+
 let browser: Browser, stopping = false;
 async function stop() {
   stopping = true;
@@ -36,7 +44,8 @@ async function stop() {
 process.on('disconnect', stop);
 
 type Capture = {
-  requests: ReturnType<typeof requestSummary>[], omitted: number, candidate?: string, needsBaseline?: boolean,
+  requests: ReturnType<typeof requestSummary>[], omitted: number, errors: AppError[],
+  serverErrors: Record<number, number>, candidate?: string, needsBaseline?: boolean,
 };
 
 async function execute(
@@ -106,6 +115,9 @@ async function execute(
           else report.omitted++;
           const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
           entry.status = response.status();
+          // Count by arrival step, even for requests that started earlier or are not listed.
+          if (entry.status >= 500 && entry.status <= 599)
+            report.serverErrors[step] = (report.serverErrors[step] ?? 0) + 1;
           if (entry.status < 300 || entry.status >= 400) {
             await route.fulfill({ response });
             return;
@@ -116,6 +128,12 @@ async function execute(
         // Never forward browser or application diagnostics to the editor.
       }
       await route.abort().catch(() => {});
+    });
+    context.on('weberror', () => recordError(report.errors, { kind: 'page', step }));
+    context.on('console', entry => {
+      // Response statuses already cover failed resources.
+      if (entry.type() === 'error' && !entry.text().startsWith('Failed to load resource'))
+        recordError(report.errors, { kind: 'console', step });
     });
     if (captureTrace) await context.tracing.start({ screenshots: true, snapshots: true });
     const page = await context.newPage();
@@ -219,7 +237,7 @@ async function execute(
 
 process.on('message', async (data: WorkerInput) => {
   if (data.stop) return stop();
-  const report: Capture = { requests: [], omitted: 0 };
+  const report: Capture = { requests: [], omitted: 0, errors: [], serverErrors: {} };
   const result = await execute(data.plan, data.origin, report, data.captureTrace, data.replay, data.viewport, data.baselines);
   if (process.connected) {
     // A review PNG can exceed the IPC buffer. Drain the write before closing.

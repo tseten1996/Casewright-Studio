@@ -40,7 +40,7 @@ Each demo result includes `stepChanges`. The temporary test reads the page after
 
 Studio masks suspected sensitive values with `[REDACTED]` and keeps these observations local to the run. It makes no model call and leaves exported tests, saved projects and knowledge versions unchanged.
 
-Demo, comparison and local app reports show one cause for each failure. Studio uses local Playwright diagnostics and the worker’s network block flag. A locator that never resolves is labeled **target not found**. Multiple matches for a single target give **target not unique**. Other labels are **assertion did not match**, **blocked network request**, **timed out** and **unknown** when the evidence is insufficient. Classification makes no model call and does not affect confidence counts.
+Demo, comparison and local app reports show one cause for each failure. Studio uses local Playwright diagnostics and the worker’s network block flag. A locator that never resolves is labeled **target not found**. Multiple matches for a single target give **target not unique**. Other labels are **assertion did not match**, **blocked network request**, **timed out** and **unknown** when the evidence is insufficient. Classification makes no model call and does not affect confidence counts. Local reports also separate a [likely app bug from a broken locator](#app-bug-or-broken-locator).
 
 ## Local files and data
 
@@ -54,7 +54,7 @@ Studio keeps the latest 10 traces across passing and failing runs in `~/.casewri
 
 For **target not found**, Studio lists up to five candidate locators from the after snapshot, favoring the failed role when available. Names are estimates from page markup. Check that a candidate identifies the intended element before editing the plan. Viewing suggestions makes no model call and leaves the plan, approval and saved history unchanged.
 
-Choose **Ask mock agent for a repair** to review the first ranked candidate alongside the failed step’s current locator. The local mock makes no paid API call. With the [OpenAI adapter](model.md#agent-proposals) enabled, choose **Ask OpenAI for a repair** and confirm the request to have the model select a candidate. Cancel to keep the approved plan, or choose **Load repair as draft** to replace only that locator. Review the draft and approve it again before export or execution.
+Studio refuses repair when a local run points to a [likely app bug](#app-bug-or-broken-locator). Otherwise, choose **Ask mock agent for a repair** to review the first ranked candidate alongside the failed step’s current locator. The local mock makes no paid API call. With the [OpenAI adapter](model.md#agent-proposals) enabled, choose **Ask OpenAI for a repair** and confirm the request to have the model select a candidate. Cancel to keep the approved plan, or choose **Load repair as draft** to replace only that locator. Review the draft and approve it again before export or execution.
 
 Use synthetic data only. Traces can include screenshots, DOM snapshots, input values and network data including cookies, headers and bodies. The report's request filtering does not redact traces. Studio never uploads traces or sends them to a model. Never commit or share them. The runner removes its temporary working directory after completion. An abrupt shutdown may leave temporary files.
 
@@ -68,6 +68,31 @@ The local app runner is off by default. Set `CASEWRIGHT_APP_ORIGIN` in the Studi
 2. Use an absolute start URL on that origin. If **Run local app** is absent, compare the scheme, IP and port with the startup message. A hostname such as `localhost` is a different origin. Remote sites remain export-only.
 3. Review and approve the plan. Confirm the destination on every run. The server checks approval and the configured destination, then issues a single-use confirmation for that plan. Starting a run consumes the confirmation, even if the run fails or is cancelled. The comparison and AI revision workflow remains specific to the demo.
 4. Inspect the result. Check the failing step in the editor or consult your app’s own logs. Save a revision to retain the latest completed pass/fail label. Cancellation, timeout and browser errors cannot reverse changes to the app.
+
+### App bug or broken locator
+
+Each failed local report includes a verdict in the response field `triage`. Fixed rules choose it without a model call. The first match wins.
+
+| Evidence | Verdict |
+| --- | --- |
+| A missing or duplicate target, a timeout or a failed assertion, with an HTTP 5xx response or uncaught page error during the failed step or the one before | `likely-app-bug` |
+| A failed assertion without those errors, when the same approved plan has an earlier passing local run | `likely-app-bug` |
+| A missing or duplicate target without those errors | `selector-drift` |
+| Anything else | `undetermined` |
+
+Initial navigation counts as step zero. The report also counts recent console errors and earlier passes of the failed locator. These never decide the verdict, because console errors are often unrelated.
+
+For **Likely app bug**, the report explains the verdict and Studio refuses [locator repair](model.md#likely-app-bugs) for that run. If the plan can produce a [proof pack](#pr-proof-packs), choose **Request proof** to capture evidence. You can use the reviewed summary for an issue draft. Studio creates neither one automatically. The other verdicts change nothing.
+
+A verdict is a hint, so check your app's logs before filing a bug. Keep these limits in mind.
+
+- An unrelated 5xx response or page error near the failed step also gives `likely-app-bug`. An older error does not. Studio counts a response during the step when it arrives, which can be later than the step listed for its request. Responses beyond the 500 listed requests still count.
+- A page URL or request check that fails has the cause **unknown**, so its verdict is `undetermined`. The same applies when the start page itself returns an error status.
+- Each data row gets its own verdict. Earlier passing runs are ignored for plans with rows, because Studio does not record which row passed.
+- If local history cannot be read, Studio uses the current run only. It keeps the latest 2,000 run results.
+- Demo runs and evaluation attempts have no verdict.
+
+The worker records only the number of 5xx responses per step, and the kind and step of the latest 50 page and console errors. Error text stays out of reports and saved history, but a downloaded trace can contain it.
 
 ### Execution boundaries
 
