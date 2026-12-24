@@ -1,5 +1,6 @@
 import { currentKnowledge, knowledgeIndex, type IndexDatabase, type KnowledgeRow } from './knowledge-index.js';
 import { metricsStore, metricsTables } from './metrics-store.js';
+import { graphTables, sqliteGraphStore } from './sqlite-graph-store.js';
 import { memoryTables, sqliteMemoryStore } from './sqlite-memory-store.js';
 import { DatabaseSync } from 'node:sqlite';
 import { fileName } from '../web/filename.js';
@@ -148,31 +149,48 @@ function currentWorkflow({ id, version, title, content }: KnowledgeRow) {
 
 const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
 
+export type WorkflowHead = {
+  source: 'project' | 'knowledge', id: string, version: number, plan: Plan, issue?: unknown,
+};
+
+function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: string }): Generator<WorkflowHead> {
+  for (const source of ['project', 'knowledge'] as const) {
+    if (ref && source !== ref.source) continue;
+    const [table, column] = source === 'project' ? ['revisions', 'revision'] : ['knowledge', 'version'];
+    const rows = db.prepare(`SELECT id, ${column} AS version, title, content FROM ${table} AS w
+      WHERE ${column} = (SELECT max(${column}) FROM ${table} WHERE id = w.id)
+      ${ref ? 'AND id = ?' : ''} ORDER BY rowid DESC`);
+    // Reading an oversized version as a JS number would end the scan and hide every other workflow.
+    rows.setReadBigInts(true);
+    for (const row of rows.iterate(...(ref ? [ref.id] : []))) {
+      const { id, title, content } = row as { id: string, title: string, content: string };
+      const version = Number(row.version);
+      let plan: Plan, issue: unknown;
+      try {
+        checkWorkflowRef(id, version);
+        if (source === 'project') {
+          const saved = JSON.parse(content);
+          plan = knowledgePlan(snapshot(saved).plan);
+          issue = saved.issue;
+        } else {
+          ({ plan, issue } = decodeKnowledge(content));
+        }
+      } catch {
+        continue; // Never include metadata or validation errors from unsafe rows.
+      }
+      if (title === plan.title) yield { source, id, version, plan, issue };
+    }
+  }
+}
+
 // Use a separate connection so agent reads cannot initialize or migrate Studio storage.
 export function readSavedWorkflows(ref?: { source: string, id: string, version: number }, file = defaultFile) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const workflows = [];
-    for (const source of ['project', 'knowledge']) {
-      if (ref && source !== ref.source) continue;
-      const [table, column] = source === 'project' ? ['revisions', 'revision'] : ['knowledge', 'version'];
-      const rows = db.prepare(`SELECT id, ${column} AS version, title, content FROM ${table} AS w
-        WHERE ${column} = (SELECT max(${column}) FROM ${table} WHERE id = w.id)
-        ${ref ? 'AND id = ?' : ''} ORDER BY rowid DESC`);
-      for (const { id, version, title, content } of rows.iterate(...(ref ? [ref.id] : []))) {
-        if (ref && version !== ref.version) continue;
-        try {
-          checkWorkflowRef(id, version);
-          const plan = source === 'project'
-            ? knowledgePlan(snapshot(JSON.parse(content as string)).plan)
-            : decodeKnowledge(content).plan;
-          if (title !== plan.title) continue;
-          if (ref) return { plan };
-          workflows.push({ source, id, version, title });
-        } catch {
-          // Never include metadata or validation errors from unsafe rows.
-        }
-      }
+    for (const { source, id, version, plan } of workflowHeads(db, ref)) {
+      if (!ref) workflows.push({ source, id, version, title: plan.title });
+      else if (version === ref.version) return { plan };
     }
     if (ref) fail('Saved workflow unavailable.');
     return { workflows };
@@ -201,6 +219,7 @@ export function openProjects(file = defaultFile, indexDatabase = (db: DatabaseSy
     } else if (version !== 1) fail('Unsupported project database version. Update Studio.');
     metricsTables(db);
     memoryTables(db);
+    graphTables(db);
     db.exec(`CREATE TABLE IF NOT EXISTS baselines (
       plan TEXT, environment TEXT, name TEXT, digest TEXT NOT NULL, png BLOB NOT NULL,
       PRIMARY KEY (plan, environment, name)
@@ -559,5 +578,10 @@ export function openProjects(file = defaultFile, indexDatabase = (db: DatabaseSy
     return choices;
   }
 
-  return { metrics: metricsStore(db), memory: sqliteMemoryStore(db), history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
+  const metrics = metricsStore(db);
+  const graph = sqliteGraphStore(db, ref => workflowHeads(db, ref), metrics);
+  // Include workflows saved before the graph existed. The next successful sync repairs a failure here.
+  graph.sync().catch(() => {});
+
+  return { metrics, memory: sqliteMemoryStore(db), graph, history, baselineImage, replaceBaseline, saveBaseline, deleteAllBaselines, deleteBaselines, baselineHashes, approvedPlan, saveChoices, request, submitRequest, listRequests, deleteRequest, composeDraft, saveKnowledge, updateRuns, linkIssue, listKnowledge, readKnowledge, close: () => db.close() };
 }

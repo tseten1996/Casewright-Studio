@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { validateLocator, type PlanLocator, type Step } from './plan.js';
 import { knowledgePlan } from './projects.js';
+import { sensitive } from './sensitive.js';
 
 export type LocatorOutcome = { locator: PlanLocator; passed: boolean };
 export type LocatorHealth = {
@@ -23,9 +24,31 @@ export interface MemoryStore extends MemoryReader {
   recordApprovedRepair(repair: { route: string; before: PlanLocator; after: PlanLocator }): Promise<void>;
 }
 
+export type ImpactFailure = { kind: 'demo' | 'local'; cause?: string; failedStep: number; count: number };
+export type WorkflowImpact = {
+  source: 'project' | 'knowledge'; id: string; version: number;
+  steps: number[]; failures: ImpactFailure[]; issue?: { repo: string; number: number };
+};
+
+export interface GraphReader {
+  // Send a route or a locator. Failures cover only the matching steps, and step 0 is the start URL.
+  impact(query: { route: string } | { locator: PlanLocator }): Promise<WorkflowImpact[]>;
+}
+
+// The graph is derived from saved workflows, so any failed sync can be repeated.
+export interface GraphStore extends GraphReader {
+  sync(): Promise<void>;
+}
+
 // Reuse the saved-workflow rules so memory never accepts data a workflow would reject.
 export function routeKey(url: unknown): string {
   return knowledgePlan({ title: 'Route', url, steps: [{ action: 'url', path: '/' }] }).url;
+}
+
+// A page check stores a plain path instead of a start URL.
+function routeOrPath(value: unknown): string {
+  if (typeof value !== 'string' || !value.startsWith('/')) return routeKey(value);
+  return knowledgePlan({ title: 'Path', url: '/demo', steps: [{ action: 'url', path: value }] }).steps[0].path;
 }
 
 function safeLocator(locator: unknown): PlanLocator {
@@ -59,6 +82,15 @@ export const healthQuery = z.strictObject({
   route: route.optional(), locators: z.array(locator).optional(), limit: z.int().positive().default(200),
 });
 export const repairQuery = z.strictObject({ route, before: locator });
+export const impactQuery = z.strictObject({
+  route: z.unknown().transform(routeOrPath).optional(), locator: locator.optional(),
+}).refine(query => (query.route === undefined) !== (query.locator === undefined), 'Send a route or a locator.');
+
+// A damaged link must not hide its workflow.
+export const issueRef = z.object({
+  repo: z.string().regex(/^[\w-]+\/[\w.-]+$/).refine(repo => !repo.split('/').some(part => sensitive('', part))),
+  number: z.int().positive(),
+}).optional().catch(undefined);
 
 // Each flip starts a new streak, and the last streak matches the last result.
 function possibleHistory({ passes, failures, flips, lastPassed }: LocatorHealth) {

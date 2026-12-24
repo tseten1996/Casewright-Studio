@@ -213,6 +213,14 @@ export function makeServer(
     }
   }
 
+  async function syncGraph() {
+    try {
+      await projects.graph.sync();
+    } catch {
+      // The save already succeeded. The next successful sync repairs the graph.
+    }
+  }
+
   function rememberRun({ url, steps }: Plan, result: Parameters<typeof runOutcomes>[1]) {
     return remember(memory => memory.recordOutcomes({ route: url, outcomes: runOutcomes(steps, result) }));
   }
@@ -497,6 +505,7 @@ export function makeServer(
         if (action === 'delete' && running) fail('Finish the run before deleting a project.', 409);
         const result = projects.request(action, data, review, issue, runs);
         if (action === 'delete') pendingBaselines.clear();
+        if (['save', 'restore', 'delete'].includes(action)) await syncGraph();
         // History previews leave the current editor intact. An actual switch retires its token.
         if (action === 'open' || action === 'restore') approvals.delete(data.token);
         return send(result);
@@ -942,6 +951,7 @@ export function makeServer(
         projects ??= openProjects(projectFile);
         const saved = projects.saveKnowledge(plan, data.id, approval.runs, approval.issue, data.summary);
         approval.savedWorkflow = saved;
+        await syncGraph();
         return send(saved);
       }
       if (path === '/api/spec-path' || path === '/api/save-spec')

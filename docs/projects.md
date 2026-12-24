@@ -31,6 +31,19 @@ A repair is recorded only when you add a suggested locator and approve that exac
 
 Memory holds start URLs and locators, including any container text. It never stores field values, page text, traces or raw errors. If a start URL or locator may contain a secret, Studio skips that run or repair. Damaged rows are ignored. If memory cannot be written, the run, evaluation or approval still completes normally. Deleting a project leaves memory in place.
 
+## Workflow graph
+
+Studio keeps a small graph of which saved workflows use each route and locator. Code inside Studio can ask it which current workflows a route or locator change affects. There is no screen for it yet. The graph is plaintext, stays on this computer and never approves, changes or runs a test.
+
+- `graph_workflows` keeps one row per current project revision or knowledge workflow version, with its source, ID, version and plan digest.
+- `graph_references` keeps one row per route or locator that a workflow uses, with its step number, action and either the route or a hash of the locator. Routes are start URLs, stored as step 0, and paths from page URL checks.
+
+A path such as `/items` matches start URLs and page URL checks with that path on any site. A full URL matches that exact start URL, and page URL checks for its path in workflows that start on the same site. Paths from network request checks are not routes.
+
+Each result lists the workflow's source, ID, version and matching step numbers. It also counts recorded failures at those steps, grouped by run kind, cause and failed step. Studio reads the counts from its run history, which keeps the latest 2,000 runs of any plan. Workflows with identical plans share the same failures. A failure recorded without a step number is not counted. If the saved workflow has a linked GitHub issue, the result includes only its repository and number.
+
+The graph is derived from saved workflows and safe to lose. Studio updates it when the database opens and after each project save, restore or deletion and each knowledge save. If an update fails, the save still succeeds and the next successful update repairs the graph. Until then a new workflow can be missing from results. Studio validates every current workflow again before returning it, and leaves out any that contain invalid or sensitive data. The graph never stores step values, notes, page text, titles or issue details.
+
 ## Storage and privacy
 
 The loopback server opens a SQLite database when Studio loads the saved workflow list. The default location is `~/.casewright/projects.sqlite`. Set `CASEWRIGHT_DB` to a dedicated file in a private directory to choose a different location. Use `:memory:` for a disposable session. Node 22.15 may print an experimental SQLite warning.
