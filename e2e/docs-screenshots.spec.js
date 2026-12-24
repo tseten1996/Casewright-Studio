@@ -4,6 +4,7 @@ import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { makeServer } from '../src/server.js';
+import { openScenario } from './helpers.js';
 import plan from '../examples/sample.json' with { type: 'json' };
 
 test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');
@@ -28,7 +29,7 @@ async function save(target, file, { mask = [], limit = 60000 } = {}) {
   const png = await target.screenshot({
     path: resolve(process.cwd(), 'docs', file),
     animations: 'disabled', caret: 'hide', scale: 'css', mask,
-    // Matches --line in web/style.css.
+    // Matches --line in web/theme.css.
     maskColor: 'oklch(31% 0.01 250)',
   });
   expect(png.length).toBeLessThanOrEqual(limit);
@@ -59,14 +60,14 @@ for (const font of ['host-grotesk', 'atkinson-hyperlegible-mono']) {
 }
 
 test('main workspace with the sample loaded', async ({ page }) => {
-  await page.setViewportSize(wide);
+  await page.setViewportSize({ width: 1440, height: 863 });
   await expect(page.locator('#approve')).toBeEnabled();
   await expect(page.locator('#total')).toHaveText('5');
   await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
   // End the image between two buttons so neither is cut off.
   await expect(page.locator('#compare')).toBeInViewport({ ratio: 1 });
   await expect(page.locator('#replay')).not.toBeInViewport();
-  // The full workspace includes every card and the highlighted code, so it needs more than one panel.
+  // The full workspace includes every pane and the highlighted code, so it needs more than one panel.
   await save(page, 'studio.png', { limit: 220000 });
 });
 
@@ -74,8 +75,8 @@ test('example scenario and steps', async ({ page }) => {
   await page.locator('#example').click();
   await page.locator('#submit').click();
   await expect(page.locator('#total')).toHaveText('5');
-  const panels = page.locator('.stack').first();
-  // Fit both cards within the PNG budget.
+  const panels = page.locator('.scenario');
+  // Fit the pane within the PNG budget.
   await panels.evaluate(element => { element.style.zoom = '0.9'; });
   await capture(panels, 'example');
 });
@@ -89,7 +90,7 @@ test('new test with a requirement and no steps', async ({ page }) => {
   await requirement.fill('Show a validation message and keep the driver list empty.');
   await requirement.blur();
   await expect(page.locator('#total')).toHaveText('0');
-  await capture(page.locator('.stack').first(), 'new-test');
+  await capture(page.locator('.scenario'), 'new-test');
 });
 
 test('recorder setup for the sample form', async ({ page }) => {
@@ -254,7 +255,7 @@ test('saved project, knowledge base entry and workflow list', async ({ page }) =
     await capture(entry, 'save-workflow');
     await entry.getByRole('button', { name: 'Save workflow' }).click();
 
-    const workflows = page.getByRole('complementary', { name: 'Saved workflows' });
+    const workflows = page.getByRole('region', { name: 'Saved workflows' });
     await expect(workflows).toContainText('Draft · v1');
     await expect(workflows).toContainText('Approved · Knowledge base v1');
     await expect(workflows.getByRole('button', { name: 'Save approved specs' })).toBeVisible();
@@ -280,6 +281,7 @@ test('confirmation and passing run of a local app', async ({ page }) => {
     const target = await listen(app, 4390);
     studio = makeServer(':memory:', target);
     await page.goto(await listen(studio));
+    await openScenario(page);
     await page.getByLabel('Start URL').fill(target + '/demo');
     await approve(page);
     await page.locator('#run-local').click();

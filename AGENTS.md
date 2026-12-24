@@ -28,7 +28,7 @@ before changing approval, execution, network or storage behavior.
 | Path | Stack and role |
 | --- | --- |
 | `src/` | Node.js and TypeScript. Loopback HTTP server, plan validation and compiler, runners, MCP server and dashboard API |
-| `web/` | Main Studio workspace in plain TypeScript and DOM: `web/index.html`, `web/app.ts`, `web/style.css`. No React |
+| `web/` | Main Studio workspace in plain TypeScript and DOM: `web/index.html`, `web/app.ts`, `web/style.css`, with shared colors in `web/theme.css`. No React |
 | `dashboard/` | Separate read-only React app with Tailwind CSS v4, Radix UI and Recharts: `dashboard/src/main.tsx`, `dashboard/src/styles.css` |
 | `desktop/` | Mac, Windows and Linux packaging around the same server |
 | `tests/`, `e2e/` | Node tests and Playwright browser tests |
@@ -57,12 +57,11 @@ default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; 
 ## Interface rules
 
 Match the existing interface. Reuse its variables, classes and components before adding
-new ones. The workspace structure, themes, shared token file and syntax tokens below are the
-target for the workbench redesign. Do not extend the card layout they replace.
+new ones. The syntax tokens below and the Dashboard layout and theme toggle are targets of the
+workbench redesign that have not landed yet.
 
-- **Tokens:** the target is one shared token file used by both frontends. Until that file
-  lands, use the `:root` variables in `web/style.css` and the theme tokens in
-  `dashboard/src/styles.css`, and change both files together so shared values stay in step.
+- **Tokens:** `web/theme.css` holds the color tokens for both frontends. Give every token a
+  value in both themes. `dashboard/src/styles.css` maps them to its `--color-*` theme names.
 - **Themes:** Dark IDE is the default. Crisp Daylight is an explicit choice. Both remap the
   same semantic tokens, so components never name a theme. The operating system preference
   does not choose the theme.

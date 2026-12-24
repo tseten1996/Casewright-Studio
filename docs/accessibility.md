@@ -6,7 +6,7 @@ Issue #110 covers the Studio workspace. The audit used Chromium, Playwright keyb
 
 | Flow | What was checked and fixed |
 | --- | --- |
-| Record | Start and cancel from the keyboard, then import a completed recording. Cancel recording receives focus while the workspace is inert. Studio restores focus when recording ends and announces the result. Import returns a draft. |
+| Record | Start and cancel from the keyboard, then import a completed recording. Cancel recording receives focus while the bar, sidebar, scenario, steps and code pane are inert. Studio restores focus when recording ends and announces the result. Import returns a draft. |
 | Edit | Step buttons now identify the edit action, step number and target. Saving a step restores focus to its replacement. Moving or deleting a step announces the change and keeps focus in the list, falling back to Add step when empty. The screenshot picker requires a pointer. Cancel it and use Find by and Target name for keyboard entry. |
 | Review and approve | Plan errors and preview readiness have a separate live region so the generated code is not read out on each edit. The review checkbox remains required. Approval moves focus to Export test when the approval button disappears. Editing invalidates approval. |
 | Export and save | Verified a keyboard download and knowledge base save. Folder review focuses the confirmation heading. Scrollable diffs and project previews are keyboard reachable. Saving a workflow returns focus to Knowledge base. |
@@ -14,11 +14,15 @@ Issue #110 covers the Studio workspace. The audit used Chromium, Playwright keyb
 | Review saved work | Checked keyboard access to the saved workflow, version details and spec link. Project and workflow updates announce short summaries separately from the full preview. |
 | Saved project refresh | Checked opening and deleting a project with Enter when the list updates after the dialog closes. Focus follows the same entry or returns to Projects after deletion. |
 | Test requests | Submitting returns focus to the request field. Each Delete request button identifies the request by number and text. Confirming deletion moves focus to the Saved requests summary. |
+| Sidebar | The Sidebar button reports its state with `aria-expanded`. Collapsing it leaves an icon strip whose buttons keep their accessible names, with the inbox count still visible. If a saved workflow had focus, focus moves to the Sidebar button. Active scenario moves focus to Test name. Knowledge base and Projects stay available as focus targets when a dialog closes. |
+| Scenario fields | Start URL, Login state path and Requirement share a native disclosure. Its summary gives their current state. It opens for a new test or an empty Start URL, and Studio never closes it. |
+| Theme | Light theme is a toggle button with `aria-pressed`. Dark IDE is the default whatever the system preference. The choice is kept in this browser, or until the page closes if storage is blocked. Text keeps at least 4.5:1 contrast, and field borders and focus outlines at least 3:1, in both themes. |
+| Narrow and short windows | Below 800px wide, the sidebar and panes stack in reading order. Below 800px wide or 600px high, the page scrolls instead of each pane. |
 | Dialogs and notifications | Native modal dialogs isolate the background. Tab and Shift+Tab wrap within the active dialog. Escape returns to the opener. Replaced or hidden controls use a related focus target. Notifications wait for the workspace to become active again. |
 
 ## Repeat the checks
 
-Run `npm run check` with Chromium installed. The keyboard authoring and recorder tests in [studio.spec.js](../e2e/studio.spec.js) cover the main path. The suite also exercises replay, folder confirmation, project history and local run cancellation.
+Run `npm run check` with Chromium installed. The keyboard authoring and recorder tests in [studio.spec.js](../e2e/studio.spec.js) cover the main path. [workbench.spec.js](../e2e/workbench.spec.js) covers the sidebar, themes, layout and recording lock. The suite also exercises replay, folder confirmation, project history and local run cancellation.
 
 For a manual speech check, enable a screen reader and start Studio with the sample plan. Use Tab and Shift+Tab to navigate, Enter to activate, Space to check and Escape to dismiss.
 
@@ -26,4 +30,6 @@ For a manual speech check, enable a screen reader and start Studio with the samp
 2. Edit the first step. Check the announced dialog title, wrap through both ends, then save. Listen for validation and verify the step number and action.
 3. Review the preview, explicitly approve and export. Run the healthy build and listen for launch and completion.
 4. Save to knowledge base. Open the entry under Saved workflows, inspect the version and download link, then dismiss. Verify focus returns to the entry.
-5. Move a step and verify that approval is cleared and execution and export are unavailable.
+5. Collapse Sidebar, then move through its buttons and listen for each name. Expand it again.
+6. Toggle Light theme and listen for its pressed state.
+7. Move a step and verify that approval is cleared and execution and export are unavailable.

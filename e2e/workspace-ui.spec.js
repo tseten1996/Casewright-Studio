@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
+import { approve, openScenario } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
@@ -25,13 +26,6 @@ test.afterEach(() => {
   expect(violations).toEqual([]);
   expect(offOrigin).toEqual([]);
 });
-
-async function approve(page) {
-  await page.locator('#approve').click();
-  await page.locator('#reviewed').check();
-  await page.locator('#submit').click();
-  await expect(page.locator('#badge')).toHaveText('Approved');
-}
 
 async function openBlockedReview(page) {
   for (let step = 5; step >= 2; step--)
@@ -84,7 +78,7 @@ function paint(locator, property) {
   }, property);
 }
 
-/** The computed value of a color variable from web/style.css. */
+/** The computed value of a color variable from web/theme.css. */
 function token(page, name) {
   return page.evaluate(name => {
     const probe = document.body.appendChild(document.createElement('i'));
@@ -117,22 +111,22 @@ test('the page links the favicon and shows the mark beside the name', async ({ p
 });
 
 test('surfaces use the graphite tokens without shadows or gradients', async ({ page }) => {
-  await expect(page.locator('html')).toHaveCSS('background-color', 'oklch(0.17 0.008 250)');
-  await expect(page.locator('.setup')).toHaveCSS('background-color', 'oklch(0.21 0.009 250)');
-  await expect(page.locator('.editor')).toHaveCSS('background-color', 'oklch(0.135 0.007 250)');
-  await expect(page.locator('#preview')).toHaveCSS('background-color', 'oklch(0.135 0.007 250)');
+  await expect(page.locator('html')).toHaveCSS('background-color', 'oklch(0.15 0.005 285)');
+  await expect(page.locator('.scenario')).toHaveCSS('background-color', 'oklch(0.18 0.006 285)');
+  await expect(page.locator('.editor')).toHaveCSS('background-color', 'oklch(0.13 0.004 285)');
+  await expect(page.locator('#preview')).toHaveCSS('background-color', 'oklch(0.13 0.004 285)');
   await expectFlat(page);
   await page.locator('#new').hover();
   await expectFlat(page);
   await page.getByRole('button', { name: /^Edit step 1:/ }).click();
-  await expect(page.locator('#dialog')).toHaveCSS('background-color', 'oklch(0.21 0.009 250)');
+  await expect(page.locator('#dialog')).toHaveCSS('background-color', 'oklch(0.18 0.006 285)');
   await expectFlat(page);
 });
 
-test('cards in a column join into one panel', async ({ page }) => {
-  const [setup, steps] = await Promise.all(['.setup', '.steps'].map(card => page.locator(card).boundingBox()));
+test('sections in a pane join with one hairline', async ({ page }) => {
+  const [setup, steps] = await Promise.all(['.setup', '.steps'].map(section => page.locator(section).boundingBox()));
   expect(steps.y).toBeCloseTo(setup.y + setup.height, 0);
-  await expect(page.locator('.stack').first()).toHaveCSS('border-radius', '10px');
+  await expect(page.locator('.scenario')).toHaveCSS('border-radius', '0px');
   await expect(page.locator('.steps')).toHaveCSS('border-top', '1px solid ' + await token(page, '--line'));
 });
 
@@ -191,7 +185,7 @@ test('the operating system theme does not change page colors', async ({ page }) 
 });
 
 test('the editor starts near the top and mobile has no horizontal scroll', async ({ page }) => {
-  expect((await page.locator('.layout').boundingBox()).y).toBeLessThanOrEqual(210);
+  expect((await page.locator('.scenario').boundingBox()).y).toBeLessThanOrEqual(56);
   await page.setViewportSize(sizes[1]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
@@ -256,6 +250,7 @@ test('dialog output is compact while the preview keeps its minimum height', asyn
 
 test('keyboard focus and field borders stand out from their surfaces', async ({ page }) => {
   await approve(page);
+  await openScenario(page);
   // Keyboard modality makes programmatic focus match :focus-visible.
   await page.keyboard.press('Tab');
   for (const id of ['name', 'new', 'copy', 'preview', 'export']) {
@@ -291,7 +286,7 @@ test('the workspace loads and uses the bundled fonts', async ({ page }) => {
     .map(async family => (await document.fonts.load('16px "' + family + '"')).map(face => face.status))));
   expect(statuses).toEqual([['loaded'], ['loaded']]);
   await expect(page.locator('body')).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
-  for (const selector of ['h1', 'h2', 'label', 'button']) {
+  for (const selector of ['h2', 'label', 'button']) {
     const text = page.locator(selector).first();
     await expect(text).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
     await expect(text).toHaveCSS('font-weight', '500');
@@ -372,6 +367,7 @@ test('local run results set the duration apart when there is one', async ({ page
   });
   await page.reload();
   await expect(page.locator('#preview')).toContainText('toHaveCount');
+  await openScenario(page);
   await page.locator('#target').fill('http://127.0.0.1:4999/');
   await approve(page);
   for (const [i, [duration, values]] of [[' · 1.2s', ['1.2s']], ['', []]].entries()) {
@@ -513,6 +509,7 @@ test('the project status sets its revision apart and announces only real changes
   expect(await fullText(status)).toBe('<b>Drivers</b> · v7 · Saved');
   await expectMeasured(status, ['v7']);
 
+  await openScenario(page);
   await page.locator('#goal').pressSequentially('Reject expired licenses');
   expect(await fullText(status)).toBe('<b>Drivers</b> · v7 · Unsaved changes');
   await expectMeasured(status, ['v7']);

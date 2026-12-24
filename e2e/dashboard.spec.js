@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
+import { contrast } from './helpers.js';
 
 const demo = {
   created: '2026-01-02T10:00:00.000Z', planDigest: 'a'.repeat(64), label: '<b>x</b>',
@@ -38,27 +39,6 @@ function token(page, name) {
     probe.remove();
     return color;
   }, name);
-}
-
-/** Contrast between two opaque computed colors. */
-function contrast(page, ...colors) {
-  return page.evaluate(colors => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 1;
-    const context = canvas.getContext('2d', { willReadFrequently: true });
-    if (!context) throw new Error('Canvas unavailable');
-    const [light, dark] = colors.map(color => {
-      // Chromium returns oklch() as written, so let the canvas convert it to sRGB.
-      context.fillStyle = color;
-      context.fillRect(0, 0, 1, 1);
-      const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, value => {
-        const channel = value / 255;
-        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    }).sort((a, b) => b - a);
-    return (light + 0.05) / (dark + 0.05);
-  }, colors);
 }
 
 const style = (locator, property) => locator.evaluate((element, property) => getComputedStyle(element)[property], property);

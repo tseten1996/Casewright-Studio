@@ -2,11 +2,11 @@
 
 Follow the bundled driver form from draft to saved test. Skip the agent and connected app steps if you’re working offline.
 
-1. **Start**. Choose **Load example** to test what happens when a driver submits a blank license number. For your own test, choose **Record actions**, **Import**, **New test** or **Draft with AI**. See [Start a test](tour.md#start-a-test), [recording](recording.md) and [model setup](model.md).
+1. **Start**. Choose **Load example** to test what happens when a driver submits a blank license number. For your own test, choose **Record actions**, **Import**, **New test** or **Draft with AI**. See [Start a test](tour.md#start-a-test), [recording](recording.md) and [model setup](model.md). **Start URL, login and requirement** opens the fields below the test name. Studio starts in a dark theme. Choose **Light theme** to switch, and Studio remembers the choice in this browser.
 
 2. **Agent proposals (MCP)**. A client can call `propose_plan` to queue an unsaved draft for review. Studio waits for human review. The client cannot save, approve, export or run the test. See [MCP client setup and tools](../README.md#read-workflows-and-propose-drafts-from-an-mcp-client).
 
-3. **Approval Inbox**. Open **Approval inbox** in the project bar (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
+3. **Approval Inbox**. Open **Approval inbox** in the sidebar (the number shows the count) and choose **Refresh**. With a previous approval in this tab, **Open as draft** shows **Baseline** and **Proposed** side by side. Choose **Load draft** after comparison or **Discard** in the inbox. Without a baseline the draft opens directly. Clients can read progress with `list_inbox` and `inbox_status`. Status grants no approval. See [Comparing drafts with the last approval](plan.md#comparing-drafts-with-the-last-approval).
 
    ![Approval inbox with two pending MCP proposals and Open as draft and Discard buttons](screenshots/inbox.png)
 
@@ -50,7 +50,7 @@ After approving the test, set **Attempts (k)** above 1 and choose **Evaluate**. 
 
 > **Safety model**
 >
-> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
+> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
 
 | Environment variable | Where to configure it |
 | --- | --- |

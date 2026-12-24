@@ -1,0 +1,53 @@
+/* Color tokens shared by Studio and Dashboard. Every token has a value in both themes. */
+/* Dark IDE */
+:root {
+  color-scheme: dark;
+  --ground: oklch(15% 0.005 285);
+  --panel: oklch(18% 0.006 285);
+  --deep: oklch(13% 0.004 285);
+  --ink: oklch(95% 0.005 250);
+  --ink-2: oklch(83% 0.008 250);
+  --muted: oklch(71% 0.01 250);
+  --line: oklch(31% 0.01 250);
+  --line-2: oklch(42% 0.012 250);
+  /* At least 3:1 on a panel. */
+  --control: oklch(56% 0.012 250);
+  /* Amber marks a person: actions, focus and approval. */
+  --accent: oklch(82% 0.15 80);
+  --focus: oklch(82% 0.15 80);
+  --accent-ink: oklch(18% 0.04 75);
+  --accent-soft: oklch(29% 0.05 80);
+  /* Cool blue marks a machine: connection, recording and runs in progress. */
+  --cool: oklch(77% 0.12 245);
+  --cool-soft: oklch(29% 0.05 245);
+  /* Outcomes, errors, destructive text and diffs only. */
+  --ok: oklch(76% 0.15 150);
+  --ok-soft: oklch(24.5% 0.03 150);
+  --bad: oklch(70% 0.17 25);
+  --bad-soft: oklch(24.5% 0.035 25);
+  --backdrop: oklch(13% 0.004 285 / 70%);
+}
+/* Crisp Daylight */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --ground: oklch(98% 0.002 250);
+  --panel: oklch(100% 0 0);
+  --deep: oklch(96.5% 0.003 250);
+  --ink: oklch(22% 0.01 250);
+  --ink-2: oklch(36% 0.012 250);
+  --muted: oklch(48% 0.012 250);
+  --line: oklch(90% 0.005 250);
+  --line-2: oklch(80% 0.008 250);
+  --control: oklch(60% 0.012 250);
+  --accent: oklch(50% 0.1 75);
+  --focus: oklch(50% 0.1 75);
+  --accent-ink: oklch(99% 0.005 85);
+  --accent-soft: oklch(94.5% 0.04 85);
+  --cool: oklch(48% 0.13 250);
+  --cool-soft: oklch(94.5% 0.025 245);
+  --ok: oklch(46% 0.12 150);
+  --ok-soft: oklch(95% 0.035 150);
+  --bad: oklch(50% 0.18 27);
+  --bad-soft: oklch(95% 0.025 25);
+  --backdrop: oklch(22% 0.01 250 / 45%);
+}

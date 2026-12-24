@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test, expect, firefox, webkit } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
+import { openScenario } from './helpers.js';
 import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
@@ -191,6 +192,7 @@ test('a codegen import can be extended and saved, then reopened without approval
   await page.locator('#value').fill('0');
   await page.locator('#submit').click();
   await expect(page.locator('#preview')).toContainText('toHaveCount(0)');
+  await openScenario(page);
   await page.locator('#goal').fill('Require a new count.');
   await page.locator('[data-up="2"]').click();
   await expect(page.locator('#steps li').nth(1)).toContainText('Has count');
@@ -405,6 +407,7 @@ projectTest('projects survive reload and rollback creates a reviewable revision 
   await save.click();
   await submit.click();
   await expect(status).toContainText('v1 · Saved');
+  await openScenario(page);
   await page.locator('#goal').fill('New requirement');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await expect(status).toContainText('Unsaved changes');
@@ -487,6 +490,7 @@ test('AI assertion revision requires explicit consent and returns an unapproved 
     await route.fulfill({ json: { plan, questions: [], warnings: ['Verify the list count.'] } });
   });
   await page.goto('/');
+  await openScenario(page);
   await page.getByLabel('Login state path').fill('playwright/.auth/reviewer.json');
   await page.getByRole('button', { name: 'Delete step 5' }).click();
   await approve(page);
@@ -870,18 +874,17 @@ test('a failed run links the verified GitHub change', async ({ page }) => {
   await expect(page.getByRole('link', { name: 'Issue #13' })).toHaveAttribute('href', 'https://github.com/org/app/issues/13');
 });
 
-test('the request form sits below all three Studio areas', async ({ page }) => {
+test('the request form ends the scenario pane', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.line').first()).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 800 });
     const form = await page.locator('#request-form').boundingBox();
-    for (const selector of ['.workflows', '.steps', '.right']) {
-      const area = page.locator(selector);
-      await expect(area).toBeVisible();
-      const box = await area.boundingBox();
-      expect(box.y + box.height).toBeLessThanOrEqual(form.y);
-    }
+    const pane = await page.locator('.scenario').boundingBox();
+    const steps = await page.locator('.steps').boundingBox();
+    expect(form.x).toBe(pane.x);
+    expect(form.width).toBeCloseTo(pane.width, 0);
+    expect(form.y).toBeCloseTo(steps.y + steps.height, 0);
   }
 });
 
@@ -1812,6 +1815,7 @@ test('composing saved workflows explains when original values replace data rows'
 test('a login state path survives plan download and resets approval on edit', async ({ page }) => {
   await page.goto('/');
   await approve(page);
+  await openScenario(page);
   const field = page.getByLabel('Login state path');
   await field.fill('playwright/.auth/../user.json');
   await expect(page.locator('#badge')).toHaveText('Draft');
@@ -1841,6 +1845,7 @@ test('project creation requires review of an existing .gitignore edit', async ({
   try {
     await writeFile(path, 'dist/\n');
     await page.goto('/');
+    await openScenario(page);
     await page.getByLabel('Login state path').fill('playwright/.auth/reviewer.json');
     await approve(page);
     await page.getByRole('button', { name: 'Save to folder' }).click();

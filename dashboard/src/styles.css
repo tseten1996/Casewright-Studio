@@ -16,13 +16,12 @@
   font-display: swap;
 }
 
-/* Keep the theme and chart values in step with :root in web/style.css. */
+/* The variables below come from web/theme.css, which index.html loads first. */
 :root {
-  color-scheme: dark;
   /* Passed, machine readings and failed. */
-  --chart-1: oklch(76% 0.15 150);
-  --chart-2: oklch(77% 0.12 245);
-  --chart-5: oklch(70% 0.17 25);
+  --chart-1: var(--ok);
+  --chart-2: var(--cool);
+  --chart-5: var(--bad);
   /* Failure causes step down in lightness. Each is at least 3:1 on a panel. */
   --chart-cause-1: oklch(90% 0.05 25);
   --chart-cause-2: oklch(81% 0.1 25);
@@ -38,24 +37,24 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
-  --color-background: oklch(17% 0.008 250);
-  --color-foreground: oklch(95% 0.005 250);
-  --color-card: oklch(21% 0.009 250);
-  --color-card-foreground: oklch(95% 0.005 250);
-  --color-popover: oklch(21% 0.009 250);
-  --color-popover-foreground: oklch(95% 0.005 250);
-  --color-primary: oklch(82% 0.15 80);
-  --color-primary-foreground: oklch(18% 0.04 75);
-  --color-secondary: oklch(29% 0.05 245);
-  --color-secondary-foreground: oklch(77% 0.12 245);
-  --color-muted: oklch(31% 0.01 250);
-  --color-muted-foreground: oklch(71% 0.01 250);
-  --color-accent: oklch(31% 0.01 250);
-  --color-accent-foreground: oklch(83% 0.008 250);
-  --color-border: oklch(31% 0.01 250);
-  --color-input: oklch(56% 0.012 250);
-  --color-ring: oklch(82% 0.15 80);
-  --color-destructive: oklch(70% 0.17 25);
+  --color-background: var(--ground);
+  --color-foreground: var(--ink);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--panel);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-ink);
+  --color-secondary: var(--cool-soft);
+  --color-secondary-foreground: var(--cool);
+  --color-muted: var(--line);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--line);
+  --color-accent-foreground: var(--ink-2);
+  --color-border: var(--line);
+  --color-input: var(--control);
+  --color-ring: var(--focus);
+  --color-destructive: var(--bad);
 }
 
 @layer base {

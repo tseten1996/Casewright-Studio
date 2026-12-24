@@ -13,45 +13,17 @@
   font-display: swap;
 }
 :root {
-  color-scheme: dark;
-  --ground: oklch(17% 0.008 250);
-  --panel: oklch(21% 0.009 250);
-  --deep: oklch(13.5% 0.007 250);
-  --ink: oklch(95% 0.005 250);
-  --ink-2: oklch(83% 0.008 250);
-  --muted: oklch(71% 0.01 250);
-  --line: oklch(31% 0.01 250);
-  --line-2: oklch(42% 0.012 250);
-  /* At least 3:1 on a panel. */
-  --control: oklch(56% 0.012 250);
-  /* Amber marks a person: actions, focus and approval. */
-  --accent: oklch(82% 0.15 80);
-  --focus: oklch(82% 0.15 80);
-  --accent-ink: oklch(18% 0.04 75);
-  --accent-soft: oklch(29% 0.05 80);
-  /* Cool blue marks a machine: connection, recording and runs in progress. */
-  --cool: oklch(77% 0.12 245);
-  --cool-soft: oklch(29% 0.05 245);
-  /* Outcomes, errors, destructive text and diffs only. */
-  --ok: oklch(76% 0.15 150);
-  --ok-soft: oklch(24.5% 0.03 150);
-  --bad: oklch(70% 0.17 25);
-  --bad-soft: oklch(24.5% 0.035 25);
   --mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
   --text-11: 11px;
   --text-12: 12px;
   --text-13: 13px;
   --text-14: 14px;
   --text-16: 16px;
-  --text-20: 20px;
-  --text-24: 24px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
@@ -105,20 +77,11 @@ summary:hover,
 .link:where(:enabled):hover {
   color: var(--accent);
 }
-.frame {
-  max-width: 1248px;
-  margin: auto;
-  padding: 0 var(--space-8);
-}
-header {
-  border-bottom: 1px solid var(--line);
-}
 .row,
 .brand,
 button,
 .mark,
-.run,
-footer {
+.run {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -126,35 +89,79 @@ footer {
 .steps > .row {
   flex-wrap: wrap;
 }
-.between,
-.heading,
-header .frame,
-footer {
+.between {
   justify-content: space-between;
 }
-header .frame {
-  height: 56px;
-}
 .brand {
-  font-size: var(--text-16);
-  letter-spacing: -0.3px;
+  font-size: var(--text-14);
   font-weight: 500;
-}
-.brand svg {
-  width: 28px;
-  height: 28px;
+  white-space: nowrap;
 }
 .brand span {
   font-weight: 400;
   color: var(--muted);
-  margin-left: calc(-1 * var(--space-1));
+}
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-height: 48px;
+  padding: var(--space-1) var(--space-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.bar > .row:last-child {
+  margin-left: auto;
+}
+.crumb {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-13);
+  white-space: nowrap;
+}
+#project-status {
+  display: flex;
+  min-width: 0;
+  color: var(--ink);
+  white-space: pre;
+}
+.project-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.views {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-13);
+}
+.views [aria-current] {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--line);
+  font-weight: 500;
 }
 .tools {
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
-.sep {
-  height: 18px;
-  border-left: 1px solid var(--line);
+#access {
+  color: var(--ink-2);
+  font-size: var(--text-13);
+  white-space: nowrap;
+}
+/* The border keeps the pressed state from relying on color. */
+#theme-toggle {
+  padding-inline: var(--space-2);
+  border: 1px solid transparent;
+}
+#theme-toggle[aria-pressed='true'] {
+  border-color: var(--control);
+  color: var(--ink);
 }
 button {
   font-weight: 500;
@@ -184,6 +191,7 @@ button:disabled {
 }
 /* These touch a clipping edge, so draw the outline inside. */
 #preview:focus-visible,
+#rail-toggle:focus-visible,
 #workflow-list button:focus-visible,
 .folder-list button:focus-visible {
   outline-offset: -2px;
@@ -230,15 +238,6 @@ button:disabled {
 #record svg {
   color: var(--cool);
 }
-.heading {
-  margin: var(--space-4) 0 var(--space-3);
-}
-h1 {
-  font-size: var(--text-24);
-  font-weight: 500;
-  letter-spacing: -0.5px;
-  line-height: 1.25;
-}
 h2 {
   font-size: var(--text-16);
   letter-spacing: -0.2px;
@@ -249,33 +248,130 @@ h3 {
   font-size: var(--text-13);
   font-weight: 500;
 }
-.layout {
+/* Panes touch. One hairline separates each neighbor. */
+.workbench {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+main {
   display: grid;
   grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.1fr);
-  gap: var(--space-4);
-  align-items: start;
+  min-height: 0;
 }
-.stack {
-  display: grid;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
+.rail {
+  width: 224px;
+  border-right: 1px solid var(--line);
 }
-.card {
-  background: var(--panel);
-  padding: var(--space-4);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--line);
+.rail > * {
+  padding: var(--space-2);
 }
-/* Join the cards in a column into one panel with a 1px seam between them. */
-.stack > .card {
-  border: 0;
-}
-.stack > .card + .card {
+.rail > section,
+.rail > footer {
+  padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--line);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.rail > button,
+.rail-nav button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+}
+.rail-nav button {
+  padding-inline: var(--space-2);
+}
+.rail > button {
+  padding: var(--space-2) var(--space-4);
+  border-radius: 0;
+}
+.rail-nav [aria-current] {
+  background: var(--line);
+  color: var(--ink);
+}
+.rail :is(.rail-nav button, #rail-toggle):enabled:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+.rail svg {
+  flex-shrink: 0;
+}
+.rail-label {
+  min-width: 0;
+}
+#active-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail footer {
+  color: var(--muted);
+  font-size: var(--text-12);
+}
+.rail footer p {
+  margin-top: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.rail h2 {
+  font-size: var(--text-13);
+}
+#rail-toggle[aria-expanded='false'] ~ :is(section, footer) {
+  display: none;
+}
+.rail:has(#rail-toggle[aria-expanded='false']) {
+  width: 48px;
+}
+#rail-toggle[aria-expanded='false'] ~ .rail-nav button {
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: var(--space-2) 0;
+}
+.pane {
+  min-width: 0;
+  background: var(--panel);
+}
+.pane + .pane {
+  border-left: 1px solid var(--line);
+}
+.pane > * {
+  padding: var(--space-4);
+}
+.pane > * + * {
+  border-top: 1px solid var(--line);
+}
+/* Each pane scrolls on its own unless the window is too short or narrow to hold them. */
+@media (width >= 800px) and (height >= 600px) {
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+  .workbench {
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+  main {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .rail,
+  .pane {
+    overflow-y: auto;
+  }
+}
+/* Keep the bar on one row while the panes sit side by side. */
+@media (max-width: 1399px) {
+  .bar {
+    column-gap: var(--space-3);
+  }
+  .bar .brand div,
+  .bar .crumb > span:first-child,
+  .bar button svg {
+    display: none;
+  }
 }
 label {
   display: block;
@@ -437,15 +533,13 @@ ol {
 }
 .editor {
   background: var(--deep);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-block: 1px solid var(--line);
   color: var(--ink-2);
-  margin: var(--space-4) 0;
-  overflow: hidden;
+  margin: var(--space-3) calc(-1 * var(--space-4)) var(--space-3);
 }
 .tab {
   border-bottom: 1px solid var(--line);
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-4);
   font: var(--text-12) var(--mono);
 }
 .tab b {
@@ -585,11 +679,6 @@ p,
   background: var(--bad-soft);
   color: var(--bad);
 }
-footer {
-  padding: var(--space-6) 0 var(--space-8);
-  color: var(--muted);
-  font-size: var(--text-12);
-}
 dialog {
   width: min(490px, 94vw);
   padding: var(--space-5);
@@ -599,7 +688,7 @@ dialog {
   background: var(--panel);
 }
 dialog::backdrop {
-  background: color-mix(in oklch, var(--deep) 70%, transparent);
+  background: var(--backdrop);
 }
 #form > .between {
   padding-bottom: var(--space-3);
@@ -703,47 +792,54 @@ dialog textarea {
   width: max-content;
 }
 @media (max-width: 950px) {
-  .frame {
-    padding: 0 var(--space-5);
-  }
   .controls {
     gap: 0;
   }
 }
-@media (max-width: 800px) {
-  .layout {
+@media (width < 800px) {
+  .workbench,
+  main {
     grid-template-columns: minmax(0, 1fr);
   }
-  .frame {
-    max-width: 660px;
+  .rail,
+  .rail:has(#rail-toggle[aria-expanded='false']) {
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
-  h1 {
-    font-size: var(--text-20);
+  .rail-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .tools {
-    gap: var(--space-3);
+  #active-scenario {
+    grid-column: 1 / -1;
+  }
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav #active-scenario {
+    grid-column: auto;
+  }
+  #workflow-list {
+    max-height: 34vh;
+    overflow: auto;
+  }
+  .pane + .pane {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .crumb {
+    flex-basis: 60%;
   }
 }
 @media (max-width: 550px) {
-  .frame {
-    padding: 0 var(--space-3);
+  .bar > .row {
+    flex-wrap: wrap;
   }
-  .brand span,
-  .sep,
-  .tools #mode {
-    display: none;
-  }
-  .tools #connection {
-    min-width: 28px;
-  }
-  .heading {
-    align-items: start;
-    flex-direction: column;
-  }
-  .heading .row {
+  .bar > .row:last-child {
     width: 100%;
   }
-  .heading button {
+  .bar > .row:last-child button {
     flex: 1;
   }
   input,
@@ -757,11 +853,6 @@ dialog textarea {
   }
   .idx {
     display: none;
-  }
-  footer {
-    flex-direction: column;
-    align-items: start;
-    gap: var(--space-1);
   }
   .line {
     gap: var(--space-2);
@@ -779,9 +870,6 @@ dialog {
   overflow-wrap: anywhere;
 }
 
-#request-form {
-  margin-top: var(--space-4);
-}
 #request-form label {
   margin-top: 0;
 }
@@ -802,35 +890,24 @@ dialog {
 #saved-requests {
   margin-top: var(--space-3);
 }
-#saved-requests summary {
+summary {
   cursor: pointer;
   font-weight: 500;
+}
+#scenario-details {
+  margin-top: var(--space-3);
+}
+#scenario-summary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 #request-history p {
   flex: 1 1 240px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   margin: 0;
-}
-.project-bar {
-  margin-bottom: var(--space-4);
-  padding-block: var(--space-2);
-  flex-wrap: wrap;
-}
-.project-bar strong {
-  overflow-wrap: anywhere;
-}
-#agent-history,
-#inbox,
-#knowledge,
-#projects {
-  border-color: transparent;
-  background: transparent;
-  color: var(--ink-2);
-}
-:is(#agent-history, #inbox, #knowledge, #projects):enabled:hover {
-  background: var(--line);
-  color: var(--ink);
 }
 #project-preview {
   max-height: 28vh;
@@ -845,15 +922,6 @@ dialog {
   margin-top: var(--space-3);
   color: var(--bad);
 }
-@media (max-width: 550px) {
-  .project-bar .row {
-    width: 100%;
-    flex-wrap: wrap;
-  }
-  .project-bar button {
-    flex: 1 1 40%;
-  }
-}
 #comparison-actions:not(:empty) {
   display: flex;
   flex-wrap: wrap;
@@ -863,19 +931,18 @@ dialog {
 
 .review { flex-wrap: wrap; }
 
-.workflows {
-  grid-column: 1 / -1;
-}
 #workflow-list {
   display: grid;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-  max-height: 34vh;
-  overflow: auto;
+  margin-top: var(--space-2);
   color: var(--muted);
   font-size: var(--text-13);
 }
 #workflow-list button {
+  padding: var(--space-2);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
@@ -892,20 +959,6 @@ dialog {
   color: var(--muted);
   font-size: var(--text-12);
   font-weight: 400;
-}
-@media (min-width: 1100px) {
-  .frame {
-    max-width: 1520px;
-  }
-  .layout {
-    grid-template-columns: minmax(210px, 0.55fr) minmax(0, 0.96fr) minmax(0, 1.1fr);
-  }
-  .workflows {
-    grid-column: 1;
-  }
-  #workflow-list {
-    max-height: 65vh;
-  }
 }
 #record-status {
   margin-top: var(--space-2);
@@ -963,7 +1016,9 @@ dialog {
   outline: 1px solid var(--line);
 }
 
-.sr-only {
+.sr-only,
+#rail-toggle[aria-expanded='false'] .rail-label,
+#rail-toggle[aria-expanded='false'] ~ .rail-nav .rail-label {
   position: absolute;
   width: 1px;
   height: 1px;

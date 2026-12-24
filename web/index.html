@@ -6,56 +6,67 @@
     <meta name="color-scheme" content="dark" />
     <title>Casewright Studio · Playwright test editor</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/theme.css" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header>
-      <div class="frame row">
-        <div class="brand">
-          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <path d="M22 6H6v20h16" stroke="currentColor" stroke-width="4" />
-            <path d="m13 16 4 4 9-9" stroke="var(--ink-2)" stroke-width="3" />
-          </svg>
-          Casewright <span>Studio</span>
-        </div>
-        <div class="row tools">
-          <a class="plain" id="dashboard-link" href="/dashboard" target="_blank" rel="noopener noreferrer">Dashboard</a>
-          <button id="connection" class="plain">
-            <i class="dot"></i><span id="mode">Local mode</span></button
-          ><span class="sep"></span><button class="plain" id="guide" data-icon="book">Guide</button>
-        </div>
+    <header class="bar" data-recording-lock>
+      <h1 class="sr-only">Test workspace</h1>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path d="M22 6H6v20h16" stroke="currentColor" stroke-width="4" />
+          <path d="m13 16 4 4 9-9" stroke="var(--ink-2)" stroke-width="3" />
+        </svg>
+        <div>Casewright <span>Studio</span></div>
+      </div>
+      <div class="crumb">
+        <span>Scenario <span aria-hidden="true">/</span></span>
+        <strong id="project-status" role="status" aria-label="Local project">Unsaved scenario</strong>
+        <span class="badge" id="badge" role="status" aria-label="Approval">Draft</span>
+      </div>
+      <nav class="views" aria-label="Views">
+        <span aria-current="page">Workspace</span>
+        <a class="plain" id="dashboard-link" href="/dashboard" target="_blank" rel="noopener noreferrer">Dashboard</a>
+      </nav>
+      <div class="row tools">
+        <span id="access" hidden><i class="dot"></i></span>
+        <button id="connection" class="plain"><span id="mode">Local mode</span></button>
+        <button class="plain" id="guide">Guide</button>
+        <button class="plain" id="theme-toggle" aria-pressed="false">Light theme</button>
+      </div>
+      <div class="row">
+        <button id="open" data-icon="upload">Import</button>
+        <button id="save-revision" disabled>Save revision</button>
+        <button id="new" data-icon="plus">New test</button>
       </div>
     </header>
-    <main class="frame">
-      <div class="row heading">
-        <h1>Test workspace</h1>
-        <div class="row">
-          <button id="open" data-icon="upload">Import</button
-          ><button id="new" data-icon="plus">New test</button>
+    <div class="workbench">
+      <aside class="rail" id="rail" aria-label="Workspace tools" data-recording-lock>
+        <button id="rail-toggle" data-icon="sidebar" aria-expanded="true" aria-controls="rail"><span class="rail-label">Sidebar</span></button>
+        <div class="rail-nav">
+          <button id="active-scenario" data-icon="file" aria-current="true"><span class="rail-label">Active scenario <small id="active-name"></small></span></button>
+          <button id="inbox" data-icon="inbox"><span class="rail-label">Approval inbox</span> <span id="inbox-count">0</span></button>
+          <button id="agent-history" data-icon="history"><span class="rail-label">Agent history</span></button>
+          <button id="knowledge" data-icon="book"><span class="rail-label">Knowledge base</span></button>
+          <button id="projects" data-icon="folder"><span class="rail-label">Projects</span></button>
         </div>
-      </div>
-      <section class="card row between project-bar" aria-label="Local project">
-        <strong id="project-status" role="status" aria-label="Local project">Unsaved scenario</strong>
-        <div class="row">
-          <button id="agent-history">Agent history</button>
-          <button id="inbox">Approval inbox <span id="inbox-count">0</span></button>
-          <button id="knowledge">Knowledge base</button>
-          <button id="save-knowledge" hidden>Save to knowledge base</button>
-          <button id="projects" data-icon="book">Projects</button>
-          <button id="save-revision" data-icon="plus" disabled>Save revision</button>
-        </div>
-      </section>
-      <div class="layout">
-        <aside class="card workflows" aria-labelledby="workflows-heading">
+        <section class="workflows" id="saved-workflows" aria-labelledby="workflows-heading">
           <h2 id="workflows-heading">Saved workflows</h2>
-          <button id="save-suite">Save approved specs</button>
+          <button id="save-suite" class="link">Save approved specs</button>
           <div id="workflow-list">Loading…</div>
-        </aside>
-        <div class="stack">
-          <section class="card setup">
+        </section>
+        <footer>
+          <p>Human approval is required before export or execution. Save a local revision or download a plan before closing.</p>
+          Casewright Studio 0.1.0
+        </footer>
+      </aside>
+      <main>
+        <div class="pane scenario">
+          <section class="setup" aria-labelledby="scenario-heading" data-recording-lock>
             <div class="row between">
-              <h2>Scenario</h2>
+              <h2 id="scenario-heading">Scenario</h2>
               <button class="link small" id="example" data-icon="reset">Load example</button>
             </div>
             <label
@@ -65,35 +76,38 @@
                 placeholder="What should this test verify?"
                 autocomplete="off"
             /></label>
-            <label
-              >Start URL<input
-                id="target"
-                maxlength="512"
-                placeholder="https://your-test-app.example"
-                autocomplete="off"
-                spellcheck="false"
-            /></label>
-            <label>Login state path <span class="quiet">Optional</span>
-              <input id="login-state" maxlength="160" autocomplete="off" spellcheck="false"
-                placeholder="playwright/.auth/reviewer.json" aria-describedby="login-help" />
-            </label>
-            <small id="login-help">Exported tests use this file. Enter a path under playwright/.auth/ without any secrets. Keep the file local. Studio does not load it.</small>
-            <label
-              >Requirement <span class="quiet">Optional</span
-              ><textarea
-                id="goal"
-                rows="2"
-                maxlength="4000"
-                placeholder="Describe the steps and the outcome you expect."
-              ></textarea>
-            </label>
+            <details id="scenario-details">
+              <summary>Start URL, login and requirement <small id="scenario-summary"></small></summary>
+              <label
+                >Start URL<input
+                  id="target"
+                  maxlength="512"
+                  placeholder="https://your-test-app.example"
+                  autocomplete="off"
+                  spellcheck="false"
+              /></label>
+              <label>Login state path <span class="quiet">Optional</span>
+                <input id="login-state" maxlength="160" autocomplete="off" spellcheck="false"
+                  placeholder="playwright/.auth/reviewer.json" aria-describedby="login-help" />
+              </label>
+              <small id="login-help">Exported tests use this file. Enter a path under playwright/.auth/ without any secrets. Keep the file local. Studio does not load it.</small>
+              <label
+                >Requirement <span class="quiet">Optional</span
+                ><textarea
+                  id="goal"
+                  rows="2"
+                  maxlength="4000"
+                  placeholder="Describe the steps and the outcome you expect."
+                ></textarea>
+              </label>
+            </details>
             <div class="row between narrow">
               <button id="record" class="plain" data-icon="record">Record actions</button
               ><button id="ai" class="soft" data-icon="spark">Draft with AI</button>
             </div>
           </section>
-          <section class="card steps" aria-labelledby="steps-heading">
-            <div class="row between">
+          <section class="steps" aria-labelledby="steps-heading">
+            <div class="row between" data-recording-lock>
               <h2 id="steps-heading">Test steps <span id="total"></span></h2>
               <div class="row">
                 <button id="undo" class="link small" title="Undo (Ctrl/⌘ Z)" disabled>Undo</button>
@@ -101,10 +115,11 @@
                 <button id="add" data-icon="plus" class="link small">Add step</button>
               </div>
             </div>
+            <!-- Never lock an ancestor of this status. It holds Cancel recording. -->
             <div id="record-status" role="status" aria-label="Recording" tabindex="-1">Not recording</div>
-            <div id="notes" hidden></div>
-            <ol id="steps"></ol>
-            <section id="data" hidden aria-label="Data rows">
+            <div id="notes" data-recording-lock hidden></div>
+            <ol id="steps" data-recording-lock></ol>
+            <section id="data" data-recording-lock hidden aria-label="Data rows">
               <div class="row between">
                 <h2>Data rows</h2>
                 <button id="add-row" class="link small" data-icon="plus">Add row</button>
@@ -113,14 +128,29 @@
               <div id="data-rows"></div>
             </section>
           </section>
+          <form id="request-form" data-recording-lock>
+            <label for="request">Test request</label>
+            <div class="row">
+              <input id="request" maxlength="1000" autocomplete="off" aria-describedby="request-help"
+                placeholder="Test the invoice approval flow" />
+              <button type="submit" class="soft" id="send-request">Submit request</button>
+              <button type="button" id="import-issue" hidden>Import from connected app…</button>
+            </div>
+            <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
+            <div role="status" aria-label="Request results">
+              <div id="request-status"></div>
+              <div id="request-matches"></div>
+            </div>
+            <details id="saved-requests">
+              <summary>Saved requests</summary>
+              <div id="request-history" aria-live="polite"></div>
+            </details>
+          </form>
         </div>
-        <div class="stack right">
-          <div class="card output">
+        <div class="pane code" data-recording-lock>
+          <div class="output">
             <section aria-label="Workflow details">
-              <div class="row between">
-                <h2>Playwright preview</h2>
-                <span class="badge" id="badge" role="status" aria-label="Approval">Draft</span>
-              </div>
+              <h2>Playwright preview</h2>
               <div class="workflow-meta">
                 <div id="workflow-issue"></div>
                 <div id="workflow-confidence"></div>
@@ -145,10 +175,11 @@
               <button class="plain" id="save" data-icon="file">Save plan</button
               ><button class="primary" id="approve" data-icon="check" disabled>Approve test</button
               ><button id="save-spec" hidden>Save to folder</button
+              ><button id="save-knowledge" hidden>Save to knowledge base</button
               ><button id="export" class="primary" data-icon="download" hidden>Export test</button>
             </div>
           </div>
-          <section id="runs" class="card">
+          <section id="runs">
             <div class="row between">
               <h2>Test runs</h2>
               <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
@@ -197,30 +228,8 @@
             <div id="comparison-actions"></div>
           </section>
         </div>
-      </div>
-      <form id="request-form" class="card">
-        <label for="request">Test request</label>
-        <div class="row">
-          <input id="request" maxlength="1000" autocomplete="off" aria-describedby="request-help"
-            placeholder="Test the invoice approval flow" />
-          <button type="submit" class="soft" id="send-request">Submit request</button>
-          <button type="button" id="import-issue" hidden>Import from connected app…</button>
-        </div>
-        <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
-        <div role="status" aria-label="Request results">
-          <div id="request-status"></div>
-          <div id="request-matches"></div>
-        </div>
-        <details id="saved-requests">
-          <summary>Saved requests</summary>
-          <div id="request-history" aria-live="polite"></div>
-        </details>
-      </form>
-      <footer>
-        Casewright Studio &nbsp;·&nbsp; 0.1.0
-        <span>Save a local revision or download a plan before closing.</span>
-      </footer>
-    </main>
+      </main>
+    </div>
     <template id="picker-template">
       <dialog id="element-picker" aria-label="Pick element">
         <form method="dialog"><button>Cancel picking</button></form>
