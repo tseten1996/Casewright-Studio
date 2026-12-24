@@ -73,7 +73,7 @@ export function metricsStore(db: DatabaseSync) {
     prune,
     repairSummary() {
       const group = z.object({
-        kind: z.enum(['repair', 'check']), provider: z.enum(['mock', 'openai', 'claude', 'copilot']),
+        kind: z.enum(['repair', 'check']), provider: z.enum(['mock', 'memory', 'openai', 'claude', 'copilot']),
         accepted: bit, decision: z.enum(['pending', 'added', 'discarded', 'approved']).nullable(),
         count: z.int().positive(),
       });
