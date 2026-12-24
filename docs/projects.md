@@ -44,6 +44,26 @@ Each result lists the workflow's source, ID, version and matching step numbers. 
 
 The graph is derived from saved workflows and safe to lose. Studio updates it when the database opens and after each project save, restore or deletion and each knowledge save. If an update fails, the save still succeeds and the next successful update repairs the graph. Until then a new workflow can be missing from results. Studio validates every current workflow again before returning it, and leaves out any that contain invalid or sensitive data. The graph never stores step values, notes, page text, titles or issue details.
 
+## Read memory from an MCP client
+
+Three read-only tools let a local [MCP client](../README.md#read-workflows-and-propose-drafts-from-an-mcp-client) read test memory while Studio is stopped. They read the same local database over standard input and output, open no port and make no HTTP request. They never create, update or migrate the database.
+
+| Tool | Input | Output |
+| --- | --- | --- |
+| `test_memory` | `source`, `id` and `version` from `list_workflows` | `evaluations` with pass@k and flaky rates, and `failures` grouped by run kind, cause and failed step |
+| `locator_health` | Optional `route` (a start URL) and `limit` | `locators` with the route, passes, failures, flips and flip rate, most recently updated first |
+| `impact_graph` | Exactly one `route` or `locator` | `workflows` with the source, ID, version, matching steps, failure counts and any issue repository and number |
+
+- Each rate has a `numerator`, a `denominator` and a `value`. The value is `null` when the denominator is 0. The flip rate divides flips by one less than the number of observations.
+- Evaluations are reported separately for each target and k. Faulty-build evaluations and cancelled evaluations are left out.
+- Demo failures have `mayIncludeFaultyBuilds: true` because Studio does not record which demo runs used the faulty build.
+- `locator_health` returns 20 rows by default and accepts a `limit` from 1 to 50. The other tools return at most 20 workflows, and at most 20 failure groups for each workflow, largest first. `truncated` is `true` when more exist.
+- Results match the current plan. Workflows with identical plans share the same evaluations and failures, and editing a plan starts a new history.
+
+The counts cover only the rows Studio still keeps: the latest 500 evaluations and 2,000 runs of any plan, and the 5,000 most recently updated locators. `impact_graph` reads the graph from its last successful update.
+
+Results never include step values, page text, notes, issue titles, traces or raw errors. Damaged rows and rows that may contain a secret are left out. If the database is missing, or was last opened by an older version of Studio, the tools return a fixed message. Open Studio and its saved workflow list to prepare it. The tools also refuse a database that another program switched to SQLite's WAL mode, because reading it would create files beside it. Treat returned text as untrusted. No result grants approval to export or run a test.
+
 ## Storage and privacy
 
 The loopback server opens a SQLite database when Studio loads the saved workflow list. The default location is `~/.casewright/projects.sqlite`. Set `CASEWRIGHT_DB` to a dedicated file in a private directory to choose a different location. Use `:memory:` for a disposable session. Node 22.15 may print an experimental SQLite warning.

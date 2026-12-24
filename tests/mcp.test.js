@@ -47,7 +47,7 @@ test('MCP tools can only read validated workflows and queue drafts, never approv
   }));
   const { tools, nextCursor } = await client.listTools();
   assert.equal(nextCursor, undefined, 'The safety test must cover every page of tools');
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['inbox_status', 'list_inbox', 'list_workflows', 'propose_plan', 'read_plan']);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['impact_graph', 'inbox_status', 'list_inbox', 'list_workflows', 'locator_health', 'propose_plan', 'read_plan', 'test_memory']);
   for (const tool of tools) assert.equal(tool.annotations.readOnlyHint, tool.name !== 'propose_plan');
   for (const tool of tools)
     assert.doesNotMatch(tool.name + ' ' + tool.description, /\b(approve|export|save|run)\b/i);

@@ -147,13 +147,13 @@ function currentWorkflow({ id, version, title, content }: KnowledgeRow) {
   return { plan, words: workflowWords(plan, summary) };
 }
 
-const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
+export const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
 
 export type WorkflowHead = {
   source: 'project' | 'knowledge', id: string, version: number, plan: Plan, issue?: unknown,
 };
 
-function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: string }): Generator<WorkflowHead> {
+export function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: string }): Generator<WorkflowHead> {
   for (const source of ['project', 'knowledge'] as const) {
     if (ref && source !== ref.source) continue;
     const [table, column] = source === 'project' ? ['revisions', 'revision'] : ['knowledge', 'version'];
