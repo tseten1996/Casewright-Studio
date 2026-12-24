@@ -70,10 +70,11 @@ target for the workbench redesign. Do not extend the card layout they replace.
   `--panel` for panes and dialogs, and `--deep` for fields and code. Crisp Daylight gives the
   same three roles their own light values.
 - **Signals:** amber marks people: actions, focus and approval. Cool blue marks machines:
-  connection, recording, runs in progress and readings. Use green and crimson only for
-  outcomes, errors, destructive text and diffs.
-- **Syntax colors:** code may use a separate syntax token group. Syntax tokens must never
-  signal status, and outcome tokens must never color syntax.
+  connection, recording, runs in progress and readings. Reserve the outcome tokens, green
+  and crimson, for outcomes, errors, destructive text and diffs.
+- **Syntax colors:** code may use a separate syntax token group with its own hues, including
+  greens and reds. Syntax tokens must never signal status, and outcome tokens must never
+  color syntax.
 - **Type:** Host Grotesk for reading and controls. Atkinson Hyperlegible Mono for measured
   values and code. Both fonts are bundled in `web/fonts/` with their licenses. Do not load
   fonts from another origin.
