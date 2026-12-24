@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { getJson } from '@/lib/api';
 import { PassRateChart, FlakinessChart, CausesChart } from './charts';
 import { Card, CardTitle, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { groupByPlan, passAtKRate, percent, type Evaluation } from './metrics';
 
 export function EvalsTab() {
@@ -17,10 +18,12 @@ export function EvalsTab() {
     return () => { active = false; };
   }, []);
 
-  if (!rows) return <p role="status">Loading evaluations…</p>;
-  if (rows === 'error') return <Alert variant="destructive">Could not load evaluations.</Alert>;
+  if (!rows) return <Skeleton role="status" aria-label="Loading evaluations" className="h-64" />;
+  if (rows === 'error') return (
+    <Alert variant="destructive"><AlertDescription>Could not load evaluations.</AlertDescription></Alert>
+  );
   if (!rows.length) return (
-    <Alert><AlertDescription>No evaluations recorded yet. Run Evaluate in Studio.</AlertDescription></Alert>
+    <Alert role="status"><AlertDescription>No evaluations recorded yet. Run Evaluate in Studio.</AlertDescription></Alert>
   );
   const plans = groupByPlan(rows);
   const selected = plans.get(plan) ?? rows;
@@ -35,24 +38,25 @@ export function EvalsTab() {
   };
 
   return (
-    <div className="grid gap-5">
-      <label className="flex items-center gap-3 text-sm font-medium">
+    <div className="grid grid-cols-1 gap-4">
+      <label className="flex items-center gap-3 text-xs font-semibold">
         Plan
-        <select className="min-w-0 rounded-md border bg-card p-2" value={plan} onChange={e => setPlan(e.target.value)}>
+        <select className="min-w-0 rounded-md border border-input bg-card px-3 py-1.5 text-base font-normal sm:text-sm" value={plan} onChange={e => setPlan(e.target.value)}>
           <option value="">All plans</option>
           {[...plans].map(([digest, group]) => (
             <option key={digest} value={digest}>{group.find(row => row.label)?.label ?? 'Plan'} · {digest.slice(0, 10)}</option>
           ))}
         </select>
       </label>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {/* The 1px gaps show the card background as dividers in either column count. */}
+      <Card className="grid grid-cols-2 gap-px overflow-hidden bg-border py-0 sm:grid-cols-4">
         {Object.entries(summaries).map(([name, value]) => (
-          <Card key={name} className="gap-2">
-            <CardTitle className="px-6 text-sm text-muted-foreground">{name}</CardTitle>
-            <CardContent className="text-2xl font-semibold tabular-nums">{value}</CardContent>
-          </Card>
+          <div key={name} className="grid gap-1 bg-card py-3">
+            <CardTitle className="px-4 text-xs text-muted-foreground">{name}</CardTitle>
+            <CardContent className="text-2xl leading-tight font-semibold tabular-nums">{value}</CardContent>
+          </div>
         ))}
-      </div>
+      </Card>
       <PassRateChart rows={selected} />
       <FlakinessChart rows={selected} />
       <CausesChart rows={selected} />

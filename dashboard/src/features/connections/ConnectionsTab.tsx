@@ -37,7 +37,7 @@ export function ConnectionsTab() {
   );
 
   return (
-    <div className="rounded-lg border">
+    <div className="rounded-lg border bg-card">
       <Table aria-label="Connections">
         <TableHeader>
           <TableRow>
@@ -49,14 +49,14 @@ export function ConnectionsTab() {
             <TableRow key={row.id}>
               <TableCell className="font-medium">{row.label}</TableCell>
               <TableCell>
-                <Badge variant={row.status === 'configured' ? 'default' : row.status === 'unavailable' ? 'destructive' : 'outline'}>
+                <Badge variant={row.status === 'configured' ? 'secondary' : row.status === 'unavailable' ? 'destructive' : 'outline'}>
                   {labels[row.status]}
                 </Badge>
               </TableCell>
               <TableCell className="min-w-40 whitespace-normal">{row.reason}</TableCell>
-              <TableCell className="min-w-64 py-3 whitespace-normal">
+              <TableCell className="min-w-64 whitespace-normal">
                 {row.setup}
-                {row.envVars.map(name => <code className="block text-xs text-muted-foreground" key={name}>{name}</code>)}
+                {row.envVars.map(name => <code className="block font-mono text-xs text-muted-foreground" key={name}>{name}</code>)}
               </TableCell>
             </TableRow>
           ))}
