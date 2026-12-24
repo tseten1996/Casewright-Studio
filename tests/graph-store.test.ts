@@ -232,6 +232,39 @@ test('a damaged or sensitive issue link is left out and a later link appears wit
   assert.deepEqual(await linked(), { repo: 'example/shop', number: 9 });
 });
 
+test('an issue link that contains a configured secret is left out', async t => {
+  const previous = process.env.CASEWRIGHT_GITHUB_TOKEN;
+  process.env.CASEWRIGHT_GITHUB_TOKEN = 'synthetic-marker';
+  t.after(() => {
+    if (previous === undefined) delete process.env.CASEWRIGHT_GITHUB_TOKEN;
+    else process.env.CASEWRIGHT_GITHUB_TOKEN = previous;
+  });
+  const { store, graph, impact } = workspace(t);
+  const entry = store.saveKnowledge(orders);
+  store.linkIssue(entry, { repo: 'example/shop-synthetic-marker', number: 7 });
+  await graph.sync();
+  const result = (await impact({ locator: save })).get(entry.id);
+  assert.deepEqual(result.steps, [2, 3]);
+  assert.equal(result.issue, undefined);
+});
+
+test('references without a workflow row are cleared so later saves reach the graph', async t => {
+  const { store, graph, db, steps } = workspace(t);
+  const first = store.saveKnowledge(orders).id;
+  await graph.sync();
+  db.exec(`PRAGMA foreign_keys = OFF;
+    INSERT INTO graph_references VALUES ('knowledge', 'deleted', 1, 'click', NULL, 'private');
+    DELETE FROM graph_workflows;`);
+  const second = store.saveKnowledge(stock).id;
+  await graph.sync();
+  assert.deepEqual(await steps({ locator: save }), new Map([[first, [2, 3]], [second, [1]]]));
+  assert.equal(db.prepare('SELECT count(*) AS rows FROM graph_references WHERE id = ?').get('deleted').rows, 0);
+
+  for (const table of ['graph_workflows', 'graph_references']) for (const change of ['INSERT', 'UPDATE', 'DELETE'])
+    db.exec(`CREATE TRIGGER ${table}_${change} BEFORE ${change} ON ${table} BEGIN SELECT RAISE(ABORT, 'write'); END`);
+  await graph.sync();
+});
+
 test('damaged run rows are not counted', async t => {
   const { store, graph, db, fail, impact } = workspace(t);
   const { id } = store.saveKnowledge(orders);
@@ -254,9 +287,9 @@ test('the graph stores no values, notes, titles or locator text', async t => {
     assert.ok(!rows.includes(text), text);
 });
 
-async function studio(t: TestContext) {
-  const { file, db, steps } = workspace(t);
-  const server = makeServer(file);
+async function studio(t: TestContext, compare?: Parameters<typeof makeServer>[2]) {
+  const { file, db, impact, steps } = workspace(t);
+  const server = makeServer(file, undefined, compare);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -270,7 +303,7 @@ async function studio(t: TestContext) {
     assert.equal(response.status, 200, path + ' ' + JSON.stringify(result));
     return result;
   }
-  return { db, steps, post };
+  return { db, impact, steps, post };
 }
 
 const project = { plan: orders, requirement: '', notes: '' };
@@ -308,4 +341,16 @@ test('a failed graph update keeps every save and the next one repairs the graph'
   db.exec('DROP TRIGGER graph_full');
   const { id: copy } = await post('projects/save', project);
   assert.deepEqual(await steps({ locator: save }), new Map([[id, [1, 2]], [knowledge.id, [1]], [copy, [2, 3]]]));
+});
+
+test('a failure recorded by Studio counts toward the saved workflow', async t => {
+  const { impact, post } = await studio(t, async (_plan, _base, faulty) => faulty
+    ? { passed: true, message: 'private' }
+    : { passed: false, failedStep: 2, cause: 'timed out', message: 'private' });
+  const plan = { ...orders, url: '/demo' };
+  const { id } = await post('projects/save', { ...project, plan });
+  const { token } = await post('approve', { plan, reviewed: true });
+  await post('compare', { plan, token });
+  assert.deepEqual((await impact({ locator: save })).get(id).failures,
+    [{ kind: 'demo', cause: 'timed out', failedStep: 2, count: 1 }]);
 });

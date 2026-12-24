@@ -64,6 +64,9 @@ export function sqliteGraphStore(
     async sync() {
       db.exec('BEGIN IMMEDIATE');
       try {
+        // A reference without its workflow row would block that workflow's next insert.
+        db.exec(`DELETE FROM graph_references AS r WHERE NOT EXISTS
+          (SELECT 1 FROM graph_workflows AS w WHERE w.source = r.source AND w.id = r.id)`);
         const missing = new Map(db.prepare(`SELECT source, id, json_array(version, plan_digest, json((
             SELECT json_group_array(json_array(step, action, route, locator_key) ORDER BY step)
             FROM graph_references AS r WHERE r.source = w.source AND r.id = w.id

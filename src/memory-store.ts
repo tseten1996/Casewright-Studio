@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { validateLocator, type PlanLocator, type Step } from './plan.js';
 import { knowledgePlan } from './projects.js';
-import { sensitive } from './sensitive.js';
+import { checkSecret, sensitive } from './sensitive.js';
 
 export type LocatorOutcome = { locator: PlanLocator; passed: boolean };
 export type LocatorHealth = {
@@ -86,10 +86,18 @@ export const impactQuery = z.strictObject({
   route: z.unknown().transform(routeOrPath).optional(), locator: locator.optional(),
 }).refine(query => (query.route === undefined) !== (query.locator === undefined), 'Send a route or a locator.');
 
-// A damaged link must not hide its workflow.
+function safeRepo(repo: string): boolean {
+  try {
+    checkSecret('Repository', repo);
+    return !repo.split('/').some(part => sensitive('', part));
+  } catch {
+    return false;
+  }
+}
+
+// A damaged or sensitive link must not hide its workflow.
 export const issueRef = z.object({
-  repo: z.string().regex(/^[\w-]+\/[\w.-]+$/).refine(repo => !repo.split('/').some(part => sensitive('', part))),
-  number: z.int().positive(),
+  repo: z.string().regex(/^[\w-]+\/[\w.-]+$/).refine(safeRepo), number: z.int().positive(),
 }).optional().catch(undefined);
 
 // Each flip starts a new streak, and the last streak matches the last result.
