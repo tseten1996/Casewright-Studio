@@ -306,6 +306,8 @@ for (const [name, change] of [
   ['without graph tables', 'DROP TABLE graph_references; DROP TABLE graph_workflows'],
   ['without metrics tables', 'DROP TABLE eval_runs; DROP TABLE run_events'],
   ['with a newer schema', 'PRAGMA user_version = 2'],
+  // Even a read-only connection to a WAL database leaves files beside it.
+  ['in WAL mode', 'PRAGMA journal_mode = WAL'],
 ]) {
   test(`a database ${name} is unavailable and is not migrated`, async t => {
     const { seed, sql, rejects } = await workspace(t);
@@ -314,6 +316,24 @@ for (const [name, change] of [
     for (const [tool, args] of calls) await rejects(tool, args, unavailable);
   });
 }
+
+test('evaluations with fields that contradict each other do not change any rate', async t => {
+  const { seed, sql, read } = await workspace(t);
+  let ref: object;
+  await seed(async store => {
+    ref = { source: 'knowledge', ...store.saveKnowledge(orders) };
+    await evaluate(store, [false, false]);
+    for (let index = 0; index < 6; index++) await evaluate(store, [true, true]);
+  });
+  sql(`UPDATE eval_runs SET all_passed = 0 WHERE id = 2;
+    UPDATE eval_runs SET pass_rate = 0 WHERE id = 3;
+    UPDATE eval_runs SET causes = '{"unknown":1}' WHERE id = 4;
+    UPDATE eval_runs SET pass_at_k = 0 WHERE id = 5;
+    UPDATE eval_runs SET flaky = 1 WHERE id = 6;
+    UPDATE eval_runs SET passes = 1 WHERE id = 7;`);
+  const none = { numerator: 0, denominator: 1, value: 0 };
+  assert.deepEqual((await read('test_memory', ref)).evaluations, [{ target: 'local', k: 2, passAtK: none, flaky: none }]);
+});
 
 test('tampered and sensitive rows are omitted without hiding healthy rows', async t => {
   const { seed, sql, read, rejects } = await workspace(t);

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { closeSync, openSync, readSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { GraphReader, ImpactFailure, LocatorHealth, MemoryReader } from './memory-store.js';
 import { metricsStore } from './metrics-store.js';
@@ -15,8 +16,22 @@ export type ProjectMemory = {
   planResults(ref: WorkflowRef): PlanResults | undefined;
 };
 
+// SQLite creates -wal and -shm files beside a WAL database, even on a read-only connection.
+// Bytes 18 and 19 of the file header are 2 in WAL mode, so check them before SQLite opens the file.
+function refuseWal(file: string) {
+  const versions = Buffer.alloc(2);
+  const descriptor = openSync(file, 'r');
+  try {
+    readSync(descriptor, versions, 0, 2, 18);
+  } finally {
+    closeSync(descriptor);
+  }
+  if (versions.includes(2)) throw new Error('Unsupported journal mode.');
+}
+
 // Use a separate connection so agent reads cannot initialize or migrate Studio storage.
 export async function readMemory<T>(read: (memory: ProjectMemory) => Promise<T>, file = defaultFile): Promise<T> {
+  refuseWal(file);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout = 2000');
@@ -47,10 +62,11 @@ export function flipRate({ passes, failures, flips }: Pick<LocatorHealth, 'passe
   return rate(flips, Math.max(0, passes + failures - 1));
 }
 
-// A cancelled evaluation never finished its k attempts. Flags that contradict the counts mean a tampered row.
-function completed({ faulty, cancelled, k, passes, failures, passAtK, flaky }: PlanResults['evaluations'][number]) {
-  return !faulty && !cancelled && passes + failures === k &&
-    passAtK === passes > 0 && flaky === (passes > 0 && failures > 0);
+// A cancelled evaluation never finished its k attempts. Fields that contradict the counts mean a tampered row.
+function completed({ faulty, cancelled, k, passes, failures, passRate, passAtK, allPassed, flaky, causes }: PlanResults['evaluations'][number]) {
+  const explained = Object.values(causes).reduce((sum, count) => sum + count, 0);
+  return !faulty && !cancelled && passes + failures === k && explained === failures && passRate === passes / k &&
+    passAtK === passes > 0 && allPassed === (passes === k) && flaky === (passes > 0 && failures > 0);
 }
 
 export function evaluationRates(evaluations: PlanResults['evaluations']) {

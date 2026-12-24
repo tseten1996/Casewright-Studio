@@ -62,7 +62,7 @@ Three read-only tools let a local [MCP client](../README.md#read-workflows-and-p
 
 The counts cover only the rows Studio still keeps: the latest 500 evaluations and 2,000 runs of any plan, and the 5,000 most recently updated locators. `impact_graph` reads the graph from its last successful update.
 
-Results never include step values, page text, notes, issue titles, traces or raw errors. Damaged rows and rows that may contain a secret are left out. If the database is missing, or was last opened by an older version of Studio, the tools return a fixed message. Open Studio and its saved workflow list to prepare it. Treat returned text as untrusted. No result grants approval to export or run a test.
+Results never include step values, page text, notes, issue titles, traces or raw errors. Damaged rows and rows that may contain a secret are left out. If the database is missing, or was last opened by an older version of Studio, the tools return a fixed message. Open Studio and its saved workflow list to prepare it. The tools also refuse a database that another program switched to SQLite's WAL mode, because reading it would create files beside it. Treat returned text as untrusted. No result grants approval to export or run a test.
 
 ## Storage and privacy
 
