@@ -108,3 +108,15 @@ After an approved run reports **target not found**, choose a **Repair adapter** 
 Keep credentials in the server environment. For each remote repair, Studio asks for confirmation before sending the action, candidate indexes, locator types and roles. Locator names, field values, page text, the plan and the trace stay local. The adapter can choose a listed index or refuse.
 
 Studio checks the approval and trace, validates the choice and shows the failed step’s before and after locators. **Dismiss** leaves the plan unchanged. **Load repair as draft** replaces only that locator and clears approval. Review and approve the draft before exporting or running it. Studio never applies a suggestion or reruns the plan automatically.
+
+### Rejected and approved repairs
+
+Both repair routes check your earlier decisions before calling a provider. The approval, adapter and consent checks still come first, so a remote adapter needs consent even when Studio can answer locally.
+
+- **Rejected candidates.** Dismissing a repair excludes that candidate for the same start URL and failed locator. Studio removes it from the list the provider receives. Undoing a loaded repair also rejects it, and redoing it makes the candidate available again. When every candidate was rejected, Studio reports **No repair available** without calling a provider.
+- **Session only.** Studio keeps the latest 256 rejections in server memory and never saves them. Restarting Studio clears them.
+- **Approved repairs.** Studio reuses a repair you approved earlier for the same start URL and failed locator when exactly one eligible locator remains. That locator must be among the current trace candidates, must not be rejected and must not have failed in its latest recorded result. Otherwise the selected provider is asked as usual, including when local memory cannot be read.
+
+A reused repair makes no network request and appears in **Agent history** with the provider `memory`. It is a new draft, so loading it clears approval and it needs review like any other. Studio never reuses a repair to change an assertion.
+
+The editor also discards a proposal that arrives after the plan, approval or run report has changed. Studio treats that as a rejection, so a candidate you never reviewed can be skipped until you restart Studio.

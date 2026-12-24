@@ -3,7 +3,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 
-test('keyboard review of a renamed target loads only an unapproved draft', async ({ page }) => {
+test('keyboard review skips a dismissed repair and reuses an approved one as an unapproved draft', async ({ page }) => {
+  test.setTimeout(60_000);
   const servers = [];
   async function bind(server) {
     servers.push(server.listen(0, '127.0.0.1'));
@@ -13,9 +14,23 @@ test('keyboard review of a renamed target loads only an unapproved draft', async
   try {
     const target = await bind(createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html');
-      res.end('<button>Store &lt;img&gt;</button>');
+      res.end('<button>Store &lt;img&gt;</button><button>Keep</button>' +
+        '<output data-testid="saved">Pear</output>');
     }));
     await page.goto(await bind(makeServer(':memory:', target)));
+    async function approve() {
+      await page.locator('#approve').click();
+      await page.locator('#reviewed').check();
+      await page.locator('#submit').click();
+      await expect(page.locator('#badge')).toHaveText('Approved');
+    }
+    const report = page.locator('#report .fail').last();
+    async function runMissingTarget() {
+      await page.locator('#run-local').click();
+      await page.getByRole('checkbox').check();
+      await page.locator('#submit').click();
+      await expect(report).toContainText('Cause: target not found', { timeout: 12000 });
+    }
     await page.locator('#open').click();
     await page.locator('#source').fill(JSON.stringify({
       title: 'Save item', url: target + '/renamed', steps: [
@@ -24,14 +39,8 @@ test('keyboard review of a renamed target loads only an unapproved draft', async
       ],
     }));
     await page.locator('#submit').click();
-    await page.locator('#approve').click();
-    await page.locator('#reviewed').check();
-    await page.locator('#submit').click();
-    await page.locator('#run-local').click();
-    await page.getByRole('checkbox').check();
-    await page.locator('#submit').click();
-    const report = page.locator('#report .fail');
-    await expect(report).toContainText('Cause: target not found', { timeout: 12000 });
+    await approve();
+    await runMissingTarget();
     const adapter = report.getByRole('combobox', { name: 'Repair adapter' });
     await expect(adapter).toBeVisible();
     await adapter.press('Home');
@@ -48,11 +57,27 @@ test('keyboard review of a renamed target loads only an unapproved draft', async
     await expect(page.locator('#badge')).toHaveText('Approved');
     await suggest.press('Enter');
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Load repair as draft' }).press('Enter');
-    await expect(page.locator('#badge')).toHaveText('Draft');
-    await expect(page.locator('#preview')).toContainText('Store <img>');
-    await expect(page.locator('#export')).toBeHidden();
-    await expect(page.locator('#run-local')).toBeDisabled();
+    await expect(dialog.getByRole('status')).toContainText(/Before.*Save.*After.*Keep/s);
+    async function loadDraft() {
+      await dialog.getByRole('button', { name: 'Load repair as draft' }).press('Enter');
+      await expect(page.locator('#badge')).toHaveText('Draft');
+      await expect(page.locator('#preview')).toContainText('Keep');
+      await expect(page.locator('#export')).toBeHidden();
+      await expect(page.locator('#run-local')).toBeDisabled();
+    }
+    await loadDraft();
+
+    // Approve the repair, then return to the broken plan and run it again.
+    await approve();
+    await page.locator('#undo').click();
+    await expect(page.locator('#preview')).not.toContainText('Keep');
+    await approve();
+    await runMissingTarget();
+    await suggest.press('Enter');
+    await expect(dialog.getByRole('status')).toContainText(/Before.*Save.*After.*Keep/s);
+    await loadDraft();
+    await page.locator('#agent-history').click();
+    await expect(page.locator('#content section').first()).toContainText('memory');
   } finally {
     for (const server of servers) server.close();
   }
