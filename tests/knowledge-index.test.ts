@@ -46,7 +46,7 @@ function faulty(fault?: Fault) {
       },
     };
   };
-  return { wrap, statements, queries };
+  return { wrap, statements, queries, fail: (next: Fault) => { fault = next; } };
 }
 
 const modes = [undefined, 'missing module', 'failed write', 'failed query'] as const;
@@ -194,4 +194,49 @@ test('rejected requests are neither saved nor used to query the index', t => {
   }
   assert.equal(index.statements.length, before);
   assert.deepEqual(store.listRequests().requests, []);
+});
+
+for (const phase of ['save', 'backfill']) {
+  test('a partly filled index stops narrowing requests after a failed ' + phase + ' until it reopens cleanly', t => {
+    const file = database(t);
+    const index = faulty();
+    let store = openProjects(file, index.wrap);
+    const db = new DatabaseSync(file);
+    t.after(() => { db.close(); store.close(); });
+    store.saveKnowledge(titled('Invoice review'));
+    db.exec("UPDATE knowledge SET content = '{}' WHERE title = 'Invoice review'");
+    if (phase === 'save') index.fail('failed write');
+    const receipt = store.saveKnowledge(titled('Receipt review'));
+    if (phase === 'backfill') {
+      store.close();
+      db.exec("DELETE FROM knowledge_index WHERE words LIKE '%receipt%'");
+      store = openProjects(file, faulty('failed write').wrap);
+    }
+
+    const matches = [{ ...receipt, title: 'Receipt review' }];
+    assert.deepEqual(store.submitRequest('receipt'), { received: true, matches, skipped: 1 });
+    assert.deepEqual(store.composeDraft('receipt', [receipt]), { plan: titled('Receipt review'), sources: [{ ...receipt }] });
+
+    store.close();
+    store = openProjects(file);
+    assert.deepEqual(store.submitRequest('receipt'), { received: true, matches, skipped: undefined });
+  });
+}
+
+test('a setup error stops narrowing even when later index statements succeed', t => {
+  const file = database(t);
+  const first = openProjects(file);
+  first.saveKnowledge(titled('Invoice review'));
+  const receipt = first.saveKnowledge(titled('Receipt review'));
+  first.close();
+  const store = openProjects(file, db => ({
+    exec() { throw new Error('database is locked'); },
+    prepare: sql => db.prepare(sql),
+  }));
+  const db = new DatabaseSync(file);
+  t.after(() => { db.close(); store.close(); });
+  db.exec("UPDATE knowledge SET content = '{}' WHERE title = 'Invoice review'");
+  assert.deepEqual(store.submitRequest('receipt'),
+    { received: true, matches: [{ ...receipt, title: 'Receipt review' }], skipped: 1 });
+  assert.deepEqual(store.composeDraft('receipt', [receipt]).sources, [{ ...receipt }]);
 });
