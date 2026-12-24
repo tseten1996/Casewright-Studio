@@ -16,10 +16,10 @@ declare global {
 }
 
 // Controls in index.html and the dialog templates below.
-function $(id: 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
+function $(id: 'active-scenario' | 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
-    | 'projects' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
+    | 'projects' | 'rail-toggle' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'theme-toggle' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
@@ -29,7 +29,7 @@ function $(id: 'visit'): HTMLElementTagNameMap['a'];
 function $(id: 'action' | 'before' | 'by' | 'container-role' | 'delivery-destination' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
 function $(id: 'form' | 'request-form'): HTMLElementTagNameMap['form'];
-function $(id: 'saved-requests'): HTMLElementTagNameMap['details'];
+function $(id: 'saved-requests' | 'scenario-details'): HTMLElementTagNameMap['details'];
 function $(id: 'picker-template' | 'repair-template'): HTMLElementTagNameMap['template'];
 function $(id: 'dialog' | 'send-dialog' | 'import-dialog' | 'element-picker'): HTMLElementTagNameMap['dialog'];
 function $(id: 'picker-page'): HTMLElementTagNameMap['canvas'];
@@ -54,6 +54,10 @@ const icons = {
   up: 'm6 14 6-6 6 6',
   down: 'm6 10 6 6 6-6',
   trash: 'M4 6h16M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
+  sidebar: 'M3 4h18v16H3zM9 4v16',
+  inbox: 'M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z',
+  history: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  folder: 'M3 5h6l2 3h10v11H3z',
   cursor: 'm4 3 6 17 2-7 7-2zM14 14l6 6',
 };
 function icon(name) {
@@ -73,6 +77,17 @@ window.addEventListener('casewright-theme', syncTheme);
 $('theme-toggle').onclick = () =>
   window.casewrightTheme.set(window.casewrightTheme.get() === 'light' ? 'dark' : 'light');
 syncTheme();
+$('rail-toggle').onclick = () => {
+  const toggle = $('rail-toggle');
+  const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+  // Collapsing hides this section, so check it before the focused entry disappears.
+  if (!expanded && $('saved-workflows').contains(document.activeElement)) toggle.focus();
+  toggle.setAttribute('aria-expanded', String(expanded));
+  // The icon strip hides its labels, so show each one on hover.
+  for (const button of $('rail').querySelectorAll<HTMLElement>(':scope > button, .rail-nav button'))
+    button.title = expanded ? '' : button.querySelector('.rail-label').firstChild.textContent.trim();
+};
+$('active-scenario').onclick = () => $('name').focus();
 const escapeHTML = (s: unknown) =>
   String(s).replace(
     /[&<>"']/g,
@@ -487,7 +502,14 @@ function syncApprovalButton() {
 }
 function sync() {
   const approved = Boolean(token),
-    demo = plan().url === '/demo';
+    { title, url, loginStatePath } = plan(),
+    demo = url === '/demo';
+  $('active-name').textContent = title || 'Untitled test';
+  $('scenario-summary').textContent = [
+    url || 'No start URL',
+    loginStatePath ? 'Login state set' : 'No login state',
+    $('goal').value.trim() ? 'Requirement set' : 'No requirement',
+  ].join(' · ');
   $('approve').hidden = approved;
   syncApprovalButton();
   $('save-knowledge').hidden = !approved || savedToken === token;
@@ -1061,6 +1083,8 @@ function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   $('target').value = data.url;
   $('login-state').value = data.loginStatePath ?? '';
   $('goal').value = requirement;
+  // Only ever open this. Closing it could hide a field someone is editing.
+  if (!data.url) $('scenario-details').open = true;
   const panel = $('notes');
   panel.hidden = !notes.length;
   if (notes.length) panel.textContent = notes.join('\n');
@@ -1414,9 +1438,7 @@ async function recorderSession(url: string, replay?: { plan: Plan, token: string
   const opener = $(replay ? 'replay' : 'record');
   $('dialog').close();
   // Keep the pending import from overwriting edits while the recorder is open.
-  const controls = document.querySelectorAll<HTMLElement>(
-    'header, main > :not(.layout), .workflows, .right, .setup, .steps > :not(#record-status)',
-  );
+  const controls = document.querySelectorAll<HTMLElement>('[data-recording-lock]');
   controls.forEach((element) => (element.inert = true));
   status.classList.add('active');
   status.textContent = replay
@@ -1535,7 +1557,7 @@ async function manageRecordings() {
 $('guide').onclick = () =>
   dialog(
     'Try the sample',
-    '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the steps in the center and the generated test on the right.</p>' +
+    '<p><strong>1. Inspect the rule.</strong> The sample rejects a blank license. Check the test steps and the generated test beside them.</p>' +
       '<p><strong>2. Approve and run.</strong> Install Chromium first with <strong>npx playwright install chromium</strong>. Run both builds. The faulty form adds a driver despite showing the right error.</p>' +
       '<p><strong>3. Try removing the last assertion.</strong> Approve again and choose <strong>Compare both builds</strong>. If both pass, choose <strong>Review missing check</strong> to restore the assertion.</p>' +
       '<p><strong>4. Create your own.</strong> Import a recording or start a new test. Save the plan as JSON to reopen later. Export the approved TypeScript file to your repository.</p>',

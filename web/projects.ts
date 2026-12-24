@@ -57,7 +57,13 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     if (edited && current !== downloaded) window.addEventListener('beforeunload', warnBeforeLeaving);
     else window.removeEventListener('beforeunload', warnBeforeLeaving);
     const next = document.createDocumentFragment();
-    if (active) next.append(active.title + ' · ', measured('v' + active.revision), edited ? ' · Unsaved changes' : ' · Saved');
+    if (active) {
+      // A long title truncates on its own, so the revision and save state stay visible.
+      const title = document.createElement('span');
+      title.className = 'project-title';
+      title.textContent = active.title;
+      next.append(title, ' · ', measured('v' + active.revision), edited ? ' · Unsaved changes' : ' · Saved');
+    }
     else next.append('Unsaved scenario');
     // Rewriting the same text would make a screen reader repeat it on every edit.
     if ($('project-status').textContent !== next.textContent) $('project-status').replaceChildren(next);
