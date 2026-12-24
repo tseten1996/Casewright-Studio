@@ -50,10 +50,6 @@ async function openInbox(page) {
 }
 
 async function expectAccessible(page, scope = 'html') {
-  // axe cannot resolve text contrast over the header texture and skips it page-wide.
-  await page.evaluate(() => {
-    document.styleSheets[0].insertRule('body::before { content: none; }', document.styleSheets[0].cssRules.length);
-  });
   const { violations } = await new AxeBuilder({ page }).include(scope).analyze();
   expect(violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
 }
@@ -61,9 +57,18 @@ async function expectAccessible(page, scope = 'html') {
 /** Contrast of a computed color against the surface painted next to it. */
 function paint(locator, property) {
   return locator.evaluate((element, property) => {
-    const channels = color => color.match(/[\d.]+/g).map(Number);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    // Chromium returns oklch() as written, so let the canvas convert it to sRGB.
+    const pixel = color => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data;
+    };
     const luminance = color => {
-      const [r, g, b] = channels(color).map(value => {
+      const [r, g, b] = Array.from(pixel(color), value => {
         const channel = value / 255;
         return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
       });
@@ -72,12 +77,109 @@ function paint(locator, property) {
     const style = getComputedStyle(element);
     // An inset outline is painted over the element. Anything else borders its container.
     let surface = property === 'outlineColor' && parseFloat(style.outlineOffset) < 0 ? element : element.parentElement;
-    while (channels(getComputedStyle(surface).backgroundColor)[3] === 0) surface = surface.parentElement;
+    while (pixel(getComputedStyle(surface).backgroundColor)[3] === 0) surface = surface.parentElement;
     const [light, dark] = [style[property], getComputedStyle(surface).backgroundColor]
       .map(luminance).sort((a, b) => b - a);
     return { contrast: (light + 0.05) / (dark + 0.05), style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
   }, property);
 }
+
+/** The computed value of a color variable from web/style.css. */
+function token(page, name) {
+  return page.evaluate(name => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(${name})`;
+    const { color } = getComputedStyle(probe);
+    probe.remove();
+    return color;
+  }, name);
+}
+
+async function expectColors(locator, text, background) {
+  await expect(locator).toHaveCSS('color', await token(locator.page(), text));
+  await expect(locator).toHaveCSS('background-color', await token(locator.page(), background));
+}
+
+async function expectFlat(page) {
+  expect(await page.evaluate(() => [...document.querySelectorAll('*')]
+    .filter(element => element.checkVisibility())
+    .flatMap(element => [undefined, '::before', '::after'].map(pseudo => getComputedStyle(element, pseudo)))
+    .filter(style => style.boxShadow !== 'none' || style.backgroundImage.includes('gradient')).length)).toBe(0);
+}
+
+test('surfaces use the graphite tokens without shadows or gradients', async ({ page }) => {
+  await expect(page.locator('html')).toHaveCSS('background-color', 'oklch(0.17 0.008 250)');
+  await expect(page.locator('.setup')).toHaveCSS('background-color', 'oklch(0.21 0.009 250)');
+  await expect(page.locator('.editor')).toHaveCSS('background-color', 'oklch(0.135 0.007 250)');
+  await expect(page.locator('#preview')).toHaveCSS('background-color', 'oklch(0.135 0.007 250)');
+  await expectFlat(page);
+  await page.locator('#new').hover();
+  await expectFlat(page);
+  await page.getByRole('button', { name: /^Edit step 1:/ }).click();
+  await expect(page.locator('#dialog')).toHaveCSS('background-color', 'oklch(0.21 0.009 250)');
+  await expectFlat(page);
+});
+
+test('cards in a column join into one panel', async ({ page }) => {
+  const [setup, steps] = await Promise.all(['.setup', '.steps'].map(card => page.locator(card).boundingBox()));
+  expect(steps.y).toBeCloseTo(setup.y + setup.height, 0);
+  await expect(page.locator('.stack').first()).toHaveCSS('border-radius', '10px');
+  await expect(page.locator('.steps')).toHaveCSS('border-top', '1px solid ' + await token(page, '--line'));
+});
+
+test('approve, then export, is the only amber control', async ({ page }) => {
+  const amber = async () => {
+    await page.mouse.move(0, 0);
+    const accent = await token(page, '--accent');
+    return page.locator('a, button').evaluateAll((controls, accent) => controls
+      .filter(control => !control.closest('dialog') && control.checkVisibility()
+        && getComputedStyle(control).backgroundColor === accent)
+      .map(control => control.id), accent);
+  };
+  await expect.poll(amber).toEqual(['approve']);
+  await expect(page.locator('#approve')).toHaveCSS('color', await token(page, '--accent-ink'));
+  await approve(page);
+  await expect.poll(amber).toEqual(['export']);
+});
+
+test('amber marks approval, cool marks a run, green and crimson mark its outcome', async ({ page }) => {
+  await expect(page.locator('#badge')).toHaveCSS('color', await token(page, '--ink-2'));
+  await approve(page);
+  await expectColors(page.locator('#badge'), '--accent', '--accent-soft');
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await page.route('**/api/run', async route => {
+    await held;
+    await route.continue();
+  });
+  const result = page.locator('#report .result').last();
+  await page.locator('#good').click();
+  await expect(result).toContainText('Launching');
+  await expectColors(result, '--cool', '--cool-soft');
+  release(undefined);
+  await expect(result).toContainText('Passed', { timeout: 28_000 });
+  await expectColors(result, '--ok', '--ok-soft');
+  await page.locator('#bad').click();
+  await expect(result).toContainText('Failed', { timeout: 28_000 });
+  await expectColors(result, '--bad', '--bad-soft');
+  await expect(result.locator('.snapshots')).not.toContainText('Loading', { timeout: 28_000 });
+  // Page snapshots scroll without a tab stop, so this checks contrast only.
+  const { violations } = await new AxeBuilder({ page }).include('#report').withRules('color-contrast').analyze();
+  expect(violations).toEqual([]);
+});
+
+test('the operating system theme does not change page colors', async ({ page }) => {
+  const colors = () => page.evaluate(() => [...document.querySelectorAll('html, body, body *')]
+    .filter(element => element.checkVisibility())
+    .map(element => {
+      const { color, backgroundColor, borderTopColor } = getComputedStyle(element);
+      return [color, backgroundColor, borderTopColor];
+    }));
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  const light = await colors();
+  await page.emulateMedia({ colorScheme: 'dark' });
+  expect(await colors()).toEqual(light);
+});
 
 test('the editor starts near the top and mobile has no horizontal scroll', async ({ page }) => {
   expect((await page.locator('.layout').boundingBox()).y).toBeLessThanOrEqual(210);
@@ -147,7 +249,7 @@ test('keyboard focus and field borders stand out from their surfaces', async ({ 
   await approve(page);
   // Keyboard modality makes programmatic focus match :focus-visible.
   await page.keyboard.press('Tab');
-  for (const id of ['name', 'new', 'copy', 'preview']) {
+  for (const id of ['name', 'new', 'copy', 'preview', 'export']) {
     const control = page.locator('#' + id);
     await control.focus();
     const outline = await paint(control, 'outlineColor');
@@ -180,7 +282,13 @@ test('the workspace loads and uses the bundled fonts', async ({ page }) => {
     .map(async family => (await document.fonts.load('16px "' + family + '"')).map(face => face.status))));
   expect(statuses).toEqual([['loaded'], ['loaded']]);
   await expect(page.locator('body')).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
-  await expect(page.locator('#preview')).toHaveCSS('font-family', /^"Atkinson Hyperlegible Mono", ui-monospace,/);
+  for (const selector of ['h1', 'h2', 'label', 'button']) {
+    const text = page.locator(selector).first();
+    await expect(text).toHaveCSS('font-family', /^"Host Grotesk", Inter,/);
+    await expect(text).toHaveCSS('font-weight', '500');
+  }
+  for (const selector of ['#preview', '#steps .idx', '#steps .desc small', '#total', '.num', '#filename'])
+    await expect(page.locator(selector).first()).toHaveCSS('font-family', /^"Atkinson Hyperlegible Mono", ui-monospace,/);
 });
 
 test('approval works on fallback fonts when the font files fail to load', async ({ page }) => {

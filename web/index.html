@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>Casewright Studio · Playwright test editor</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
@@ -12,15 +13,15 @@
       <div class="frame row">
         <div class="brand">
           <svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true">
-            <rect width="34" height="34" rx="10" fill="#086651" />
+            <rect width="34" height="34" rx="10" fill="var(--line)" />
             <path
               d="m8 16 7 7 11-13"
-              stroke="#A7F5BF"
+              stroke="var(--ink)"
               stroke-width="3.5"
               stroke-linecap="round"
               stroke-linejoin="round"
             />
-            <path d="m17 26 6-7" stroke="white" stroke-width="2" stroke-linecap="round" />
+            <path d="m17 26 6-7" stroke="var(--ink-2)" stroke-width="2" stroke-linecap="round" />
           </svg>
           Casewright <span>Studio</span>
         </div>
@@ -37,7 +38,7 @@
         <h1>Test workspace</h1>
         <div class="row">
           <button id="open" data-icon="upload">Import</button
-          ><button id="new" class="primary" data-icon="plus">New test</button>
+          ><button id="new" data-icon="plus">New test</button>
         </div>
       </div>
       <section class="card row between project-bar" aria-label="Local project">
