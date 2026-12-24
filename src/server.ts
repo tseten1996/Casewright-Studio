@@ -45,6 +45,7 @@ import { approvedChoice, limitCandidates, sessionRejections, type RepairDraft } 
 import type { Proposal, ProposalProvider } from './proposal.js';
 import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './eval.js';
 import { runDemo } from './runner.js';
+import { appBugMessage, triageFailure, type Triage, type TriageHistory } from './triage.js';
 
 const files = new Map([
   ['/dashboard', ['dashboard/index.html', 'text/html']],
@@ -142,6 +143,7 @@ type ComparisonRunner = (...args: Parameters<typeof runDemo>) => Promise<{ passe
 
 type WithHistory<T> = Awaited<T> & { history?: Awaited<ReturnType<typeof githubHistory>> };
 type Comparison = WithHistory<ReturnType<typeof compareBuilds>>;
+type LocalReport = Partial<Awaited<ReturnType<typeof runLocal>>['rows'][number]> & { passed: boolean, triage?: Triage };
 type DemoResult = WithHistory<ReturnType<typeof runDemo>> & { suggestions?: ReturnType<typeof suggestedChecks> };
 
 // Single-user, loopback-only server. A review token binds actions to one exact plan.
@@ -166,7 +168,7 @@ export function makeServer(
   const commits = new Map<string, Awaited<ReturnType<typeof reviewCommit>>>();
   const savedReviews = new Map<string, SaveReview>();
   const adapters = listAdapters();
-  const repairs = new Map();
+  const repairs = new Map<string, { approval: Approval; stepIndex: number; triage?: Triage }>();
   // Repair drafts by proposal record, held until a human approves the exact plan.
   const repairDrafts = new Map<string, RepairDraft>();
   const rejections = sessionRejections();
@@ -228,6 +230,28 @@ export function makeServer(
 
   function rememberRun({ url, steps }: Plan, result: Parameters<typeof runOutcomes>[1]) {
     return remember(memory => memory.recordOutcomes({ route: url, outcomes: runOutcomes(steps, result) }));
+  }
+
+  async function triageHistory({ plan, digest }: Approval, failedStep?: number): Promise<TriageHistory> {
+    const past: TriageHistory = {};
+    try {
+      projects ??= openProjects(projectFile);
+      // Check every retained run. Each data row records its own run, so one passing row says nothing about the others.
+      if (!plan.rows) past.planPassed = projects.metrics.runSeries(2000)
+        .some(run => run.passed && run.kind === 'local' && run.planDigest === digest);
+    } catch {
+      // History is optional. Triage falls back to the current run.
+    }
+    try {
+      const locator = plan.steps[failedStep - 1]?.locator;
+      if (locator) {
+        const [health] = await projects.memory.locatorHealth({ route: plan.url, locators: [locator] });
+        past.locatorPasses = health?.passes ?? 0;
+      }
+    } catch {
+      // Memory is optional too.
+    }
+    return past;
   }
 
   function trackRepair(plan: Plan, stepIndex: number, draft: { recordId?: string; plan?: Plan }) {
@@ -930,9 +954,18 @@ export function makeServer(
           running = false;
         }
       }
-      if (path === '/api/heal') {
+      function explainAppBug(triage?: Triage) {
+        return appBugMessage(triage, !plan.rows && !traceSkipReason(plan));
+      }
+      function requireRepair() {
         const repair = repairs.get(data.trace);
         if (repair?.approval !== approval) fail('Choose a missing target from this approved run.', 403);
+        const appBug = explainAppBug(repair.triage);
+        if (appBug) fail('Locator repair is blocked. ' + appBug, 409);
+        return repair;
+      }
+      if (path === '/api/heal') {
+        const repair = requireRepair();
         const adapter = (await adapters).find(item => item.id === data.adapter);
         if (!adapter) fail('Unknown agent adapter.');
         if (!adapter.available) fail('Agent adapter unavailable.');
@@ -958,8 +991,7 @@ export function makeServer(
         }
       }
       if (path === '/api/repair') {
-        const repair = repairs.get(data.trace);
-        if (repair?.approval !== approval) fail('Choose a missing target from this approved run.', 403);
+        const repair = requireRepair();
         const controller = new AbortController();
         const cancel = () => controller.abort();
         res.once('close', cancel);
@@ -1015,7 +1047,7 @@ export function makeServer(
         if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
           // Match the trace store's ten-archive retention window.
           if (repairs.size >= traceLimit) repairs.delete(repairs.keys().next().value);
-          repairs.set(result.trace, { approval, stepIndex: result.failedStep - 1 });
+          repairs.set(result.trace, { approval, stepIndex: result.failedStep - 1, triage: result.triage });
         }
         if (result.passed) approval.runs.clean++;
         else if (expectedFaultyFailure) approval.runs.expectedFaultyFailures++;
@@ -1044,12 +1076,19 @@ export function makeServer(
           pendingBaselines.clear();
           const hashes = Array.from({ length: plan.rows?.length ?? 1 }, (_, index) => baselines(index));
           const result = await runLocal(plan, target, controller.signal, undefined, traces, viewport, hashes);
-          const reports = result.rows ?? [result];
+          const reports: LocalReport[] = result.rows ?? [result];
           // Older archives can expire before the batch report reaches the editor.
           const archived = reports.filter(report => report.trace);
           for (const report of archived.slice(0, -traceLimit)) {
             delete report.trace;
             report.traceSkipReason = 'Trace expired during this run.';
+          }
+          // Read history for every row before recording any of them.
+          for (const report of reports) {
+            if (report.passed || report.needsBaseline) continue;
+            report.triage = triageFailure(report, await triageHistory(approval, report.failedStep));
+            const appBug = explainAppBug(report.triage);
+            if (appBug) report.message += ' ' + appBug;
           }
           for (const [index, report] of reports.entries()) {
             if (reviewScreenshot(report, index, hashes[index])) return sendRun(result, viewport);

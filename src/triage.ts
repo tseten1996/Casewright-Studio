@@ -3,7 +3,7 @@ export type Verdict = 'likely-app-bug' | 'selector-drift' | 'undetermined';
 export type AppError = { kind: 'page' | 'console'; step: number };
 export type TriageRun = {
   failedStep?: number; cause?: string;
-  requests: { step: number | null; status: number | null }[]; errors?: AppError[];
+  requests?: { step: number | null; status: number | null }[]; errors?: AppError[];
 };
 // Missing fields mean the history could not be read.
 export type TriageHistory = { planPassed?: boolean; locatorPasses?: number };
@@ -15,7 +15,7 @@ export type Triage = {
 const targetCauses = ['target not found', 'target not unique'];
 const failedAssertion = 'assertion did not match';
 
-export function triageFailure({ failedStep, cause, requests, errors = [] }: TriageRun, history: TriageHistory): Triage {
+export function triageFailure({ failedStep, cause, requests = [], errors = [] }: TriageRun, history: TriageHistory): Triage {
   // An error can surface one step after the action that caused it. Navigation is step zero.
   const recent = (step: number | null) => (step ?? 0) === failedStep || (step ?? 0) === failedStep - 1;
   const recentErrors = (kind: AppError['kind']) => errors.filter(error => error.kind === kind && recent(error.step)).length;
