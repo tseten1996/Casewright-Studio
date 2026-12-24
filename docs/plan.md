@@ -145,6 +145,16 @@ Choose a unique target for single-element operations. The compiler cannot determ
 
 From [src/plan.ts](../src/plan.ts), `validateUrl`, `validateStep` and `validatePlan` return validated data or throw an error. `roles` is a frozen array. `compilePlan(plan)` revalidates its input and returns TypeScript source for `@playwright/test`. The same validated plan produces the same source. These functions perform no network requests or test execution.
 
+`compilePlanWithLines(plan)` takes the same arguments and returns `{ code, stepLines }`. `code` is exactly the string that `compilePlan` returns. `/api/preview` and `/api/approve` return both fields.
+
+`stepLines[i]` lists the 1-based lines of `code` that belong to zero-based step `i`, in ascending order without duplicates. Every step has at least one line:
+
+- An accessibility scan of one element includes every line of its block.
+- `request` and `noRequest` include their setup before the trigger and their final assertion. `noRequest` also includes its `page.off` line.
+- Data rows add their lines from each generated test to the same step entry.
+
+The map leaves out imports, `test.use`, test wrappers, blank lines, the initial navigation, the shared root `waitFor` line and the demo runner's observation code. It is display data. Studio does not save it with projects or include it in the approval hash.
+
 The application controls approval independently. The demo runner supplies Playwright's `baseURL` for `/demo`. The [local app runner](runner.md#local-application-runs) accepts absolute URLs on one configured loopback origin. Other destinations are for export. Validate the destination and test data before running an exported spec in an authorized test environment. Plan validation checks syntax and supported operations. It cannot verify the business requirement, prevent every sensitive input, or prove that the page has reached its final state.
 
 ## Screenshot comparisons

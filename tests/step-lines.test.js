@@ -171,3 +171,61 @@ for (const { name, plan, options, expected } of cases) {
 test('compiling with lines rejects an invalid plan', () => {
   assert.throws(() => compilePlanWithLines({ title: 'Save', url: '/demo', steps: [click] }), /End the plan with an assertion/);
 });
+
+/** @param {import('node:test').TestContext} t */
+async function workspace(t) {
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+  const origin = 'http://127.0.0.1:' + port;
+  return async function post(path, body = {}, status = 200) {
+    const headers = { origin, 'x-casewright': 'studio', 'content-type': 'application/json' };
+    const req = request(origin + '/api/' + path, { method: 'POST', headers, agent: false });
+    req.end(JSON.stringify(body));
+    const [res] = await once(req, 'response');
+    const text = (await res.setEncoding('utf8').toArray()).join('');
+    assert.equal(res.statusCode, status, text);
+    return JSON.parse(text);
+  };
+}
+
+test('preview and approval return step lines beside the code', async t => {
+  const post = await workspace(t);
+  const compiled = compilePlanWithLines(sample);
+  assert.deepEqual(await post('preview', { plan: sample }), compiled);
+  const { token, code, stepLines } = await post('approve', { plan: sample, reviewed: true });
+  assert.ok(token);
+  assert.deepEqual({ code, stepLines }, compiled);
+  assert.deepEqual(Object.keys(await post('preview', { plan: sample, importing: true })), ['plan']);
+});
+
+test('invalid plans and changed approval tokens return no step lines', async t => {
+  const post = await workspace(t);
+  const { token } = await post('approve', { plan: sample, reviewed: true });
+  const invalid = await post('preview', { plan: { ...sample, url: 'file:///tmp/form' } }, 400);
+  assert.deepEqual(Object.keys(invalid), ['error']);
+  const changed = await post('run', { plan: { ...sample, title: 'Changed' }, token }, 403);
+  assert.deepEqual(changed, { error: 'Review and approve this version first.' });
+});
+
+test('a waived missing assertion maps only the real steps in every row', async t => {
+  const post = await workspace(t);
+  const fill = { action: 'fill', locator: { by: 'label', name: 'City' }, parameter: 'City', value: 'Oslo' };
+  const plan = {
+    title: 'Choose a city', url: '/demo', steps: [fill, click],
+    rows: ['Oslo', 'Bergen', 'Tromso'].map(City => ({ name: City, values: { City } })),
+  };
+  const { lint } = await post('approve', { plan, reviewed: true }, 409);
+  const waivers = [{ id: lint[0].id, reason: 'Manual verification of the city form' }];
+  const { token, code, stepLines } = await post('approve', { plan, reviewed: true, waivers });
+  assert.doesNotMatch(code, /draft-end/);
+  assert.deepEqual(stepLines, [[6, 12, 18], [7, 13, 19]]);
+  const source = code.split('\n');
+  assert.deepEqual(stepLines.map(lines => lines.map(line => source[line - 1])), [
+    ['Oslo', 'Bergen', 'Tromso'].map(city => `    await page.getByLabel("City", { exact: true }).fill("${city}");`),
+    Array(3).fill('    ' + clickLine),
+  ]);
+  assert.deepEqual(await post('preview', { plan, token }), { code, stepLines });
+  await post('preview', { plan: { ...plan, title: 'Edited' }, token }, 400);
+});
