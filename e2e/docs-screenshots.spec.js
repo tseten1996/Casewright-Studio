@@ -18,19 +18,26 @@ test.beforeEach(async ({ page }) => {
 
 // Keep images small enough to load quickly in the docs. Pass a higher limit only with a reason.
 async function save(target, file, { mask = [], limit = 60000 } = {}) {
+  const fonts = await target.evaluate(async () => {
+    await document.fonts.ready;
+    return [...document.fonts].map(font => font.status);
+  });
+  expect(fonts, 'Bundled fonts must load before a capture').toEqual(['loaded', 'loaded']);
   const png = await target.screenshot({
     path: resolve(process.cwd(), 'docs', file),
     animations: 'disabled', caret: 'hide', scale: 'css', mask,
-    maskColor: '#e2e8e8',
+    // Matches --line in web/style.css.
+    maskColor: 'oklch(31% 0.01 250)',
   });
   expect(png.length).toBeLessThanOrEqual(limit);
 }
 
 async function capture(panel, name, options) {
-  // Rounded corners and centering on a half pixel expose the page behind the dialog.
+  // Rounded corners, centering on a half pixel and part-pixel heights expose the page behind the dialog.
   await panel.evaluate(element => {
     element.style.borderRadius = '0';
     element.style.margin = '0';
+    if (element.matches('dialog')) element.style.height = Math.ceil(element.getBoundingClientRect().height) + 'px';
   });
   const page = panel.page();
   await page.mouse.move(0, 0);
@@ -38,14 +45,22 @@ async function capture(panel, name, options) {
   await save(panel, 'screenshots/' + name + '.png', options);
 }
 
+for (const font of ['host-grotesk', 'atkinson-hyperlegible-mono']) {
+  test(`capture is refused when ${font} has not loaded`, async ({ page }) => {
+    await page.route(`**/fonts/${font}.woff2`, route => route.abort());
+    await page.reload();
+    await expect(save(page, 'studio.png')).rejects.toThrow('Bundled fonts');
+  });
+}
+
 test('main workspace with the sample loaded', async ({ page }) => {
   await page.setViewportSize(wide);
   await expect(page.locator('#approve')).toBeEnabled();
   await expect(page.locator('#total')).toHaveText('5');
   await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
-  // Keep the last visible button whole at the bottom edge.
-  await page.locator('html').evaluate(root => { root.style.zoom = '0.99'; });
+  // End the image between two buttons so neither is cut off.
   await expect(page.locator('#compare')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#replay')).not.toBeInViewport();
   // The full workspace includes every card and the highlighted code, so it needs more than one panel.
   await save(page, 'studio.png', { limit: 220000 });
 });
@@ -184,10 +199,9 @@ test('proof review before copying the PR summary', async ({ page }) => {
 });
 
 async function openDashboardTab(page, name) {
-  // Fit the full chart panels within the PNG budget.
-  await page.setViewportSize({ width: 800, height: 720 });
+  // The panels sit side by side from 1024px.
+  await page.setViewportSize({ width: 1040, height: 720 });
   await page.goto('/dashboard');
-  await page.locator('#root').evaluate(root => { root.style.zoom = '0.67'; });
   await page.getByRole('tab', { name }).click();
   // Keep chart tooltips hidden when the panel scrolls into view.
   await page.mouse.move(0, 0);
@@ -206,7 +220,8 @@ test('Dashboard Evals for one plan', async ({ page }) => {
   const panel = await openDashboardTab(page, 'Evals');
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(planDigest);
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
-  await capture(panel, 'dashboard-evals');
+  // The side-by-side charts hold more detail than a single dialog.
+  await capture(panel, 'dashboard-evals', { limit: 70000 });
 });
 
 test('Dashboard Activity for runs, repairs and proof', async ({ page }) => {
