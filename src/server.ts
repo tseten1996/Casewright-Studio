@@ -38,8 +38,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { deleteRecording, listRecordings, record } from './record.js';
 import { parseRecording } from './importer.js';
-import { type Plan, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
+import { type Plan, type PlanLocator, isAssertion, validatePlan, validateStep, validateRows, compilePlan, roles } from './plan.js';
 import { draftPlan, modelInfo, rankChecks } from './planner.js';
+import { runOutcomes, type MemoryStore } from './memory-store.js';
 import { runEval, validateK, type EvalAttemptResult, type EvalRunner } from './eval.js';
 import { runDemo } from './runner.js';
 
@@ -162,6 +163,8 @@ export function makeServer(
   const savedReviews = new Map<string, SaveReview>();
   const adapters = listAdapters();
   const repairs = new Map();
+  // Repair drafts by proposal record, held until a human approves the exact plan.
+  const repairDrafts = new Map<string, { route: string; before: PlanLocator; after: PlanLocator }>();
   const deliveries = new Map<string, { proofId: string; destination: string; digest: string }>();
   async function summaryText(proofId: string) {
     const stream = await proofs.read(proofId, 'summary.md');
@@ -201,6 +204,27 @@ export function makeServer(
     projects ??= openProjects(projectFile);
     return projects.history;
   }
+  async function remember(write: (memory: MemoryStore) => Promise<void>) {
+    try {
+      projects ??= openProjects(projectFile);
+      await write(projects.memory);
+    } catch {
+      // Memory is optional. A rejected write must never change a response.
+    }
+  }
+
+  function rememberRun({ url, steps }: Plan, result: Parameters<typeof runOutcomes>[1]) {
+    return remember(memory => memory.recordOutcomes({ route: url, outcomes: runOutcomes(steps, result) }));
+  }
+
+  function trackRepair(plan: Plan, stepIndex: number, draft: { recordId?: string; plan?: Plan }) {
+    if (!draft.recordId || !draft.plan) return;
+    if (repairDrafts.size >= 64) repairDrafts.delete(repairDrafts.keys().next().value);
+    repairDrafts.set(draft.recordId, {
+      route: plan.url, before: plan.steps[stepIndex].locator, after: draft.plan.steps[stepIndex].locator,
+    });
+  }
+
   const agentProvider = process.env.CASEWRIGHT_AGENT_PROVIDER === 'openai' ? 'openai' : 'mock';
   const agentKey = process.env.OPENAI_API_KEY?.trim();
   async function agentOptions(data) {
@@ -616,7 +640,8 @@ export function makeServer(
         if (blocked) return send({ error: 'Resolve or waive drift-lint blockers before approval.', lint }, 409);
         const token = randomUUID();
         const digest = hash(plan);
-        if (typeof data.recordId === 'string') history().approve(data.recordId, digest);
+        const repaired = typeof data.recordId === 'string' && history().approve(data.recordId, digest)
+          ? repairDrafts.get(data.recordId) : undefined;
         const approval: Approval = { plan, digest, waivers, missed: false, runs: { clean: 0, failures: 0, expectedFaultyFailures: 0 } };
         if (guard) approval.guard = {
           baselineDigest: baseline.digest, reportDigest: guard.digest,
@@ -631,6 +656,10 @@ export function makeServer(
         }
         if (approvals.size >= 64) approvals.delete(approvals.keys().next().value);
         approvals.set(token, approval);
+        if (repaired) {
+          repairDrafts.delete(data.recordId);
+          await remember(memory => memory.recordApprovedRepair(repaired));
+        }
         return send({ token, code, lint });
       }
       const approval = approvals.get(data.token);
@@ -747,6 +776,7 @@ export function makeServer(
             ? await (evalRunners.local ?? runLocal)(plan, target, signal, undefined, undefined, viewport)
             : await (evalRunners.demo ?? runDemo)(plan, base, data.faulty === true, undefined, 'chromium', viewport);
           const { passed, failedStep, cause, durationMs, requests } = result;
+          if (data.faulty !== true && !signal.aborted) await rememberRun(plan, result);
           return { passed, failedStep: failedStep > 0 ? failedStep : undefined, cause, durationMs, requests };
         };
         running = true;
@@ -876,12 +906,14 @@ export function makeServer(
           const stream = await traces.download(data.trace).catch(() => undefined);
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
-          return send(await proposeHeal({
+          const draft = await proposeHeal({
             plan, failedStep: repair.stepIndex + 1, cause: 'target not found', candidates: pair.candidates,
           }, provider, controller.signal, {
             record: (kind, proposal, accepted, draft) =>
               history().record(adapter.id, kind, proposal, accepted, draft && hash(draft)),
-          }));
+          });
+          if (draft.status === 'draft') trackRepair(plan, repair.stepIndex, draft);
+          return send(draft);
         } finally {
           res.off('close', cancel);
         }
@@ -897,7 +929,9 @@ export function makeServer(
           const pair = stream && await readSnapshots(stream).catch(() => undefined);
           if (!pair?.candidates?.length) fail('Repair candidates unavailable.', 404);
           const { proposeRepair } = await import('./agent.js');
-          return send(await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, await agentOptions(data)));
+          const draft = await proposeRepair(plan, repair.stepIndex, pair.candidates, controller.signal, await agentOptions(data));
+          trackRepair(plan, repair.stepIndex, draft);
+          return send(draft);
         } finally {
           res.off('close', cancel);
         }
@@ -924,7 +958,7 @@ export function makeServer(
       function sendRun(result, viewport) {
         return send({ ...result, viewport, screenSize: data.screenSize ?? 'desktop', runs: approval.runs, issue: approval.issue });
       }
-      function recordRun(result, kind: 'demo' | 'local', browser: string, expectedFaultyFailure = false) {
+      async function recordRun(result, kind: 'demo' | 'local', browser: string, faulty = false, expectedFaultyFailure = false) {
         const { passed, cause, failedStep, durationMs } = result;
         try {
           projects ??= openProjects(projectFile);
@@ -934,6 +968,7 @@ export function makeServer(
         } catch {
           // Preserve the run response if validation or storage fails.
         }
+        if (!faulty) await rememberRun(plan, result);
         if (!result.passed && result.cause === 'target not found' && result.trace && result.failedStep) {
           // Match the trace store's ten-archive retention window.
           if (repairs.size >= traceLimit) repairs.delete(repairs.keys().next().value);
@@ -975,7 +1010,7 @@ export function makeServer(
           }
           for (const [index, report] of reports.entries()) {
             if (reviewScreenshot(report, index, hashes[index])) return sendRun(result, viewport);
-            recordRun(report, 'local', 'chromium');
+            await recordRun(report, 'local', 'chromium');
           }
           if (!result.cancelled) for (const report of reports) recordInboxRun(approval, report, 'chromium');
           approval.result = 'Approved · Local app ' + (result.cancelled ? 'cancelled' : result.passed ? 'passed' : 'failed');
@@ -1051,7 +1086,7 @@ export function makeServer(
             // Only the faulty result needs the comparison outcome to classify it.
             return faulty ? result : recordRun(result, 'demo', data.browser ?? 'chromium');
           });
-          recordRun(comparison.faulty, 'demo', data.browser ?? 'chromium', comparison.outcome === 'difference');
+          await recordRun(comparison.faulty, 'demo', data.browser ?? 'chromium', true, comparison.outcome === 'difference');
           approval.missed = comparison.outcome === 'missed';
           approval.result = 'Approved · Comparison: ' + comparison.outcome;
           if (!comparison.healthy.passed || !comparison.faulty.passed)
@@ -1062,7 +1097,7 @@ export function makeServer(
         const faulty = data.faulty === true;
         const result: DemoResult = await runDemo(plan, base, faulty, traces, data.browser, viewport, hashes);
         if (reviewScreenshot(result, 0, hashes)) return sendRun(result, viewport);
-        recordRun(result, 'demo', data.browser ?? 'chromium');
+        await recordRun(result, 'demo', data.browser ?? 'chromium', faulty);
         if (!faulty) {
           recordInboxRun(approval, result, data.browser ?? 'chromium');
           result.suggestions = suggestedChecks(plan, result);

@@ -16,6 +16,19 @@ If another tab saves first, Studio rejects an outdated save, restore or deletion
 
 Use **Test request** to submit up to 1,000 characters and find matching local workflows by title, workflow summary, step label or expected text. Studio saves each request in plaintext in the local database, separately from projects. Deleting a project leaves requests intact. Leave out secrets and personal data. Select one or more matches and choose **Compose draft**. Studio combines only those workflows in the order shown. They must share a start URL and total at most 80 steps. The page loads once. Each workflow starts where the previous one finished. Studio skips invalid versions and lists valid matches. If you cancel replacement or Studio is busy, choose **Compose draft** in the results without resubmitting. Draft notes identify the exact entries and versions used. Studio validates the combined plan and regenerates the preview locally. Check the sequence and assertions before choosing **Approve test**. If nothing matches, the current plan stays unchanged. It makes no model call and starts no test.
 
+## Test memory
+
+Studio remembers how locators behave across approved runs in two tables of the same local database. Memory is plaintext, stays on this computer and never approves, changes or runs a test. There is no screen for it yet.
+
+- `locator_memory` keeps one row per start URL and locator, with its passes, failures, flips, last result and update time. A flip is a result that differs from the previous one. Studio keeps the 5,000 most recently updated rows.
+- `approved_repairs` keeps the start URL, the original and replacement locators, the number of approvals and the last approval time. Studio keeps the 1,000 most recently updated rows.
+
+Healthy demo runs, local application runs and completed evaluation attempts update locator counts. Each data row counts separately. A locator counts once per run or data row. It fails only when its step ends with **target not found** or **target not unique**. Steps before a failure count as passes. Studio records nothing for a step that fails for another reason, for a failure without a step number or for `hidden`, `count` and `notCount` checks, which can pass when no element exists. Faulty builds, proof packs, replays, cancelled attempts and runs paused for a new screenshot baseline add nothing.
+
+A repair is recorded only when you add a suggested locator and approve that exact draft. Dismissed and edited drafts are not recorded. Studio tracks the 64 most recent suggestions until it restarts, so approving an older one adds nothing.
+
+Memory holds start URLs and locators, including any container text. It never stores field values, page text, traces or raw errors. If a start URL or locator may contain a secret, Studio skips that run or repair. Damaged rows are ignored. If memory cannot be written, the run, evaluation or approval still completes normally. Deleting a project leaves memory in place.
+
 ## Storage and privacy
 
 The loopback server opens a SQLite database when Studio loads the saved workflow list. The default location is `~/.casewright/projects.sqlite`. Set `CASEWRIGHT_DB` to a dedicated file in a private directory to choose a different location. Use `:memory:` for a disposable session. Node 22.15 may print an experimental SQLite warning.

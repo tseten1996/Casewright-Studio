@@ -31,7 +31,7 @@ function decodeHealth(row: Row): LocatorHealth {
   return locatorHealth.parse({
     route: row.route, locator: decodeLocator(row.locator, row.locator_key),
     passes: row.passes, failures: row.failures, flips: row.flips,
-    lastPassed: row.last_passed === 0 ? false : row.last_passed === 1 ? true : null, updated: row.updated,
+    lastPassed: [false, true][Number(row.last_passed)], updated: row.updated,
   });
 }
 
