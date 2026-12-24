@@ -32,7 +32,7 @@ function validRows<T>(rows: Record<string, unknown>[], decode: (row: Record<stri
 
 export function metricsStore(db: DatabaseSync) {
   // SQLite integers can overflow JS numbers before Zod sees the row.
-  function rows(sql: string, ...params: number[]) {
+  function rows(sql: string, ...params: (number | string)[]) {
     const statement = db.prepare(sql);
     statement.setReadBigInts(true);
     return statement.all(...params).map(row => Object.fromEntries(Object.entries(row).map(
@@ -51,6 +51,19 @@ export function metricsStore(db: DatabaseSync) {
   }).refine(row => (row.workflowId === null) === (row.workflowVersion === null));
 
   const event = runSummary.extend({ created, kind: target, planDigest });
+
+  const decodeRun = (r: Record<string, unknown>) => event.parse({
+    created: r.created, kind: r.kind, browser: r.browser ?? undefined, passed: bit.parse(r.passed),
+    cause: r.cause ?? undefined, failedStep: r.failed_step ?? undefined,
+    durationMs: r.duration_ms ?? undefined, planDigest: r.plan_digest,
+  });
+
+  const decodeEval = (r: Record<string, unknown>) => evaluation.parse({
+    ...r, faulty: bit.parse(r.faulty), passRate: r.pass_rate, passAtK: bit.parse(r.pass_at_k),
+    flaky: bit.parse(r.flaky), allPassed: bit.parse(r.all_passed), cancelled: bit.parse(r.cancelled),
+    medianMs: r.median_ms, causes: JSON.parse(String(r.causes)), planDigest: r.plan_digest,
+    workflowId: r.workflow_id, workflowVersion: r.workflow_version,
+  });
 
   function prune() {
     db.exec(`DELETE FROM eval_runs WHERE id < (SELECT id FROM eval_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
@@ -88,12 +101,7 @@ export function metricsStore(db: DatabaseSync) {
           r.failedStep ?? null, r.durationMs ?? null, r.planDigest));
     },
     runSeries(limit = 500) {
-      return validRows(rows('SELECT * FROM run_events ORDER BY id DESC LIMIT ?', limit),
-        r => event.parse({
-          created: r.created, kind: r.kind, browser: r.browser ?? undefined, passed: bit.parse(r.passed),
-          cause: r.cause ?? undefined, failedStep: r.failed_step ?? undefined,
-          durationMs: r.duration_ms ?? undefined, planDigest: r.plan_digest,
-        }));
+      return validRows(rows('SELECT * FROM run_events ORDER BY id DESC LIMIT ?', limit), decodeRun);
     },
     recordEval(report: EvalReport, meta: {
       target: string; faulty: boolean; planDigest: string; workflow?: { id: string; version: number };
@@ -110,13 +118,14 @@ export function metricsStore(db: DatabaseSync) {
           JSON.stringify(r.causes), r.planDigest, r.workflowId, r.workflowVersion));
     },
     evalSeries(limit = 200) {
-      return validRows(rows('SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?', limit),
-        r => evaluation.parse({
-          ...r, faulty: bit.parse(r.faulty), passRate: r.pass_rate, passAtK: bit.parse(r.pass_at_k),
-          flaky: bit.parse(r.flaky), allPassed: bit.parse(r.all_passed), cancelled: bit.parse(r.cancelled),
-          medianMs: r.median_ms, causes: JSON.parse(String(r.causes)), planDigest: r.plan_digest,
-          workflowId: r.workflow_id, workflowVersion: r.workflow_version,
-        }));
+      return validRows(rows('SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?', limit), decodeEval);
+    },
+    // Runs with identical plans share a digest, so they share these results.
+    planResults(digest: string) {
+      return {
+        evaluations: validRows(rows('SELECT * FROM eval_runs WHERE plan_digest = ? ORDER BY id DESC', digest), decodeEval),
+        failures: validRows(rows('SELECT * FROM run_events WHERE plan_digest = ? AND passed = 0 ORDER BY id DESC', digest), decodeRun),
+      };
     },
   };
 }
