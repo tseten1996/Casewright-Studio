@@ -8,6 +8,7 @@ test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh do
 test.use({ contextOptions: { reducedMotion: 'reduce' }, locale: 'en-US', timezoneId: 'UTC' });
 
 const now = '2026-12-22T12:00:00Z';
+const wide = { width: 1440, height: 1030 };
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -15,19 +16,85 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/');
 });
 
-async function capture(panel, name, mask = []) {
-  // Rounded corners expose variable pixels from the blurred page behind the dialog.
-  await panel.evaluate(element => { element.style.borderRadius = '0'; });
-  // Give the side-by-side controls room in these two documentation captures.
-  if (name === 'inbox' || name === 'drift-lint')
-    await panel.evaluate(dialog => { dialog.style.width = '880px'; });
-  const png = await panel.screenshot({
-    path: resolve(process.cwd(), 'docs/screenshots', name + '.png'),
+// Keep images small enough to load quickly in the docs. Pass a higher limit only with a reason.
+async function save(target, file, { mask = [], limit = 60000 } = {}) {
+  const png = await target.screenshot({
+    path: resolve(process.cwd(), 'docs', file),
     animations: 'disabled', caret: 'hide', scale: 'css', mask,
     maskColor: '#e2e8e8',
   });
-  expect(png.length).toBeLessThanOrEqual(60000);
+  expect(png.length).toBeLessThanOrEqual(limit);
 }
+
+async function capture(panel, name, options) {
+  // Rounded corners and centering on a half pixel expose the page behind the dialog.
+  await panel.evaluate(element => {
+    element.style.borderRadius = '0';
+    element.style.margin = '0';
+  });
+  const page = panel.page();
+  await page.mouse.move(0, 0);
+  await expect(page.locator('#toast')).toBeHidden();
+  await save(panel, 'screenshots/' + name + '.png', options);
+}
+
+test('main workspace with the sample loaded', async ({ page }) => {
+  await page.setViewportSize(wide);
+  await expect(page.locator('#approve')).toBeEnabled();
+  await expect(page.locator('#total')).toHaveText('5');
+  await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
+  // The full workspace includes every card and the highlighted code, so it needs more than one panel.
+  await save(page, 'studio.png', { limit: 220000 });
+});
+
+test('example scenario and steps', async ({ page }) => {
+  await page.locator('#example').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#total')).toHaveText('5');
+  const panels = page.locator('.stack').first();
+  // Fit both cards within the PNG budget.
+  await panels.evaluate(element => { element.style.zoom = '0.9'; });
+  await capture(panels, 'example');
+});
+
+test('new test with a requirement and no steps', async ({ page }) => {
+  await page.locator('#new').click();
+  await page.locator('#submit').click();
+  await page.getByLabel('Test name').fill(plan.title);
+  await page.getByLabel('Start URL').fill('/demo');
+  const requirement = page.getByLabel(/^Requirement/);
+  await requirement.fill('Show a validation message and keep the driver list empty.');
+  await requirement.blur();
+  await expect(page.locator('#total')).toHaveText('0');
+  await capture(page.locator('.stack').first(), 'new-test');
+});
+
+test('recorder setup for the sample form', async ({ page }) => {
+  await page.locator('#record').click();
+  await expect(page.locator('#record-url')).toHaveValue('/demo');
+  await capture(page.getByRole('dialog'), 'record');
+});
+
+test('import with a recording selected', async ({ page }) => {
+  await page.locator('#open').click();
+  await page.locator('#file').setInputFiles('examples/recording.txt');
+  await capture(page.getByRole('dialog'), 'import');
+});
+
+test('editing the count assertion', async ({ page }) => {
+  // Show the whole form and its buttons without scrolling the dialog.
+  await page.setViewportSize(wide);
+  await page.locator('[data-edit="4"]').click();
+  const dialog = page.getByRole('dialog', { name: 'Edit step 5' });
+  await expect(dialog.getByLabel('Value', { exact: true })).toHaveValue('0');
+  await capture(dialog, 'edit');
+});
+
+test('approval review before confirmation', async ({ page }) => {
+  await page.locator('#approve').click();
+  await expect(page.locator('#reviewed')).not.toBeChecked();
+  await capture(page.getByRole('dialog'), 'approval');
+});
 
 test('drift-lint waiver before approval', async ({ page }) => {
   for (let step = 5; step >= 2; step--)
@@ -46,6 +113,30 @@ async function approve(page) {
   await page.locator('#submit').click();
   await expect(page.locator('#export')).toBeVisible();
 }
+
+test('approved test ready to export', async ({ page }) => {
+  await page.setViewportSize(wide);
+  await approve(page);
+  // Highlighted code on a dark background compresses less than the other panels.
+  await capture(page.locator('.output'), 'export', { limit: 80000 });
+});
+
+test('comparison of the healthy and faulty demo builds', async ({ page }) => {
+  await approve(page);
+  // Real run times vary, so show fixed durations beside the real results.
+  await page.route('**/api/compare', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.healthy.durationMs = 1000;
+    json.faulty.durationMs = 2800;
+    await route.fulfill({ response, json });
+  });
+  await page.locator('#compare').click();
+  const report = page.getByRole('status', { name: 'Run results' });
+  await expect(report).toContainText('Only the faulty build failed', { timeout: 55000 });
+  await expect(report).not.toContainText('Loading');
+  await capture(report, 'demo');
+});
 
 test('weakened assertion sign-off', async ({ page }) => {
   await approve(page);
@@ -72,7 +163,7 @@ test('evaluate three healthy demo runs', async ({ page }) => {
       row.style.overflow = 'hidden';
     }
   });
-  await capture(report, 'eval', [timing]);
+  await capture(report, 'eval', { mask: [timing] });
 });
 
 test('proof review before copying the PR summary', async ({ page }) => {
