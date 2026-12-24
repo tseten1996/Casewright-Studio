@@ -56,6 +56,7 @@ const files = new Map([
   ['/filename.js', ['filename.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
   ['/fonts/host-grotesk.woff2', ['fonts/host-grotesk.woff2', 'font/woff2']],
   ['/fonts/atkinson-hyperlegible-mono.woff2', ['fonts/atkinson-hyperlegible-mono.woff2', 'font/woff2']],
   ['/sample.json', ['../examples/sample.json', 'application/json']],

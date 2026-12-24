@@ -113,6 +113,16 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
   expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id)).toEqual([]);
 });
 
+test('dashboard links the favicon and shows the mark beside the name', async ({ page }) => {
+  await page.goto('/dashboard');
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/favicon.svg');
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('type', 'image/svg+xml');
+  const header = page.getByRole('banner');
+  await expect(header).toContainText('Casewright Studio');
+  await expect(header.locator('svg[viewBox="0 0 32 32"][aria-hidden="true"]')).toBeVisible();
+  await expect(header.locator('svg[viewBox="0 0 32 32"] path')).toHaveCount(2);
+});
+
 test('dashboard renders on fallback fonts when the font files fail to load', async ({ page }) => {
   const aborted = new Set();
   await page.route('**/fonts/*.woff2', route => {

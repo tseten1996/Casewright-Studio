@@ -107,6 +107,15 @@ async function expectFlat(page) {
     .filter(style => style.boxShadow !== 'none' || style.backgroundImage.includes('gradient')).length)).toBe(0);
 }
 
+test('the page links the favicon and shows the mark beside the name', async ({ page }) => {
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/favicon.svg');
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('type', 'image/svg+xml');
+  const brand = page.locator('.brand');
+  await expect(brand).toHaveText(/Casewright\s+Studio/);
+  await expect(brand.locator('svg[aria-hidden="true"]')).toBeVisible();
+  await expect(brand.locator('svg path')).toHaveCount(2);
+});
+
 test('surfaces use the graphite tokens without shadows or gradients', async ({ page }) => {
   await expect(page.locator('html')).toHaveCSS('background-color', 'oklch(0.17 0.008 250)');
   await expect(page.locator('.setup')).toHaveCSS('background-color', 'oklch(0.21 0.009 250)');
