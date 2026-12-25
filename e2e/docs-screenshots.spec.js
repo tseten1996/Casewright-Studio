@@ -324,14 +324,14 @@ test('Dashboard Evals for one plan', async ({ page }) => {
   const evals = [0, 1, 0, 1, 2].map((failures, index) => ({
     created: `2026-12-${22 - index}T10:00:00.000Z`,
     planDigest, label: 'Reject a blank license number', k: 2,
-    passRate: (2 - failures) / 2, passAtK: failures < 2, flaky: failures === 1,
+    passes: 2 - failures, failures, passRate: (2 - failures) / 2, passAtK: failures < 2, flaky: failures === 1,
     medianMs: 200, causes: failures ? { 'timed out': failures } : {},
   }));
   await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals } }));
   const panel = await openDashboardTab(page, 'Evals');
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(planDigest);
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
-  // The side-by-side charts hold more detail than a single dialog.
+  // The charts and cause list hold more detail than a single dialog. Measured at 76,500 bytes.
   await capture(panel, 'dashboard-evals', { limit: 80000 });
 });
 

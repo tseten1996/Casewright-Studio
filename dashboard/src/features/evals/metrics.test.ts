@@ -30,6 +30,12 @@ test('plan groups preserve order and separate identical labels by digest', () =>
   ]);
 });
 
+test('pass counts keep the exact fraction beside the rounded rate', () => {
+  assert.equal(metrics.passCount({ passes: 1, failures: 2, passRate: 1 / 3 }), '1 of 3 completed attempts passed (33%)');
+  assert.equal(metrics.passCount({ passes: 199, failures: 1, passRate: 0.995 }), '199 of 200 completed attempts passed (100%)');
+  assert.equal(metrics.passCount({ passes: 0, failures: 0, passRate: 0 }), 'no completed attempts');
+});
+
 const row = (passAtK: boolean, flaky: boolean, causes: Record<string, number> = {}) => ({ passAtK, flaky, causes });
 
 test('health has no verdict without evaluations', () => {

@@ -1,7 +1,8 @@
+import type { ComponentProps } from 'react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Rectangle, XAxis, YAxis, type BarShapeProps } from 'recharts';
 import { ChartContainer, ChartKey, ChartTooltip, numericTick } from '@/components/ui/chart';
 import { Card, CardTitle } from '@/components/ui/card';
-import { activeCauses, causeTotals, knownCauses, percent, rollingFlakyRate, type Evaluation } from './metrics';
+import { activeCauses, causeTotals, knownCauses, passCount, percent, rollingFlakyRate, type Evaluation } from './metrics';
 
 const windowSize = 10;
 // The ramp, then neutrals for unknown and for any cause the API adds later.
@@ -23,7 +24,9 @@ function shortDate(rows: Props['rows']) {
     : new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function Axes({ rows, counts = false }: Props & { counts?: boolean }) {
+type Formatter = ComponentProps<typeof ChartTooltip>['formatter'];
+
+function Axes({ rows, counts = false, formatter }: Props & { counts?: boolean; formatter?: Formatter }) {
   const axis = { axisLine: false, tickLine: false, tickMargin: 8, tick: numericTick };
   return <>
     <CartesianGrid vertical={false} strokeOpacity={0.6} />
@@ -32,7 +35,7 @@ function Axes({ rows, counts = false }: Props & { counts?: boolean }) {
     {counts ? <YAxis allowDecimals={false} width={44} {...axis} /> :
       <YAxis domain={[0, 1]} tickFormatter={percent} width={44} {...axis} />}
     <ChartTooltip labelFormatter={value => date(String(value))}
-      formatter={value => counts ? String(value) : percent(Number(value))} />
+      formatter={formatter ?? (value => counts ? String(value) : percent(Number(value)))} />
   </>;
 }
 
@@ -47,11 +50,11 @@ export function PassRateChart({ rows }: Props) {
       </div>
       <ChartContainer config={{}} className={`${chartClass} lg:h-auto lg:flex-1`} aria-label="Pass rate">
         <LineChart data={rows}>
-          <Axes rows={rows} />
+          <Axes rows={rows} formatter={(_value, _name, item) => passCount(item.payload)} />
           <Line dataKey="passRate" name="Pass rate" stroke="var(--color-accent-foreground)" strokeWidth={2.5} isAnimationActive={false}
             dot={({ cx, cy, payload, index }) => (
               <circle key={index} cx={cx} cy={cy} r={4} role="img"
-                aria-label={`Pass@${payload.k} ${payload.passAtK ? 'met' : 'missed'}, ${percent(payload.passRate)} passed${payload.flaky ? ', flaky' : ''}`}
+                aria-label={`Pass@${payload.k} ${payload.passAtK ? 'met' : 'missed'}, ${passCount(payload)}${payload.flaky ? ', flaky' : ''}`}
                 fill={payload.flaky ? flaky : payload.passAtK ? passed : failed} />
             )} />
         </LineChart>

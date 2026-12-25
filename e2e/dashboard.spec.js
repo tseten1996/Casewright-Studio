@@ -4,11 +4,11 @@ import { contrast } from './helpers.js';
 
 const demo = {
   created: '2026-01-02T10:00:00.000Z', planDigest: 'a'.repeat(64), label: '<b>x</b>',
-  k: 2, passRate: 0.5, passAtK: true, flaky: true, medianMs: 200, causes: /** @type {Record<string, number>} */ ({ 'timed out': 1 }),
+  k: 2, passes: 1, failures: 1, passRate: 0.5, passAtK: true, flaky: true, medianMs: 200, causes: /** @type {Record<string, number>} */ ({ 'timed out': 1 }),
 };
 const evals = [demo, {
   ...demo, created: '2026-01-01T10:00:00.000Z', planDigest: 'b'.repeat(64), label: null,
-  passRate: 0, passAtK: false, flaky: false, medianMs: 100, causes: { unknown: 2 },
+  passes: 0, failures: 2, passRate: 0, passAtK: false, flaky: false, medianMs: 100, causes: { unknown: 2 },
 }];
 const run = { created: demo.created, kind: 'demo', browser: 'chromium', passed: true };
 const proposal = { kind: 'repair', provider: '<img src=x>', accepted: true, decision: 'added', count: 3 };
@@ -194,7 +194,7 @@ test('approved Studio demo evaluation appears as a pass@2 point', async ({ page 
   await page.goto('/dashboard');
   const point = page.locator('[data-slot="chart"]').first().locator('circle');
   await expect(point).toHaveCount(1);
-  await expect(point).toHaveAccessibleName('Pass@2 met, 100% passed');
+  await expect(point).toHaveAccessibleName('Pass@2 met, 2 of 2 completed attempts passed (100%)');
 });
 
 test('seeded Runs and Activity show read-only run, repair and proof counts', async ({ page, baseURL }) => {
@@ -459,6 +459,35 @@ test('unexpected causes appear as literal text and in the chart', async ({ page 
   await expect(bars).toHaveCount(2);
   await bars.first().hover();
   await expect(chart.locator('.recharts-tooltip-wrapper')).toContainText('<b>a.b</b> : 3');
+});
+
+test('pass rate points give the exact attempt counts in names and tooltips', async ({ page }) => {
+  const third = { ...demo, k: 3, passes: 1, failures: 2, passRate: 1 / 3 };
+  const cancelled = { ...third, created: '2026-01-03T10:00:00.000Z', passes: 0, failures: 0, passRate: 0, passAtK: false, flaky: false };
+  const panel = await openSeeded(page, 'Evals', { evals: [cancelled, third] });
+  const chart = panel.getByRole('group', { name: 'Pass rate', exact: true });
+  const tooltip = chart.locator('.recharts-tooltip-wrapper');
+  const points = chart.locator('circle');
+  await expect(points.nth(0)).toHaveAccessibleName('Pass@3 met, 1 of 3 completed attempts passed (33%), flaky');
+  await points.nth(0).hover();
+  await expect(tooltip).toContainText('Pass rate : 1 of 3 completed attempts passed (33%)');
+  await expect(points.nth(1)).toHaveAccessibleName('Pass@3 missed, no completed attempts');
+  await points.nth(1).hover();
+  await expect(tooltip).toContainText('Pass rate : no completed attempts');
+});
+
+test('a long unexpected cause wraps in its tooltip without widening the page', async ({ page }) => {
+  const cause = 'x'.repeat(100);
+  const panel = await openSeeded(page, 'Evals', { evals: [{ ...demo, causes: { [cause]: 1 } }] });
+  const chart = panel.getByRole('group', { name: 'Failure causes' });
+  for (const width of [1024, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.mouse.move(0, 0);
+    await chart.locator('.recharts-bar-rectangle path').hover();
+    await expect(chart.locator('.recharts-default-tooltip')).toBeVisible();
+    await expect(chart.locator('.recharts-default-tooltip')).toContainText(cause);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
 });
 
 test('failure cause segments keep a gap between them', async ({ page }) => {

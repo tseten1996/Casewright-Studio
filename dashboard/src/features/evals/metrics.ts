@@ -27,6 +27,8 @@ export type Evaluation = {
   k: number;
   planDigest: string;
   label: string | null;
+  passes: number;
+  failures: number;
   passRate: number;
   passAtK: boolean;
   flaky: boolean;
@@ -35,6 +37,13 @@ export type Evaluation = {
 };
 
 export const percent = (rate: number) => Math.round(rate * 100) + '%';
+
+/** The exact attempt counts behind a rounded pass rate. A cancelled evaluation can have none. */
+export function passCount({ passes, failures, passRate }: Pick<Evaluation, 'passes' | 'failures' | 'passRate'>) {
+  const completed = passes + failures;
+  if (!completed) return 'no completed attempts';
+  return `${passes} of ${completed} completed attempts passed (${percent(passRate)})`;
+}
 
 export const knownCauses = ['target not unique', 'target not found', 'assertion did not match', 'timed out', 'blocked network request', 'unknown'];
 

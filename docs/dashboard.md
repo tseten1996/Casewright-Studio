@@ -63,6 +63,7 @@ the cause listed first in `knownCauses` in
 verdict says so.
 
 - Pass rate is the share of completed attempts that passed in one evaluation.
+  Hover over a point for the exact counts, such as 1 of 3. Its accessible name gives the same counts.
   **Pass@k** means at least one attempt passed out of up to k attempts.
   The measure shows the share of evaluations meeting that condition.
 - **Flaky** means the evaluation had both passing and failing attempts.

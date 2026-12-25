@@ -86,6 +86,10 @@ function ChartTooltip(props: React.ComponentProps<typeof RechartsPrimitive.Toolt
         borderColor: "var(--color-input)",
         borderRadius: "var(--radius-md)",
         fontVariantNumeric: "tabular-nums",
+        // Wrap long names inside the narrowest chart so the page never widens.
+        maxWidth: "min(16rem, 70vw)",
+        whiteSpace: "normal",
+        overflowWrap: "anywhere",
       }}
       itemStyle={{ color: "var(--color-popover-foreground)" }}
       labelStyle={{ color: "var(--color-muted-foreground)" }}
