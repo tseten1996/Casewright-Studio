@@ -34,7 +34,7 @@ There is no field for commands, environment values, credentials or connection UR
 - **Uniqueness** applies across the whole blueprint, so a tool and a skill cannot share an id. Input ids only need to be unique within their tool.
 - **References** must match an id in the right section, and a list cannot repeat one.
 - **Text** cannot be blank or contain malformed Unicode, control characters or invisible formatting characters. This includes the joiners used in some emoji and scripts. Only skill instructions can contain newlines and tabs. Use `\n` line endings.
-- **Secrets** are checked in every string. The check looks for likely credentials, configured keys and values that are entirely an email address or card number. It is a heuristic that misses some forms, such as a password inside a URL, so use synthetic data only. Text that begins with `Basic` or `Bearer` followed by a space is also rejected.
+- **Secrets** are checked in every string. The check looks for likely credentials, including quoted keys such as `"password": …` and user names or passwords in URLs, configured keys, and values that are entirely an email address or card number. It is a heuristic that misses some forms, such as AWS access keys, so use synthetic data only. Text that begins with `Basic` or `Bearer` followed by a space is also rejected.
 - **Size** is limited to 256 KiB for the whole document as compact UTF-8 JSON.
 
 ## Coverage findings

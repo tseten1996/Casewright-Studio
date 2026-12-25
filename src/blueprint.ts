@@ -71,11 +71,16 @@ function problem(issue: z.core.$ZodIssue) {
   }
 }
 
+const urlCredentials = /:\/\/[^\s/?#]+@/;
+
 function checkSecrets(value: unknown, path: PropertyKey[] = []) {
   if (typeof value === 'string') {
     const field = fieldName(path);
+    // The shared checks expect a key next to its colon, so drop the closing quote of JSON-style keys.
+    const unquoted = value.replace(/\\?["'`”’](?=\s*[:=])/g, '');
     checkSecret(field, value);
-    if (sensitiveWorkflowValue(value))
+    checkSecret(field, unquoted);
+    if (sensitiveWorkflowValue(unquoted) || urlCredentials.test(value))
       throw new Error(`${field} contains a possible secret or personal data. Use a synthetic value.`);
   } else if (Array.isArray(value)) value.forEach((item, i) => checkSecrets(item, [...path, i]));
   else for (const [key, item] of Object.entries(value)) checkSecrets(item, [...path, key]);

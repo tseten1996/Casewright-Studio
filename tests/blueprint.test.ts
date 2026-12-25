@@ -191,7 +191,15 @@ function withValue(path: (string | number)[], value: string) {
 const fieldName = (path: (string | number)[]) =>
   path.map(key => typeof key === 'number' ? `[${key}]` : '.' + key).join('').slice(1);
 const prose = stringFields(example).filter(path => /^(?:title|target|name|summary|role|description|instructions|rule|given|when|then)$/.test(String(path.at(-1))));
-const secrets = ['sk-' + 'synthetic12345', 'password: hunter', 'Bearer abc123', 'reviewer@example.test', '[REDACTED]'];
+const secrets = [
+  'sk-' + 'synthetic12345', 'password: hunter', 'Bearer abc123', 'reviewer@example.test', '[REDACTED]',
+  'Connect to postgres://reviewer:hunter@db.example.test/drivers first.',
+  'Clone https://synthetic@example.test/drivers.git first.',
+  'Send {"password": "hunter"} to sign in.',
+  "Send {'api_key' : 'hunter'} to sign in.",
+  'Send {\\"password\\":\\"hunter\\"} to sign in.',
+  'Send {"db_password": "hunter42"} to sign in.',
+];
 
 test('every text field rejects secrets by name without echoing them', () => {
   for (const path of prose)
@@ -200,6 +208,15 @@ test('every text field rejects secrets by name without echoing them', () => {
       assert.ok(message.startsWith(fieldName(path) + ' contains a possible secret'), message);
       assert.ok(!message.includes(secret));
     }
+});
+
+test('ordinary URLs and quoted words are not secrets', () => {
+  for (const value of [
+    'Open https://example.test:8443/drivers?sort=name#list first.',
+    'Open https://example.test/@dispatcher and ask reviewer@example.test for help.',
+    'Label the field "password" and set {"limit": 2}.',
+  ])
+    for (const path of prose) validateBlueprint(withValue(path, value));
 });
 
 test('a configured secret is rejected in text and ids', t => {
