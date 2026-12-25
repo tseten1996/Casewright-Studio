@@ -451,9 +451,25 @@ ol {
   padding: var(--space-1) var(--space-2);
   transition: background-color 120ms;
 }
-#steps li:hover,
-#steps li:focus-within {
+#steps li:hover {
   background: var(--deep);
+}
+#steps li[aria-current] {
+  background: var(--line);
+}
+.step {
+  flex: 1;
+  min-width: 0;
+}
+.step .desc {
+  width: 100%;
+}
+.step .lines {
+  min-height: 24px;
+  color: var(--ink-2);
+  font: var(--text-11) var(--mono);
+  text-align: left;
+  white-space: normal;
 }
 #steps .idx,
 #total,
@@ -509,6 +525,9 @@ ol {
 .controls button:where(:enabled):hover {
   background: var(--line);
 }
+[aria-current] > .controls button:where(:enabled):hover {
+  background: var(--line-2);
+}
 .controls button:disabled {
   opacity: 0.2;
 }
@@ -535,7 +554,25 @@ ol {
   background: var(--deep);
   border-block: 1px solid var(--line);
   color: var(--ink-2);
-  margin: var(--space-3) calc(-1 * var(--space-4)) var(--space-3);
+  margin: var(--space-3) calc(-1 * var(--space-4)) 0;
+}
+/* The gate fills the space between the code above it and Test runs below it. */
+.output {
+  padding-bottom: 0;
+}
+#gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-inline: calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4);
+  background: var(--accent-soft);
+}
+#gate p {
+  margin: 0;
+  color: var(--ink);
 }
 .tab {
   border-bottom: 1px solid var(--line);
@@ -562,7 +599,11 @@ pre {
 #preview {
   min-height: 260px;
 }
+/* Reach across the preview's own padding so the tint covers the full line. */
 .line {
+  position: relative;
+  margin-inline: calc(-1 * var(--space-3));
+  padding-inline: var(--space-3);
   display: grid;
   grid-template-columns: 24px 1fr;
   gap: var(--space-3);
@@ -578,12 +619,48 @@ pre {
   user-select: none;
   color: var(--muted);
 }
-.kw,
-.param {
-  color: var(--cool);
+.line.active {
+  background: var(--line);
+}
+.active > .num {
+  color: var(--ink);
+  font-weight: 700;
+}
+/* Generated content stays out of copied text and the accessible name. */
+.active > .num::before {
+  content: '›' / '';
+  position: absolute;
+  left: var(--space-1);
+}
+.kw {
+  color: var(--syntax-keyword);
+}
+.fn {
+  color: var(--syntax-function);
 }
 .str {
-  color: var(--ink);
+  color: var(--syntax-string);
+}
+.lit {
+  color: var(--syntax-literal);
+}
+.param {
+  color: var(--syntax-variable);
+}
+.prop {
+  color: var(--syntax-property);
+}
+.type {
+  color: var(--syntax-type);
+}
+.com {
+  color: var(--syntax-comment);
+}
+.op {
+  color: var(--syntax-operator);
+}
+.punc {
+  color: var(--syntax-punctuation);
 }
 p,
 .tips {
@@ -600,9 +677,6 @@ p,
 }
 .runbtn {
   margin-left: auto;
-}
-.run:last-child {
-  padding-bottom: 0;
 }
 .run strong {
   font-weight: 500;
@@ -628,11 +702,25 @@ p,
   min-height: 38px;
   margin-top: var(--space-3);
 }
-#cases {
-  margin-top: var(--space-4);
+#runs {
+  padding: 0;
 }
-#cases > button,
-#runs > button,
+#runs > * {
+  padding: var(--space-3) var(--space-4);
+}
+#runs > * + :not(.results) {
+  border-top: 1px solid var(--line);
+}
+#runs > .results {
+  padding-top: 0;
+}
+#runs h3 {
+  margin-top: 0;
+}
+.run:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
 #save-suite {
   margin-top: var(--space-2);
 }

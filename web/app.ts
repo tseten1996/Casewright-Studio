@@ -144,6 +144,10 @@ let info,
   token = '',
   baselineToken: string | null = '', // null means the server lost a previous approval.
   code = '',
+  // One-based source lines for each step, from the response that supplied code.
+  stepLines: number[][] = [],
+  selected: Step,
+  selectedIndex = 0,
   version = 0,
   busy = false,
   timer,
@@ -459,40 +463,107 @@ function download(source, ext) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-// Only known tokens receive markup. Escape all text before it reaches the DOM.
-function highlight(line) {
-  const pattern =
-    /"(?:[^"\\]|\\.)*"|'[^']*'|\b(?:import|from|async|await|true|false|test|expect|page|\d+)\b|\b\w+(?=\()/g;
-  let result = '',
-    last = 0;
-  for (const m of line.matchAll(pattern)) {
-    const t = m[0];
-    const kind = /^["']/.test(t)
-      ? 'str'
-      : /^(import|from|await|async)$/.test(t)
-        ? 'kw'
-        : /^(true|false|page|\d+)$/.test(t)
-          ? 'param'
-          : 'fn';
-    result +=
-      escapeHTML(line.slice(last, m.index)) + '<span class="' + kind + '">' + escapeHTML(t) + '</span>';
-    last = m.index + t.length;
+// Each group name is a token class in style.css. Order matters: comments and strings
+// come first so their contents never match as code, and a key such as type: beats a keyword.
+const syntax = new RegExp([
+  String.raw`(?<com>\/\/.*|\/\*[^]*?\*\/)`,
+  String.raw`(?<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`,
+  String.raw`(?<lit>\d+(?:\.\d+)?|\b(?:true|false|null)\b)`,
+  String.raw`(?<prop>(?<=\.)[\w$]+(?![\w$(])|(?<=[{,]\s*)[\w$]+(?=\s*:))`,
+  String.raw`(?<kw>(?<!\.)\b(?:import|from|type|const|let|return|try|finally|new|if|async|await)\b)`,
+  String.raw`(?<fn>[\w$]+(?=\())`,
+  String.raw`(?<type>[A-Z][\w$]*)`,
+  String.raw`(?<param>[\w$]+)`,
+  String.raw`(?<op>=>|[=!<>&|?+*\/-]+)`,
+  String.raw`(?<punc>[()[\]{}.,;:])`,
+].join('|'), 'g');
+// Returns one element per source line. Text only enters the page as text nodes.
+function highlight(source: string) {
+  const lines = [document.createElement('span')];
+  function append(text: string, kind?: string) {
+    for (const [i, part] of text.split('\n').entries()) {
+      if (i) lines.push(document.createElement('span'));
+      if (!part) continue;
+      if (!kind) {
+        lines.at(-1).append(part);
+        continue;
+      }
+      const token = document.createElement('span');
+      token.className = kind;
+      token.textContent = part;
+      lines.at(-1).append(token);
+    }
   }
-  return result + escapeHTML(line.slice(last));
+  let last = 0;
+  for (const match of source.matchAll(syntax)) {
+    append(source.slice(last, match.index));
+    append(match[0], Object.keys(match.groups).find(kind => match.groups[kind] !== undefined));
+    last = match.index + match[0].length;
+  }
+  append(source.slice(last));
+  return lines;
 }
 function showCode() {
-  $('preview').innerHTML = code
-    .trimEnd()
-    .split('\n')
-    .map(
-      (s, i) =>
-        '<span class="line"><span class="num">' +
-        (i + 1) +
-        '</span><span>' +
-        highlight(s) +
-        '</span></span>',
-    )
-    .join('');
+  $('preview').replaceChildren(...highlight(code.trimEnd()).map((text, i) => {
+    const line = document.createElement('span'), number = document.createElement('span');
+    line.className = 'line';
+    number.className = 'num';
+    number.textContent = String(i + 1);
+    line.append(number, text);
+    return line;
+  }));
+  markSelection();
+  revealSelection();
+}
+// Code and its line map come from one response, so they always change together.
+function setCode(source = '', lines: number[][] = []) {
+  code = source;
+  stepLines = lines;
+  for (const [i, button] of $('steps').querySelectorAll<HTMLElement>('[data-select]').entries()) {
+    const { label, ranges } = lineLabel(stepLines[i]);
+    button.textContent = label;
+    button.setAttribute('aria-label', label + (ranges ? ': ' + ranges : '') + ', for step ' + (i + 1));
+  }
+  if (code) showCode();
+}
+function lineLabel(lines: number[] = []) {
+  if (!lines.length) return { label: 'Line unavailable' };
+  const ranges: number[][] = [];
+  for (const line of lines) {
+    if (ranges.at(-1)?.at(-1) === line - 1) ranges.at(-1).push(line);
+    else ranges.push([line]);
+  }
+  const names = ranges.map(range => range.length > 1 ? range[0] + '-' + range.at(-1) : String(range[0]));
+  const more = lines.length - ranges[0].length;
+  return {
+    label: (ranges[0].length > 1 ? 'Lines ' : 'Line ') + names[0] + (more ? ' and ' + more + ' more' : '') + ' in spec',
+    ranges: more ? names.join(', ') : '',
+  };
+}
+function markSelection() {
+  for (const [i, row] of Array.from($('steps').children).entries()) {
+    if (steps[i] && i === selectedIndex) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+  }
+  for (const line of $('preview').querySelectorAll('.active')) line.classList.remove('active');
+  for (const number of stepLines[selectedIndex] ?? []) $('preview').children[number - 1]?.classList.add('active');
+}
+// Scroll the preview itself. scrollIntoView would also move the pane and the page.
+// Scroll instantly so an earlier animation cannot carry the preview past a newer selection.
+function revealSelection() {
+  const line = $('preview').querySelector('.active');
+  if (!line) return;
+  const view = $('preview').getBoundingClientRect(), { top, bottom } = line.getBoundingClientRect();
+  if (top >= view.top && bottom <= view.bottom) return;
+  $('preview').scrollTo({ top: $('preview').scrollTop + top - view.top - view.height / 3 });
+}
+function selectStep(row: Element) {
+  const index = Array.from($('steps').children).indexOf(row);
+  if (!steps[index]) return;
+  selected = steps[index];
+  selectedIndex = index;
+  markSelection();
+  revealSelection();
 }
 let missingAssertion = false;
 function syncApprovalButton() {
@@ -510,6 +581,9 @@ function sync() {
     loginStatePath ? 'Login state set' : 'No login state',
     $('goal').value.trim() ? 'Requirement set' : 'No requirement',
   ].join(' · ');
+  $('gate-state').textContent = approved
+    ? 'This version is approved. Any plan edit returns it to Draft.'
+    : 'Approval is required before export or running.';
   $('approve').hidden = approved;
   syncApprovalButton();
   $('save-knowledge').hidden = !approved || savedToken === token;
@@ -827,7 +901,7 @@ function changed() {
   const current = ++version;
   library.changed();
   missingAssertion = false;
-  code = '';
+  setCode();
   token = '';
   $('report').replaceChildren();
   $('comparison-actions').replaceChildren();
@@ -844,8 +918,7 @@ function changed() {
     try {
       const data = await api('/api/preview', { plan: plan() });
       if (current !== version) return;
-      code = data.code;
-      showCode();
+      setCode(data.code, data.stepLines);
       $('validation').textContent = 'Preview ready for review.';
       sync();
     } catch (e) {
@@ -938,7 +1011,7 @@ $('data-rows').onclick = event => {
 // deletions cannot change history, while preserving unchanged step identities.
 const undoStack = [], redoStack = [];
 function stepSnapshot() {
-  return { steps: steps.slice(), rows: rows.slice() };
+  return { steps: steps.slice(), rows: rows.slice(), selected };
 }
 
 function rememberEdit() {
@@ -951,10 +1024,12 @@ function restore(from, to) {
   if (!from.length) return;
   const undoing = from === undoStack;
   const moveFocus = from.length === 1 && document.activeElement === $(undoing ? 'undo' : 'redo');
+  const inSteps = $('steps').contains(document.activeElement);
   to.push(stepSnapshot());
-  ({ steps, rows } = from.pop());
+  ({ steps, rows, selected } = from.pop());
   renderSteps();
   if (moveFocus) $(undoing ? 'redo' : 'undo').focus();
+  if (inSteps) ($('steps').querySelector<HTMLElement>('[aria-current] [data-edit]') || $('add')).focus();
   toast(undoing ? 'Change undone' : 'Change redone');
 }
 
@@ -998,6 +1073,10 @@ function duplicateStep(index) {
 }
 
 function renderSteps() {
+  // A moved step keeps its identity. An edited or deleted one leaves its place to the nearest step.
+  const index = steps.indexOf(selected);
+  selectedIndex = index < 0 ? Math.max(0, Math.min(selectedIndex, steps.length - 1)) : index;
+  selected = steps[selectedIndex];
   renderRows();
   $('total').textContent = String(steps.length);
   $('steps').innerHTML =
@@ -1016,7 +1095,7 @@ function renderSteps() {
           '">' +
           icon(isCheck ? 'check' : 'cursor') +
           '</span>' +
-          '<span hidden id="edit-label-' + i + '">Edit step ' + (i + 1) + ':</span>' +
+          '<div class="step"><span hidden id="edit-label-' + i + '">Edit step ' + (i + 1) + ':</span>' +
           '<button class="desc plain" title="Edit step" data-edit="' + i +
           '" id="edit-' + i + '" aria-labelledby="edit-label-' + i + ' edit-' + i + '">' +
           escapeHTML(desc) +
@@ -1027,7 +1106,7 @@ function renderSteps() {
           (provenance ? '<small class="provenance">' + escapeHTML(
             `Recorded · ${provenance.environment} · ${actions[provenance.action]} · ${provenance.target} #${provenance.targetId} · Session ${provenance.sessionId}`
           ) + '</small>' : '') +
-          '</button>' +
+          '</button><button type="button" class="lines plain" data-select="' + i + '"></button></div>' +
           '<div class="controls">' +
           ['up', 'down', 'copy', 'trash']
             .map(
@@ -1053,6 +1132,7 @@ function renderSteps() {
       })
       .join('') || '<li><p>Record a workflow, add a step or draft from a requirement.</p></li>';
   $('add').disabled = steps.length >= maxSteps;
+  markSelection();
   changed();
 }
 // Text retained for the exit fade no longer belongs to the current plan.
@@ -1094,6 +1174,7 @@ function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   undoStack.length = redoStack.length = 0;
   steps = structuredClone(data.steps);
   rows = structuredClone(data.rows ?? []);
+  selected = steps[0];
   renderSteps();
 }
 function example() {
@@ -1333,9 +1414,13 @@ function editStep(index: number) {
   update();
 }
 $('add').onclick = () => editStep(steps.length);
+$('steps').addEventListener('focusin', event => selectStep((event.target as HTMLElement).closest('li')));
 $('steps').onclick = (e) => {
-  const b = (e.target as HTMLElement).closest('button');
-  if (!b) return;
+  const target = e.target as HTMLElement;
+  // Some browsers do not focus a clicked button.
+  selectStep(target.closest('li'));
+  const b = target.closest('button');
+  if (!b || b.hasAttribute('data-select')) return;
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
@@ -2128,11 +2213,8 @@ function reviewApproval(findings: LintFinding[], report?: GuardReport) {
       draftRecords.delete(proposal);
       returnFocus = $('export');
       baselineToken = token = data.token;
-      code = data.code;
-      if (missingAssertion) {
-        showCode();
-        $('validation').textContent = 'Approved with a missing assertion waiver.';
-      }
+      setCode(data.code, data.stepLines);
+      if (missingAssertion) $('validation').textContent = 'Approved with a missing assertion waiver.';
       sync();
       toast('Approved. Your Playwright test is ready to export.');
     },

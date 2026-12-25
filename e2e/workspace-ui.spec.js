@@ -128,6 +128,10 @@ test('sections in a pane join with one hairline', async ({ page }) => {
   expect(steps.y).toBeCloseTo(setup.y + setup.height, 0);
   await expect(page.locator('.scenario')).toHaveCSS('border-radius', '0px');
   await expect(page.locator('.steps')).toHaveCSS('border-top', '1px solid ' + await token(page, '--line'));
+  await expect(page.locator('#runs > div').nth(1)).toHaveCSS('border-top', '1px solid ' + await token(page, '--line'));
+  const selected = page.locator('#steps [aria-current="true"]');
+  await expect(selected).toHaveCSS('background-color', await token(page, '--line'));
+  await expect(selected).toHaveCSS('border-left-width', '0px');
 });
 
 test('approve, then export, is the only amber control', async ({ page }) => {
@@ -253,7 +257,7 @@ test('keyboard focus and field borders stand out from their surfaces', async ({ 
   await openScenario(page);
   // Keyboard modality makes programmatic focus match :focus-visible.
   await page.keyboard.press('Tab');
-  for (const id of ['name', 'new', 'copy', 'preview', 'export']) {
+  for (const id of ['name', 'new', 'copy', 'preview', 'export', 'steps [data-select="1"]']) {
     const control = page.locator('#' + id);
     await control.focus();
     const outline = await paint(control, 'outlineColor');

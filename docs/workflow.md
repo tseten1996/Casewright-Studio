@@ -12,7 +12,9 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
    **Open as draft** lets you inspect an agent proposal before deciding whether to approve it.
 
-4. **Review and approve**. Choose **Approve test**. Drift lint reports blockers, warnings and info. Only blockers prevent approval. Fix each blocker or waive it with a 10–500 character reason. Waivers apply only to this version and are never saved. Review **Weakened** rows and explicitly sign off on weakened or removed assertions before choosing **Approve version**. The server issues the token required for **Export test** and execution. Edits clear approval. See [Drift lint and approval](plan.md#drift-lint-and-approval).
+4. **Review and approve**. Select a step to highlight the code it generates. Its line label, such as **Line 7 in spec** or **Lines 7-18 in spec**, selects the step without opening the editor. A step with separate ranges shows the first range and how many more lines it has. The step description still opens **Edit step**. A duplicated step becomes the selected one. Labels show **Line unavailable** while Studio checks an edit or when the plan needs a fix. Selecting a step is not an edit and keeps approval.
+
+   The **Human approval gate** sits between the code and **Test runs**. In Draft it holds **Approve test**. After approval it holds **Export test**. Choose **Approve test**. Drift lint reports blockers, warnings and info. Only blockers prevent approval. Fix each blocker or waive it with a 10–500 character reason. Waivers apply only to this version and are never saved. Review **Weakened** rows and explicitly sign off on weakened or removed assertions before choosing **Approve version**. The server issues the token required for **Export test** and execution. Edits clear approval. See [Drift lint and approval](plan.md#drift-lint-and-approval).
 
    ![Missing assertion blocker with Waive checked and Demo smoke test entered as the reason](screenshots/drift-lint.png)
 
@@ -22,7 +24,7 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
    Sign off only if you accept that the test will no longer check whether the driver list stays empty.
 
-5. **Run**. Set **Run browser** and **Screen size**. Choose **Healthy build**, **Faulty build** or **Compare both builds**. Only the faulty form adds an invalid driver. For a configured local app, select Chromium, choose **Run local app** and confirm the destination. See the [runner guide](runner.md) and [Catch a bug in the sample form](../README.md#catch-a-bug-in-the-sample-form).
+5. **Run**. Set **Run browser** and **Screen size**. Choose **Run** beside **Healthy build** or **Faulty build**, or choose **Compare both builds**. **Other runs and evidence** groups replay, proof, local run, baseline and evaluation actions. Only the faulty form adds an invalid driver. For a configured local app, select Chromium, choose **Run local app** and confirm the destination. See the [runner guide](runner.md) and [Catch a bug in the sample form](../README.md#catch-a-bug-in-the-sample-form).
 
 6. **Evaluate repeat runs**. After approval, set **Attempts (k)** to 1–10 (default 3), choose an **Evaluation target** and select **Evaluate**. Plans with data rows or screenshot steps are ineligible. Confirm local runs first. **Cancel run** keeps partial results. Check `pass@k` and `Flaky` together to spot inconsistent results. See [Evaluate repeat runs](runner.md#evaluate-repeat-runs).
 

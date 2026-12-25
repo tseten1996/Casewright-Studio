@@ -25,6 +25,17 @@
   --ok-soft: oklch(24.5% 0.03 150);
   --bad: oklch(70% 0.17 25);
   --bad-soft: oklch(24.5% 0.035 25);
+  /* Code only. These never signal a status, and outcome tokens never color code. */
+  --syntax-keyword: oklch(78% 0.12 310);
+  --syntax-function: oklch(80% 0.1 275);
+  --syntax-string: oklch(84% 0.09 165);
+  --syntax-literal: oklch(81% 0.1 50);
+  --syntax-variable: oklch(92% 0.015 250);
+  --syntax-property: oklch(82% 0.08 210);
+  --syntax-type: oklch(88% 0.09 110);
+  --syntax-comment: oklch(72% 0.015 250);
+  --syntax-operator: oklch(80% 0.08 340);
+  --syntax-punctuation: oklch(76% 0.012 285);
   --backdrop: oklch(13% 0.004 285 / 70%);
   /* Dashboard surfaces only: panels, content that scrolls underneath, and panel borders. */
   --glass: oklch(18% 0.006 285 / 72%);
@@ -53,6 +64,16 @@
   --ok-soft: oklch(95% 0.035 150);
   --bad: oklch(50% 0.18 27);
   --bad-soft: oklch(95% 0.025 25);
+  --syntax-keyword: oklch(43% 0.18 310);
+  --syntax-function: oklch(42% 0.15 275);
+  --syntax-string: oklch(40% 0.085 165);
+  --syntax-literal: oklch(43% 0.12 45);
+  --syntax-variable: oklch(28% 0.02 250);
+  --syntax-property: oklch(41% 0.08 220);
+  --syntax-type: oklch(41% 0.08 110);
+  --syntax-comment: oklch(46% 0.015 250);
+  --syntax-operator: oklch(43% 0.12 340);
+  --syntax-punctuation: oklch(39% 0.012 285);
   --backdrop: oklch(22% 0.01 250 / 45%);
   --glass: oklch(100% 0 0 / 76%);
   --glass-strong: oklch(100% 0 0 / 94%);

@@ -171,36 +171,44 @@
                 <pre role="region" id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
               </div>
             </section>
-            <div class="row between review">
-              <button class="plain" id="save" data-icon="file">Save plan</button
-              ><button class="primary" id="approve" data-icon="check" disabled>Approve test</button
-              ><button id="save-spec" hidden>Save to folder</button
-              ><button id="save-knowledge" hidden>Save to knowledge base</button
-              ><button id="export" class="primary" data-icon="download" hidden>Export test</button>
-            </div>
+            <section id="gate" aria-labelledby="gate-heading">
+              <div>
+                <h2 id="gate-heading">Human approval gate</h2>
+                <p id="gate-state">Approval is required before export or running.</p>
+              </div>
+              <div class="row review">
+                <button class="plain" id="save" data-icon="file">Save plan</button
+                ><button class="primary" id="approve" data-icon="check" disabled>Approve test</button
+                ><button id="save-spec" hidden>Save to folder</button
+                ><button id="save-knowledge" hidden>Save to knowledge base</button
+                ><button id="export" class="primary" data-icon="download" hidden>Export test</button>
+              </div>
+            </section>
           </div>
-          <section id="runs">
-            <div class="row between">
-              <h2>Test runs</h2>
-              <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
+          <section id="runs" aria-labelledby="runs-heading">
+            <div>
+              <div class="row between">
+                <h2 id="runs-heading">Test runs</h2>
+                <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
+              </div>
+              <p id="how">Approve the plan to run it against both versions of the sample form.</p>
+              <div class="row fields">
+                <label id="browser-choice">Run browser
+                  <select id="run-browser">
+                    <option value="chromium">Chromium</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="webkit">WebKit</option>
+                  </select>
+                </label>
+                <label id="screen-choice">Screen size
+                  <select id="run-screen">
+                    <option value="desktop">Desktop (1280 × 720)</option>
+                    <option value="mobile">Mobile (390 × 844)</option>
+                  </select>
+                </label>
+              </div>
+              <p id="browser-limit" hidden>Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.</p>
             </div>
-            <p id="how">Approve the plan to run it against both versions of the sample form.</p>
-            <div class="row fields">
-              <label id="browser-choice">Run browser
-                <select id="run-browser">
-                  <option value="chromium">Chromium</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="webkit">WebKit</option>
-                </select>
-              </label>
-              <label id="screen-choice">Screen size
-                <select id="run-screen">
-                  <option value="desktop">Desktop (1280 × 720)</option>
-                  <option value="mobile">Mobile (390 × 844)</option>
-                </select>
-              </label>
-            </div>
-            <p id="browser-limit" hidden>Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.</p>
             <div id="cases">
               <div class="run">
                 <span class="mark good" data-icon="check"></span>
@@ -214,18 +222,25 @@
               </div>
               <button id="compare" disabled>Compare both builds</button>
             </div>
-            <button id="replay" hidden disabled>Replay to step</button>
-            <button id="request-proof" hidden disabled>Request proof</button>
-            <button id="run-local" hidden disabled>Run local app</button>
-            <div class="row fields">
-              <label>Attempts (k)<input id="eval-k" required type="number" min="1" max="10" step="1" value="3"></label>
-              <label>Evaluation target<select id="eval-target"></select></label>
-              <button id="evaluate" disabled>Evaluate</button>
+            <div role="group" aria-labelledby="more-runs-heading">
+              <h3 id="more-runs-heading">Other runs and evidence</h3>
+              <div class="row review">
+                <button id="replay" hidden disabled>Replay to step</button>
+                <button id="request-proof" hidden disabled>Request proof</button>
+                <button id="run-local" hidden disabled>Run local app</button>
+                <button id="delete-baselines" class="link small" hidden>Delete local baselines…</button>
+              </div>
+              <div class="row fields">
+                <label>Attempts (k)<input id="eval-k" required type="number" min="1" max="10" step="1" value="3"></label>
+                <label>Evaluation target<select id="eval-target"></select></label>
+                <button id="evaluate" disabled>Evaluate</button>
+              </div>
             </div>
-            <button id="cancel-local" hidden>Cancel run</button>
-            <button id="delete-baselines" class="link small" hidden>Delete local baselines…</button>
-            <div id="report" tabindex="-1" role="status" aria-label="Run results"></div>
-            <div id="comparison-actions"></div>
+            <div class="results">
+              <button id="cancel-local" hidden>Cancel run</button>
+              <div id="report" tabindex="-1" role="status" aria-label="Run results"></div>
+              <div id="comparison-actions"></div>
+            </div>
           </section>
         </div>
       </main>

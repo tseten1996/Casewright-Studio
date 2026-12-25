@@ -658,6 +658,11 @@ test('keyboard authoring, approval, export, run and saved workflow review', asyn
     await activate(button('Save changes'));
     await expect(edit).toBeFocused();
     await expect(page.getByRole('status', { name: 'Plan validation' })).toContainText('ready');
+    await press('Tab');
+    await expect(button('Line 5 in spec, for step 1')).toBeFocused();
+    await activate(button('Line 6 in spec, for step 2'));
+    await expect(page.locator('#dialog')).toBeHidden();
+    await expect(page.locator('#steps [aria-current="true"]')).toContainText('Is visible');
     await expect(button('Run healthy build')).toBeDisabled();
     await activate(button('Approve test'));
     await tabTo(page, page.getByRole('checkbox', { name: /I reviewed/ }));
@@ -1578,6 +1583,8 @@ test('pick a locator without running steps or changing other steps', async ({ pa
   await page.locator('#submit').click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#good')).toBeDisabled();
+  // An edit clears the line labels until the new preview arrives.
+  await expect(steps.last()).toContainText('Line 9 in spec');
   const after = await steps.allTextContents();
   expect(after[1]).toContain('Add driver');
   expect(after.filter((_, i) => i !== 1)).toEqual(before.filter((_, i) => i !== 1));
