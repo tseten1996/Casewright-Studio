@@ -78,7 +78,7 @@ export function PassRateChart({ rows }: Props) {
         <ChartKey color={outcomeColors.fail}>No passes</ChartKey>
         {markers.length > 0 && <ChartKey color={markerColor}>Merged PR</ChartKey>}
       </div>
-      <ChartContainer config={{}} className={`${chartClass} lg:h-auto lg:flex-1`} aria-label="Pass rate">
+      <ChartContainer className={`${chartClass} lg:h-auto lg:flex-1`} aria-label="Pass rate">
         <LineChart data={rows} margin={{ top: markers.length ? 26 : 5, right: 5, bottom: 5, left: 5 }}>
           <Axes rows={rows} formatter={(_value, _name, item) => passCount(item.payload)} />
           <PullMarkers rows={rows} markers={markers} />
@@ -108,7 +108,7 @@ export function FlakinessChart({ rows }: Props) {
   return (
     <Card className={panelClass}>
       <CardTitle><h2>{title}</h2></CardTitle>
-      <ChartContainer config={{}} className={chartClass} aria-label={title}>
+      <ChartContainer className={chartClass} aria-label={title}>
         <AreaChart data={rows.map((row, i) => ({ created: row.created, rate: rates[i] }))}>
           <Axes rows={rows} />
           <Area dataKey="rate" name="Flaky rate" stroke={outcomeColors.flaky} fill={outcomeColors.flaky}
@@ -138,7 +138,7 @@ export function CausesChart({ rows }: Props) {
           </li>
         ))}
       </ul>}
-      <ChartContainer config={{}} className={chartClass} aria-label="Failure causes">
+      <ChartContainer className={chartClass} aria-label="Failure causes">
         <BarChart data={rows}>
           <Axes rows={rows} counts />
           {totals.map(({ cause }) => (
