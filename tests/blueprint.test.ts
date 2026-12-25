@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { blueprintDigest, reviewBlueprint, validateBlueprint, type Blueprint } from '../src/blueprint.js';
+import { blueprintDigest, blueprintMarkdown, reviewBlueprint, validateBlueprint, type Blueprint } from '../src/blueprint.js';
 import example from '../examples/blueprint.json' with { type: 'json' };
 
 // Loose so cases can build malformed documents.
@@ -317,4 +317,58 @@ test('any semantic edit changes the digest', () => {
   ];
   const digests = new Set([blueprintDigest(example), ...edits.map(edit => blueprintDigest(edited(edit)))]);
   assert.equal(digests.size, edits.length + 1);
+});
+
+test('Markdown shows every section, id and reference', () => {
+  const markdown = blueprintMarkdown(example);
+  assert.match(markdown, /^# Driver entry assistant\n/);
+  for (const heading of ['Components', 'Agents', 'MCP servers', 'Skills', 'Guardrails', 'Seams'])
+    assert.ok(markdown.includes(`\n## ${heading}\n`), heading);
+  for (const path of stringFields(example).filter(path => path.at(-1) === 'id' || path.at(-1) === 'covers')) {
+    const id = path.reduce((node: Draft, key) => node[key], example);
+    assert.ok(markdown.includes('`' + id + '`'), id);
+  }
+  assert.ok(markdown.includes('- Tools: `check-license`, `add-driver`\n'));
+  assert.ok(markdown.includes('- Skills: none\n'));
+  assert.ok(markdown.includes('- `add-driver` (write): Adds one driver to the list&#46;\n    - Inputs: `license-number` (string)\n'));
+});
+
+test('Markdown marks empty sections', () => {
+  const markdown = blueprintMarkdown({
+    ...example, components: [example.components[0]], agents: [], servers: [], skills: [], guardrails: [], seams: [],
+  });
+  assert.equal(markdown.match(/^None\.$/gm)?.length, 5);
+});
+
+test('Markdown keeps hostile text inert in every field', () => {
+  const plain = blueprintMarkdown(prose.reduce((draft: Draft, path) => {
+    path.slice(0, -1).reduce((node, key) => node[key], draft)[path.at(-1)] = 'PLAIN';
+    return draft;
+  }, structuredClone(example)));
+  for (const hostile of [
+    '# Title', '<script>alert(1)</script>', '<!-- hidden', '</details>', '```js', '~~~', '`code`', '[x](javascript:alert)',
+    '![x](//example.test/a.png)', '| a | b |', '**bold** _em_', '@someone #1', 'https://example.test', 'www.example.test',
+    '&lt;b&gt;', '\\', '- item', '1. item', '===',
+  ])
+    for (const path of prose) {
+      const rendered = blueprintMarkdown(withValue(path, hostile));
+      assert.ok(!rendered.includes(hostile), fieldName(path) + ' ' + hostile);
+    }
+  // With every field hostile, only the encoded text differs from a harmless document.
+  const attack = '```\\ <img src=x onerror=1> [a](b) | @c';
+  const encoded = Array.from(attack, c => /[\w ]/.test(c) ? c : `&#${c.charCodeAt(0)};`).join('');
+  const hostile = blueprintMarkdown(prose.reduce((draft: Draft, path) => {
+    path.slice(0, -1).reduce((node, key) => node[key], draft)[path.at(-1)] = attack;
+    return draft;
+  }, structuredClone(example)));
+  assert.equal(hostile.replaceAll(encoded, 'PLAIN'), plain);
+});
+
+test('Markdown keeps multiline instructions on one Markdown line', () => {
+  const markdown = blueprintMarkdown(edited(d => { d.skills[0].instructions = 'First\n\n# Second\n    code'; }));
+  assert.ok(markdown.includes('- Instructions: First<br><br>&#35; Second<br>    code\n'));
+});
+
+test('Markdown rejects an invalid blueprint', () => {
+  assert.match(messageFrom(() => blueprintMarkdown(edited(d => { d.extra = true; }))), /unknown field/);
 });

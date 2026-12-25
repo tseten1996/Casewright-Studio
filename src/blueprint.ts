@@ -182,3 +182,47 @@ export function blueprintDigest(input: unknown): string {
   // Validation rebuilds each object in schema order, so key order cannot change the digest.
   return createHash('sha256').update(JSON.stringify(validateBlueprint(input))).digest('hex');
 }
+
+// Encode all ASCII punctuation so text cannot form HTML, links, mentions or code fences.
+function inert(value: string) {
+  return value.trim()
+    .replace(/[!-/:-@[-`{-~]/g, character => `&#${character.charCodeAt(0)};`)
+    .replaceAll('\n', '<br>');
+}
+
+export function blueprintMarkdown(input: unknown): string {
+  const { title, target, components, agents, servers, skills, guardrails, seams } = validateBlueprint(input);
+  const refs = (ids: string[]) => ids.map(value => '`' + value + '`').join(', ') || 'none';
+  const section = (heading: string, items: string[]) => ['', '## ' + heading, '', ...(items.length ? items : ['None.'])];
+  return [
+    '# ' + inert(title), '', inert(target),
+    ...section('Components', components.map(({ id, name, kind, summary }) =>
+      `- \`${id}\` (${kind}): ${inert(name)}. ${inert(summary)}`)),
+    ...section('Agents', agents.flatMap(agent => [
+      `- \`${agent.id}\`: ${inert(agent.role)}`,
+      '  - Components: ' + refs(agent.components),
+      '  - Tools: ' + refs(agent.tools),
+      '  - Skills: ' + refs(agent.skills),
+      '  - Guardrails: ' + refs(agent.guardrails),
+    ])),
+    ...section('MCP servers', servers.flatMap(({ id, kind, tools }) => [
+      `- \`${id}\` (${kind})`,
+      ...tools.flatMap(tool => [
+        `  - \`${tool.id}\` (${tool.effect}): ${inert(tool.summary)}`,
+        '    - Inputs: ' + (tool.inputs.map(field => `\`${field.id}\` (${field.type})`).join(', ') || 'none'),
+      ]),
+    ])),
+    ...section('Skills', skills.flatMap(({ id, description, instructions }) => [
+      `- \`${id}\`: ${inert(description)}`,
+      '  - Instructions: ' + inert(instructions),
+    ])),
+    ...section('Guardrails', guardrails.map(({ id, kind, rule }) => `- \`${id}\` (${kind}): ${inert(rule)}`)),
+    ...section('Seams', seams.flatMap(({ id, covers, kind, given, when, then }) => [
+      `- \`${id}\` (${kind}) covers \`${covers}\``,
+      '  - Given: ' + inert(given),
+      '  - When: ' + inert(when),
+      '  - Then: ' + inert(then),
+    ])),
+    '',
+  ].join('\n');
+}
