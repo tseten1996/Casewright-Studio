@@ -49,6 +49,7 @@ const icons = {
   record: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+  external: 'M7 17 17 7M8 7h9v9',
   play: 'M7 4v16l13-8z',
   bug: 'M7 8h10v8a5 5 0 0 1-10 0zM9 8V6a3 3 0 1 1 6 0v2M7 13H2m20 0h-5M7 9 3 6m14 3 4-3M7 17l-4 3m14-3 4 3m-9-8v8',
   up: 'm6 14 6-6 6 6',
@@ -77,16 +78,25 @@ window.addEventListener('casewright-theme', syncTheme);
 $('theme-toggle').onclick = () =>
   window.casewrightTheme.set(window.casewrightTheme.get() === 'light' ? 'dark' : 'light');
 syncTheme();
-$('rail-toggle').onclick = () => {
+function setRail(expanded: boolean) {
   const toggle = $('rail-toggle');
-  const expanded = toggle.getAttribute('aria-expanded') !== 'true';
   // Collapsing hides this section, so check it before the focused entry disappears.
   if (!expanded && $('saved-workflows').contains(document.activeElement)) toggle.focus();
   toggle.setAttribute('aria-expanded', String(expanded));
   // The icon strip hides its labels, so show each one on hover.
   for (const button of $('rail').querySelectorAll<HTMLElement>(':scope > button, .rail-nav button'))
     button.title = expanded ? '' : button.querySelector('.rail-label').firstChild.textContent.trim();
+}
+// The rail stacks above the scenario at this width in style.css, so it starts collapsed there.
+const narrow = matchMedia('(width < 800px)');
+let wideRail = true;
+$('rail-toggle').onclick = () => {
+  const expanded = $('rail-toggle').getAttribute('aria-expanded') !== 'true';
+  if (!narrow.matches) wideRail = expanded;
+  setRail(expanded);
 };
+narrow.onchange = () => setRail(!narrow.matches && wideRail);
+if (narrow.matches) setRail(false);
 $('active-scenario').onclick = () => $('name').focus();
 const escapeHTML = (s: unknown) =>
   String(s).replace(

@@ -4,10 +4,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Breakdown, Empty, mono, Section } from '@/features/activity/ActivityTab';
 import { CausesChart, RunsChart } from '@/features/activity/charts';
 import { bucketByDay, topCauses, type Run } from '@/features/activity/metrics';
+import { percent } from '@/features/evals/metrics';
 import { useActivity } from '@/features/activity/useActivity';
 
-function Runs({ runs }: { runs: Run[] }) {
-  const passes = runs.filter(run => run.passed).length;
+function Runs({ runs, passes }: { runs: Run[]; passes: number }) {
   const causes = topCauses(runs, 5);
   const groups = new Map<string, { kind: string; browser: string; passed: number; failed: number }>();
   for (const { kind, browser = 'Unspecified', passed } of runs) {
@@ -41,9 +41,11 @@ export function RunsTab() {
     <Alert variant="destructive"><AlertDescription>Could not load runs.</AlertDescription></Alert>
   );
   const { runs } = data;
+  const passes = runs.filter(run => run.passed).length;
   return <div className="border-b">
-    <Section title="Runs" total={runs.length}>
-      {runs.length ? <Runs runs={runs} /> : <Empty>No runs recorded yet.</Empty>}
+    <Section title="Runs" total={runs.length}
+      answer={runs.length > 0 && `${passes} of ${runs.length} passed (${percent(passes / runs.length)})`}>
+      {runs.length ? <Runs runs={runs} passes={passes} /> : <Empty>No runs recorded yet.</Empty>}
     </Section>
   </div>;
 }

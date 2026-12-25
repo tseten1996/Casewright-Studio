@@ -38,8 +38,8 @@ function Axes({ rows, counts = false, formatter }: Props & { counts?: boolean; f
 
 const markerColor = 'var(--accent)';
 const markerLabel = (pull: number) => `PR ${pull}`;
-// 12px Atkinson Hyperlegible Mono advances about 7.5px per character.
-const labelWidth = (pull: number) => markerLabel(pull).length * 7.5 + 4;
+// 12px Atkinson Hyperlegible Mono advances about 7.5px per character, which Linux can round up to 8px.
+const labelWidth = (pull: number) => markerLabel(pull).length * 8 + 4;
 
 function PullMarkers({ rows, markers }: Props & { markers: ReturnType<typeof pullMarkers> }) {
   const scale = useXAxisScale();

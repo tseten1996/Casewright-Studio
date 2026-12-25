@@ -4,7 +4,7 @@ import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { makeServer } from '../src/server.js';
-import { approve, openScenario } from './helpers.js';
+import { approve, openMoreRuns, openScenario } from './helpers.js';
 import plan from '../examples/sample.json' with { type: 'json' };
 
 test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');
@@ -106,7 +106,7 @@ test('main workspace with the sample loaded', async ({ page }) => {
 
 test('example scenario and steps', async ({ page }) => {
   // End the image just below the pane's last control.
-  await page.setViewportSize({ width: 1280, height: 940 });
+  await page.setViewportSize({ width: 1280, height: 980 });
   await page.getByRole('button', { name: 'Load example' }).click();
   await page.locator('#submit').click();
   const steps = region(page, /^Test steps/);
@@ -117,7 +117,7 @@ test('example scenario and steps', async ({ page }) => {
 });
 
 test('new test with a requirement and no steps', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 880 });
+  await page.setViewportSize({ width: 1280, height: 920 });
   await page.locator('#new').click();
   await page.locator('#submit').click();
   await openScenario(page);
@@ -218,6 +218,7 @@ test('weakened assertion sign-off', async ({ page }) => {
 
 test('evaluate three healthy demo runs', async ({ page }) => {
   await approve(page);
+  await openMoreRuns(page);
   await page.getByLabel('Attempts (k)').fill('3');
   await page.getByRole('button', { name: 'Evaluate' }).click();
   const report = page.getByRole('status', { name: 'Run results' });
@@ -242,6 +243,7 @@ test('proof review before copying the PR summary', async ({ page }) => {
     scrub: { flagged: [{ reason: 'screenshot', path: 'screenshots/01.png' }] },
     verdict: { verdict: 'passed', redactions: {}, files: ['summary.md'] },
   } }));
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   await page.getByRole('button', { name: 'Run proof' }).click();
   await expect(page.getByRole('button', { name: 'Copy PR summary' })).toBeVisible();

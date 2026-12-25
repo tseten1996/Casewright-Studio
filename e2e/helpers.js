@@ -6,6 +6,12 @@ export async function openScenario(page) {
   if (!await disclosure.evaluate(details => details.open)) await disclosure.locator('summary').click();
 }
 
+/** Opens the replay, proof, baseline and evaluation controls if they are collapsed. */
+export async function openMoreRuns(page) {
+  const disclosure = page.locator('#more-runs');
+  if (!await disclosure.evaluate(details => details.open)) await disclosure.locator('summary').click();
+}
+
 /** Approves the current version after its review. */
 export async function approve(page) {
   await page.locator('#approve').click();
@@ -33,4 +39,18 @@ export function contrast(page, ...colors) {
     }).sort((a, b) => b - a);
     return (light + 0.05) / (dark + 0.05);
   }, colors);
+}
+
+/**
+ * Box of each element, all read at the same moment. The rail collapses just after the window narrows,
+ * so separate reads can fall on either side of that move.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Locator[]} locators
+ */
+export async function sameFrameBoxes(page, locators) {
+  const elements = await Promise.all(locators.map(locator => locator.elementHandle()));
+  return page.evaluate(elements => elements.map(element => {
+    const { x, y, width, height, left, right, top, bottom } = element.getBoundingClientRect();
+    return { x, y, width, height, left, right, top, bottom };
+  }), elements);
 }

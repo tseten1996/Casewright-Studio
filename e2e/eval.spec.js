@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { makeServer } from '../src/server.js';
 import { test, expect } from '@playwright/test';
-import { openScenario } from './helpers.js';
+import { openMoreRuns, openScenario } from './helpers.js';
 
 async function approve(page) {
   await page.locator('#approve').click();
@@ -12,6 +12,7 @@ async function approve(page) {
 
 test('evaluation requires approval of a supported plan', async ({ page }) => {
   await page.goto('/');
+  await openMoreRuns(page);
   const evaluate = page.getByRole('button', { name: 'Evaluate' });
   await expect(evaluate).toBeDisabled();
   await approve(page);
@@ -29,6 +30,7 @@ test('evaluation requires approval of a supported plan', async ({ page }) => {
 test('keyboard evaluation announces demo results until a step changes', async ({ page }) => {
   await page.goto('/');
   await approve(page);
+  await openMoreRuns(page);
   const k = page.getByLabel('Attempts (k)');
   await k.fill('3');
   await k.press('Tab');
@@ -60,6 +62,7 @@ test('invalid attempt counts never submit an evaluation', async ({ page }) => {
   page.on('request', request => {
     if (request.url().endsWith('/api/eval')) requests.push(request);
   });
+  await openMoreRuns(page);
   const input = page.locator('#eval-k');
   for (const value of ['0', '11', '2.5']) {
     await input.fill(value);
@@ -72,6 +75,7 @@ test('invalid attempt counts never submit an evaluation', async ({ page }) => {
 test('cancelling a ten-attempt evaluation reports partial results', async ({ page }) => {
   await page.goto('/');
   await approve(page);
+  await openMoreRuns(page);
   await page.locator('#eval-k').fill('10');
   await page.locator('#evaluate').click();
   await expect(page.locator('#evaluate')).toBeDisabled();
@@ -92,6 +96,7 @@ test('local evaluation requires explicit confirmation', async ({ page, baseURL }
     await page.locator('#target').fill(baseURL + '/demo');
     await approve(page);
     await expect(page.locator('#eval-target option')).toHaveText(['Local app']);
+    await openMoreRuns(page);
     await page.locator('#eval-k').fill('1');
     await page.locator('#evaluate').click();
     const consent = page.getByRole('checkbox', { name: /I control this test app/ });

@@ -115,7 +115,7 @@ Under **Test runs**, choose **Run browser** to switch from Chromium (the default
 
 You can also click **Compare both builds** to run them in sequence. If the healthy build fails, investigate it first. A failure only on the faulty build is a difference worth inspecting. Check the reported step against your requirement.
 
-Choose **Evaluate** to [repeat the approved test](docs/runner.md#evaluate-repeat-runs) on one target. Check both `pass@k` and `Flaky` to see whether a passing attempt hid a failure.
+Open **Other runs and evidence** and choose **Evaluate** to [repeat the approved test](docs/runner.md#evaluate-repeat-runs) on one target. Check both `pass@k` and `Flaky` to see whether a passing attempt hid a failure.
 
 Evaluation results also appear in [**Dashboard → Evals**](docs/dashboard.md#evals) as pass@k, flakiness and failure trends.
 
@@ -129,7 +129,7 @@ Agent proposals use a local mock by default. To enable the [OpenAI Agents SDK](d
 
 Open **Agent history** to inspect or delete local check and locator repair proposals. Studio saves the time, provider, typed operation or candidate index, validation result and latest review decision in the project database. Invalid replies are omitted. Prompts, page text and draft contents are excluded. Removing or replacing the proposed step discards it. Restoring the step with Undo or Redo marks it as added again. Approved decisions are final. Approval is recorded only for the exact proposed draft. Deleting a record leaves the editor and its approval unchanged.
 
-Choose **Request proof** to create a local [PR Proof Pack](docs/runner.md#pr-proof-packs) and review its screenshots before copying the summary.
+Under **Other runs and evidence**, choose **Request proof** to create a local [PR Proof Pack](docs/runner.md#pr-proof-packs) and review its screenshots before copying the summary.
 
 ### Connected apps (optional)
 
@@ -238,7 +238,7 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 
 ## Create your own test
 
-- **Record a flow.** Choose **Record actions**, check the URL and click **Start recording**. Close Playwright to load the recording as a draft. To extend an approved demo or local plan, choose **Replay to step** and select where to insert new actions. See the [recording guide](docs/recording.md) for supported actions and assertions.
+- **Record a flow.** Choose **Record actions**, check the URL and click **Start recording**. Close Playwright to load the recording as a draft. To extend an approved demo or local plan, open **Other runs and evidence**, choose **Replay to step** and select where to insert new actions. See the [recording guide](docs/recording.md) for supported actions and assertions.
 - **Bring existing steps.** Click **Import** to paste Playwright code, open a `.ts` or `.txt` recording, or load a saved plan in JSON. Try the [sample recording](examples/recording.txt) or [sample plan](examples/sample.json).
 - **Start with a requirement.** Click **New test**, enter the start URL and add steps manually. For **Draft with AI**, [configure a compatible model](docs/model.md) first. A draft can add steps after your recording. Review suggested locators and questions against the requirement.
 - **Undo or redo edits.** Use **Undo** (Ctrl/⌘+Z) and **Redo** (Ctrl/⌘+Shift+Z or Ctrl+Y) above the steps. Studio keeps the last 100 step and data row changes in this tab. Loading a plan clears the history. Undo and redo always return the plan to draft for approval.

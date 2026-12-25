@@ -19,6 +19,8 @@ a fresh profile, so it returns to Dark IDE on the next launch.
 
 ## Connections
 
+The tab leads with how many connections are configured and names any that are unavailable.
+
 Connections reads local configuration without contacting providers. Configured
 means Studio recognizes the settings. It does not verify credentials or reachability.
 The table shows status, a reason and setup instructions. Environment variable
@@ -108,6 +110,9 @@ Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 Activity covers Agent Repairs and Proof Packs. [Runs](#runs) covers execution history.
 Activity reads `GET /api/dashboard/activity` when you open the tab.
 
+Each panel leads with its answer: how many proposals await a decision, and how many of the
+retained Proof Packs passed.
+
 Agent Repairs groups proposals by kind, provider, acceptance and decision.
 The accepted flag is separate from the decision. A missing decision appears
 as “Unspecified”.
@@ -121,6 +126,7 @@ bundles. Activity is read-only and offers no downloads or actions.
 
 Runs covers execution history. It reads the same `GET /api/dashboard/activity` response. It shows the latest 500
 recorded runs by UTC day, kind and browser, plus the five most frequent failure causes.
+The tab leads with how many of those runs passed.
 Approval Inbox runs stay in memory and are not shown.
 
 ## Metrics store

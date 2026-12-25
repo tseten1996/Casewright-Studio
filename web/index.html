@@ -37,7 +37,6 @@
         <button class="plain" id="theme-toggle" aria-pressed="false">Light theme</button>
       </div>
       <div class="row">
-        <button id="open" data-icon="upload">Import</button>
         <button id="save-revision" disabled>Save revision</button>
         <button id="new" data-icon="plus">New test</button>
       </div>
@@ -47,10 +46,12 @@
         <button id="rail-toggle" data-icon="sidebar" aria-expanded="true" aria-controls="rail"><span class="rail-label">Sidebar</span></button>
         <div class="rail-nav">
           <button id="active-scenario" data-icon="file" aria-current="true"><span class="rail-label">Active scenario <small id="active-name"></small></span></button>
-          <button id="inbox" data-icon="inbox"><span class="rail-label">Approval inbox</span> <span id="inbox-count">0</span></button>
-          <button id="agent-history" data-icon="history"><span class="rail-label">Agent history</span></button>
-          <button id="knowledge" data-icon="book"><span class="rail-label">Knowledge base</span></button>
-          <button id="projects" data-icon="folder"><span class="rail-label">Projects</span></button>
+        </div>
+        <div class="rail-nav" role="group" aria-label="Tools">
+          <button id="inbox" data-icon="inbox" aria-haspopup="dialog"><span class="rail-label">Approval inbox</span> <span id="inbox-count">0</span></button>
+          <button id="agent-history" data-icon="history" aria-haspopup="dialog"><span class="rail-label">Agent history</span></button>
+          <button id="knowledge" data-icon="book" aria-haspopup="dialog"><span class="rail-label">Knowledge base</span></button>
+          <button id="projects" data-icon="folder" aria-haspopup="dialog"><span class="rail-label">Projects</span></button>
         </div>
         <section id="saved-workflows" aria-labelledby="workflows-heading">
           <h2 id="workflows-heading">Saved workflows</h2>
@@ -101,8 +102,9 @@
                 ></textarea>
               </label>
             </details>
-            <div class="row between narrow">
-              <button id="record" class="plain" data-icon="record">Record actions</button
+            <div class="row review narrow">
+              <button id="record" data-icon="record">Record actions</button
+              ><button id="open" data-icon="upload">Import</button
               ><button id="ai" data-icon="spark">Draft with AI</button>
             </div>
           </section>
@@ -189,7 +191,7 @@
             <div>
               <div class="row between">
                 <h2 id="runs-heading">Test runs</h2>
-                <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form ↗</a>
+                <a href="/demo" target="_blank" rel="noopener" id="visit">View sample form <span data-icon="external"></span></a>
               </div>
               <p id="how">Approve the plan to run it against both versions of the sample form.</p>
               <div class="row fields">
@@ -208,6 +210,7 @@
                 </label>
               </div>
               <p id="browser-limit" hidden>Local runs require Chromium. Studio cannot enforce its proxy, DNS and WebRTC limits in Firefox or WebKit.</p>
+              <button id="run-local" data-icon="play" hidden disabled>Run local app</button>
             </div>
             <div id="cases">
               <div class="run">
@@ -222,12 +225,11 @@
               </div>
               <button id="compare" disabled>Compare both builds</button>
             </div>
-            <div role="group" aria-labelledby="more-runs-heading">
-              <h3 id="more-runs-heading">Other runs and evidence</h3>
+            <details id="more-runs" aria-labelledby="more-runs-heading">
+              <summary><span id="more-runs-heading">Other runs and evidence</span> <small>Replay, proof, baselines and repeat runs</small></summary>
               <div class="row review">
                 <button id="replay" hidden disabled>Replay to step</button>
                 <button id="request-proof" hidden disabled>Request proof</button>
-                <button id="run-local" hidden disabled>Run local app</button>
                 <button id="delete-baselines" class="link" hidden>Delete local baselines…</button>
               </div>
               <div class="row fields">
@@ -235,7 +237,7 @@
                 <label>Evaluation target<select id="eval-target"></select></label>
                 <button id="evaluate" disabled>Evaluate</button>
               </div>
-            </div>
+            </details>
             <div class="results">
               <button id="cancel-local" hidden>Cancel run</button>
               <div id="report" tabindex="-1" role="status" aria-label="Run results"></div>

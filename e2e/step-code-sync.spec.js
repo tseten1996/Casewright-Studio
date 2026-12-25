@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
-import { approve, contrast } from './helpers.js';
+import { approve, contrast, sameFrameBoxes } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
 
@@ -402,11 +402,8 @@ test.describe('approval gate and Test Runs', () => {
     await open(page);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const [pane, editor, bar, runs] = await Promise.all(
-        [page.locator('.code'), page.locator('.editor'), gate(page), dock(page)].map(locator => locator.evaluate(element => {
-          const { left, right, top, bottom } = element.getBoundingClientRect();
-          return { left, right, top, bottom };
-        })));
+      const [pane, editor, bar, runs] = await sameFrameBoxes(page,
+        [page.locator('.code'), page.locator('.editor'), gate(page), dock(page)]);
       // The pane keeps one hairline on its leading edge.
       expect(bar.left - pane.left).toBeLessThanOrEqual(1);
       expect(bar.right).toBe(pane.right);
@@ -453,9 +450,21 @@ test.describe('approval gate and Test Runs', () => {
     for (const name of ['Run healthy build', 'Run faulty build', 'Compare both builds'])
       await expect(dock(page).getByRole('button', { name })).toBeVisible();
     const more = dock(page).getByRole('group', { name: 'Other runs and evidence' });
+    await expect(more).not.toHaveAttribute('open');
+    await expect(page.locator('#evaluate')).toBeHidden();
+    // The keyboard opens the disclosure, and its summary stays in view with the results outside it.
+    await more.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(more).toHaveAttribute('open');
     for (const name of ['Replay to step', 'Request proof', 'Evaluate'])
       await expect(more.getByRole('button', { name })).toBeVisible();
-    for (const id of ['run-local', 'delete-baselines']) await expect(more.locator('#' + id)).toHaveCount(1);
+    await expect(more.locator('#delete-baselines')).toHaveCount(1);
+    // A local app run is a main run, and Cancel run and the results must never be folded away.
+    for (const id of ['run-local', 'cancel-local', 'report']) {
+      await expect(dock(page).locator('#' + id)).toHaveCount(1);
+      await expect(more.locator('#' + id)).toHaveCount(0);
+    }
+    await expect(page.locator('details').locator('#gate, #badge, #record-status, #approve')).toHaveCount(0);
     await expect(dock(page)).toHaveCSS('border-radius', '0px');
   });
 

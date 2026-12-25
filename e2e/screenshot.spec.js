@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openMoreRuns } from './helpers.js';
 
 test('review a page screenshot and scope it to an element before export', async ({ page }) => {
   await page.goto('/');
@@ -31,6 +32,7 @@ test('review a page screenshot and scope it to an element before export', async 
   await expect(report).toContainText('Baseline saved locally');
   await run.click();
   await expect(report).toContainText('Screenshots matched');
+  await openMoreRuns(page);
   await page.locator('#delete-baselines').click();
   await page.locator('#submit').click();
   await expect(report).toBeEmpty();

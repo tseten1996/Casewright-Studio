@@ -16,7 +16,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
     >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
+        className={cn("w-full caption-bottom text-sm [&_:is(th,td):first-child]:pl-4 [&_:is(th,td):last-child]:pr-4", className)}
         {...props}
       />
     </div>
