@@ -1,0 +1,60 @@
+# Agentic Blueprint format
+
+**Not yet available in the Studio interface.** This page describes the file format and the checks in [`src/blueprint.ts`](../src/blueprint.ts). Studio cannot open, edit, approve or scaffold a blueprint yet. See the [roadmap](roadmap.md).
+
+A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
+
+## Sections
+
+Every field is required. A list can be empty unless the table gives a minimum. Unknown fields are rejected.
+
+| Section | Fields |
+| --- | --- |
+| `format` | `casewright-blueprint/v1` |
+| `title` | Text, at most 160 characters |
+| `target` | A summary of the application or workflow, at most 1,000 characters |
+| `components` | 1–100 items with `id`, `name` (160), `summary` (500) and `kind`: `interface`, `service`, `data`, `workflow` or `integration` |
+| `agents` | At most 50 items with `id`, `role` (500) and four lists of ids: `components` (100), `tools` (100), `skills` (50) and `guardrails` (50) |
+| `servers` | At most 20 MCP servers with `id`, `kind` (`scaffold` or `existing`) and 1–50 `tools` |
+| `skills` | At most 50 items with `id`, `description` (1,024) and `instructions` (20,000) |
+| `guardrails` | At most 50 items with `id`, `rule` (1,000) and `kind`: `human-approval`, `input-validation`, `data-handling` or `scope` |
+| `seams` | At most 500 items with `id`, `covers`, `kind` (`contract` or `behavior`), and `given`, `when` and `then` (1,000 each) |
+
+Each tool has an `id`, a `summary` (500), an `effect` (`read` or `write`) and at most 20 `inputs`. Each input has an `id` and a `type`: `string`, `number` or `boolean`.
+
+A seam covers one component, agent, tool, skill or guardrail. Put its id in `covers`.
+
+There is no field for commands, environment values, credentials or connection URLs. An `existing` server is identified only by its id and the tools you list.
+
+## Validation
+
+`validateBlueprint` returns a validated copy or throws an error that names the field without repeating its value.
+
+- **Ids** use 1–64 lowercase letters, digits and single hyphens. Names that Windows reserves, such as `con` and `com1`, are rejected.
+- **Uniqueness** applies across the whole blueprint, so a tool and a skill cannot share an id. Input ids only need to be unique within their tool.
+- **References** must match an id in the right section, and a list cannot repeat one.
+- **Text** cannot be blank or contain malformed Unicode, control characters or invisible formatting characters. This includes the joiners used in some emoji and scripts. Only skill instructions can contain newlines and tabs. Use `\n` line endings.
+- **Secrets** are checked in every string. The check looks for likely credentials, configured keys and values that are entirely an email address or card number. It is a heuristic that misses some forms, such as a password inside a URL, so use synthetic data only. Text that begins with `Basic` or `Bearer` followed by a space is also rejected.
+- **Size** is limited to 256 KiB for the whole document as compact UTF-8 JSON.
+
+## Coverage findings
+
+`reviewBlueprint` validates a blueprint and lists its gaps. A draft can have findings.
+
+| Rule | Meaning |
+| --- | --- |
+| `component/no-agent` | No agent lists the component |
+| `agent/no-seam` | No seam covers the agent |
+| `tool/no-seam` | No seam covers the tool |
+| `agent/unapproved-write` | The agent uses a write tool but has no `human-approval` guardrail |
+| `tool/unused` | No agent uses the tool |
+| `skill/unused` | No agent uses the skill |
+| `guardrail/unused` | No agent applies the guardrail |
+
+Findings follow the order of this table, then the order of the document. Each has a stable id, such as `tool/no-seam@add-driver`.
+
+## Digest and Markdown
+
+`blueprintDigest` returns a SHA-256 digest of the validated content. Whitespace between JSON tokens and the order of object keys do not affect it. Any other change does, including the order of a list.
+
+`blueprintMarkdown` returns a readable summary. Text from the blueprint is encoded so that HTML, links, mentions and code fences appear as plain characters.
