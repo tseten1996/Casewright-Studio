@@ -1,0 +1,149 @@
+{
+  "format": "casewright-blueprint/v1",
+  "title": "Driver entry assistant",
+  "target": "The synthetic driver form at /demo. A dispatcher enters a license number and the form adds the driver to a list.",
+  "components": [
+    {
+      "id": "driver-form",
+      "name": "Driver form",
+      "summary": "Collects a license number and shows a message when it is blank.",
+      "kind": "interface"
+    },
+    {
+      "id": "driver-list",
+      "name": "Driver list",
+      "summary": "Holds the drivers added during the session.",
+      "kind": "data"
+    },
+    {
+      "id": "driver-intake",
+      "name": "Driver intake",
+      "summary": "Takes a request from the first check to an approved list entry.",
+      "kind": "workflow"
+    }
+  ],
+  "agents": [
+    {
+      "id": "intake-agent",
+      "role": "Checks a requested driver and proposes the list entry.",
+      "components": ["driver-form", "driver-intake"],
+      "tools": ["check-license", "add-driver"],
+      "skills": ["license-review"],
+      "guardrails": ["approve-new-driver", "require-license"]
+    },
+    {
+      "id": "roster-agent",
+      "role": "Answers questions about the drivers already on the list.",
+      "components": ["driver-list"],
+      "tools": ["list-drivers"],
+      "skills": [],
+      "guardrails": ["synthetic-data-only", "roster-read-only"]
+    }
+  ],
+  "servers": [
+    {
+      "id": "driver-tools",
+      "kind": "scaffold",
+      "tools": [
+        {
+          "id": "check-license",
+          "summary": "Reports whether a license number is present.",
+          "effect": "read",
+          "inputs": [{ "id": "license-number", "type": "string" }]
+        },
+        {
+          "id": "add-driver",
+          "summary": "Adds one driver to the list.",
+          "effect": "write",
+          "inputs": [{ "id": "license-number", "type": "string" }]
+        }
+      ]
+    },
+    {
+      "id": "roster",
+      "kind": "existing",
+      "tools": [
+        {
+          "id": "list-drivers",
+          "summary": "Returns the drivers on the list.",
+          "effect": "read",
+          "inputs": [
+            { "id": "limit", "type": "number" },
+            { "id": "newest-first", "type": "boolean" }
+          ]
+        }
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "license-review",
+      "description": "Reviews a license number before a driver is added. Use when a request includes a new driver.",
+      "instructions": "1. Call check-license with the requested number.\n2. If the number is blank, stop and ask the dispatcher for it.\n3. Otherwise propose the entry and wait for approval."
+    }
+  ],
+  "guardrails": [
+    {
+      "id": "approve-new-driver",
+      "kind": "human-approval",
+      "rule": "A dispatcher approves each new driver before it is added."
+    },
+    {
+      "id": "require-license",
+      "kind": "input-validation",
+      "rule": "Reject a license number that is blank after trimming."
+    },
+    {
+      "id": "synthetic-data-only",
+      "kind": "data-handling",
+      "rule": "Use synthetic driver records only."
+    },
+    {
+      "id": "roster-read-only",
+      "kind": "scope",
+      "rule": "Answer from the current list and never change it."
+    }
+  ],
+  "seams": [
+    {
+      "id": "intake-waits-for-approval",
+      "covers": "intake-agent",
+      "kind": "behavior",
+      "given": "A request with a license number and no approval.",
+      "when": "The agent finishes its review.",
+      "then": "It proposes the entry and the list stays unchanged."
+    },
+    {
+      "id": "roster-answers-from-list",
+      "covers": "roster-agent",
+      "kind": "behavior",
+      "given": "A list with two synthetic drivers.",
+      "when": "The dispatcher asks how many drivers there are.",
+      "then": "The agent answers two."
+    },
+    {
+      "id": "blank-license-fails-check",
+      "covers": "check-license",
+      "kind": "contract",
+      "given": "A blank license number.",
+      "when": "The tool is called.",
+      "then": "It reports that the number is missing."
+    },
+    {
+      "id": "blank-license-adds-nothing",
+      "covers": "add-driver",
+      "kind": "contract",
+      "given": "A blank license number.",
+      "when": "The tool is called.",
+      "then": "It returns an error and the list stays empty."
+    },
+    {
+      "id": "list-respects-limit",
+      "covers": "list-drivers",
+      "kind": "contract",
+      "given": "A list with three synthetic drivers and a limit of two.",
+      "when": "The tool is called.",
+      "then": "It returns two drivers."
+    }
+  ]
+}
