@@ -463,40 +463,55 @@ function download(source, ext) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-// Only known tokens receive markup. Escape all text before it reaches the DOM.
-function highlight(line) {
-  const pattern =
-    /"(?:[^"\\]|\\.)*"|'[^']*'|\b(?:import|from|async|await|true|false|test|expect|page|\d+)\b|\b\w+(?=\()/g;
-  let result = '',
-    last = 0;
-  for (const m of line.matchAll(pattern)) {
-    const t = m[0];
-    const kind = /^["']/.test(t)
-      ? 'str'
-      : /^(import|from|await|async)$/.test(t)
-        ? 'kw'
-        : /^(true|false|page|\d+)$/.test(t)
-          ? 'param'
-          : 'fn';
-    result +=
-      escapeHTML(line.slice(last, m.index)) + '<span class="' + kind + '">' + escapeHTML(t) + '</span>';
-    last = m.index + t.length;
+// Each group name is a token class in style.css. Order matters: comments and strings
+// come first so their contents never match as code, and a key such as type: beats a keyword.
+const syntax = new RegExp([
+  String.raw`(?<com>\/\/.*|\/\*[^]*?\*\/)`,
+  String.raw`(?<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`,
+  String.raw`(?<lit>\d+(?:\.\d+)?|\b(?:true|false|null)\b)`,
+  String.raw`(?<prop>(?<=\.)[\w$]+(?![\w$(])|(?<=[{,]\s*)[\w$]+(?=\s*:))`,
+  String.raw`(?<kw>(?<!\.)\b(?:import|from|type|const|let|return|try|finally|new|if|async|await)\b)`,
+  String.raw`(?<fn>[\w$]+(?=\())`,
+  String.raw`(?<type>[A-Z][\w$]*)`,
+  String.raw`(?<param>[\w$]+)`,
+  String.raw`(?<op>=>|[=!<>&|?+*\/-]+)`,
+  String.raw`(?<punc>[()[\]{}.,;:])`,
+].join('|'), 'g');
+// Returns one element per source line. Text only enters the page as text nodes.
+function highlight(source: string) {
+  const lines = [document.createElement('span')];
+  function append(text: string, kind?: string) {
+    for (const [i, part] of text.split('\n').entries()) {
+      if (i) lines.push(document.createElement('span'));
+      if (!part) continue;
+      if (!kind) {
+        lines.at(-1).append(part);
+        continue;
+      }
+      const token = document.createElement('span');
+      token.className = kind;
+      token.textContent = part;
+      lines.at(-1).append(token);
+    }
   }
-  return result + escapeHTML(line.slice(last));
+  let last = 0;
+  for (const match of source.matchAll(syntax)) {
+    append(source.slice(last, match.index));
+    append(match[0], Object.keys(match.groups).find(kind => match.groups[kind] !== undefined));
+    last = match.index + match[0].length;
+  }
+  append(source.slice(last));
+  return lines;
 }
 function showCode() {
-  $('preview').innerHTML = code
-    .trimEnd()
-    .split('\n')
-    .map(
-      (s, i) =>
-        '<span class="line"><span class="num">' +
-        (i + 1) +
-        '</span><span>' +
-        highlight(s) +
-        '</span></span>',
-    )
-    .join('');
+  $('preview').replaceChildren(...highlight(code.trimEnd()).map((text, i) => {
+    const line = document.createElement('span'), number = document.createElement('span');
+    line.className = 'line';
+    number.className = 'num';
+    number.textContent = String(i + 1);
+    line.append(number, text);
+    return line;
+  }));
   markSelection();
 }
 // Code and its line map come from one response, so they always change together.

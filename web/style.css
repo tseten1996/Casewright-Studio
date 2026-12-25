@@ -615,12 +615,35 @@ pre {
   position: absolute;
   left: var(--space-1);
 }
-.kw,
-.param {
-  color: var(--cool);
+.kw {
+  color: var(--syntax-keyword);
+}
+.fn {
+  color: var(--syntax-function);
 }
 .str {
-  color: var(--ink);
+  color: var(--syntax-string);
+}
+.lit {
+  color: var(--syntax-literal);
+}
+.param {
+  color: var(--syntax-variable);
+}
+.prop {
+  color: var(--syntax-property);
+}
+.type {
+  color: var(--syntax-type);
+}
+.com {
+  color: var(--syntax-comment);
+}
+.op {
+  color: var(--syntax-operator);
+}
+.punc {
+  color: var(--syntax-punctuation);
 }
 p,
 .tips {
