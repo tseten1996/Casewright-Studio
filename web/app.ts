@@ -579,6 +579,9 @@ function sync() {
     loginStatePath ? 'Login state set' : 'No login state',
     $('goal').value.trim() ? 'Requirement set' : 'No requirement',
   ].join(' · ');
+  $('gate-state').textContent = approved
+    ? 'This version is approved. Any plan edit returns it to Draft.'
+    : 'Approval is required before export or running.';
   $('approve').hidden = approved;
   syncApprovalButton();
   $('save-knowledge').hidden = !approved || savedToken === token;

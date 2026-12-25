@@ -554,7 +554,25 @@ ol {
   background: var(--deep);
   border-block: 1px solid var(--line);
   color: var(--ink-2);
-  margin: var(--space-3) calc(-1 * var(--space-4)) var(--space-3);
+  margin: var(--space-3) calc(-1 * var(--space-4)) 0;
+}
+/* The gate fills the space between the code above it and Test runs below it. */
+.output {
+  padding-bottom: 0;
+}
+#gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-inline: calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4);
+  background: var(--accent-soft);
+}
+#gate p {
+  margin: 0;
+  color: var(--ink);
 }
 .tab {
   border-bottom: 1px solid var(--line);
@@ -661,9 +679,6 @@ p,
 .runbtn {
   margin-left: auto;
 }
-.run:last-child {
-  padding-bottom: 0;
-}
 .run strong {
   font-weight: 500;
   font-size: var(--text-13);
@@ -688,11 +703,25 @@ p,
   min-height: 38px;
   margin-top: var(--space-3);
 }
-#cases {
-  margin-top: var(--space-4);
+#runs {
+  padding: 0;
 }
-#cases > button,
-#runs > button,
+#runs > * {
+  padding: var(--space-3) var(--space-4);
+}
+#runs > * + :not(.results) {
+  border-top: 1px solid var(--line);
+}
+#runs > .results {
+  padding-top: 0;
+}
+#runs h3 {
+  margin-top: 0;
+}
+.run:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
 #save-suite {
   margin-top: var(--space-2);
 }

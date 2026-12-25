@@ -658,6 +658,11 @@ test('keyboard authoring, approval, export, run and saved workflow review', asyn
     await activate(button('Save changes'));
     await expect(edit).toBeFocused();
     await expect(page.getByRole('status', { name: 'Plan validation' })).toContainText('ready');
+    await press('Tab');
+    await expect(button('Line 5 in spec, for step 1')).toBeFocused();
+    await activate(button('Line 6 in spec, for step 2'));
+    await expect(page.locator('#dialog')).toBeHidden();
+    await expect(page.locator('#steps [aria-current="true"]')).toContainText('Is visible');
     await expect(button('Run healthy build')).toBeDisabled();
     await activate(button('Approve test'));
     await tabTo(page, page.getByRole('checkbox', { name: /I reviewed/ }));
