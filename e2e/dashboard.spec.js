@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
-import { contrast } from './helpers.js';
+import { contrast, openMoreRuns } from './helpers.js';
 
 const demo = {
   created: '2026-01-02T10:00:00.000Z', planDigest: 'a'.repeat(64), label: '<b>x</b>',
@@ -213,6 +213,7 @@ test('approved Studio demo evaluation appears as a pass@2 point', async ({ page 
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Approve version' }).click();
   await expect(page.locator('#export')).toBeVisible();
+  await openMoreRuns(page);
   await page.locator('#eval-k').fill('2');
   await page.locator('#evaluate').click();
   await expect(page.getByRole('status', { name: 'Run results' })).toContainText('Attempt 2: pass', { timeout: 28000 });
@@ -280,13 +281,13 @@ const chartNames = {
   Activity: ['Proposals by decision', 'Retained verdicts'],
   Runs: ['Daily runs in UTC', 'Top failure causes'],
 };
-for (const width of [1440, 390]) for (const theme of themes) {
+for (const width of [1440, 390, 375]) for (const theme of themes) {
   test(`seeded dashboard is accessible and full-bleed at ${width}px in the ${theme} theme`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await saveTheme(page, theme);
     const table = (await openSeeded(page, 'Connections')).locator('[data-slot="table-container"]');
     await expect(table.getByRole('row')).toHaveCount(11);
-    expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(width === 390);
+    expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(width < 1440);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     for (const name of tabs) {
       await page.getByRole('tab', { name }).click();
@@ -335,6 +336,33 @@ for (const { rows, verdict, summary, cause } of verdicts) {
     await expect(banner.locator('b')).toHaveCount(0);
   });
 }
+
+test('Activity, Runs and Connections lead with their answer', async ({ page }) => {
+  await page.route('/api/dashboard/connections', route => route.fulfill({ json: { connections: [
+    { id: 'a', label: 'Storage', status: 'configured', reason: 'In-memory', setup: 'None', envVars: [] },
+    { id: 'b', label: '<b>Composio</b>', status: 'unavailable', reason: 'Invalid', setup: 'Fix it', envVars: [] },
+  ] } }));
+  const answers = {
+    Activity: ['2 of 6 awaiting a decision', '2 of 3 passed'],
+    Runs: ['2 of 3 passed (67%)'],
+    Connections: ['1 of 2 configured'],
+  };
+  await openSeeded(page, 'Activity');
+  for (const [name, lines] of Object.entries(answers)) {
+    await page.getByRole('tab', { name }).click();
+    const panel = page.getByRole('tabpanel', { name });
+    for (const line of lines) await expect(panel.getByText(line, { exact: true })).toBeVisible();
+    // Each answer comes before every chart and table in its card.
+    expect(await panel.locator('[data-slot="card"]').evaluateAll((cards, lines) => cards.map((card, i) => {
+      const answer = Array.from(card.querySelectorAll('p')).find(item => item.textContent === lines[i]);
+      const first = card.querySelector('[data-slot="chart"], table');
+      return Boolean(answer.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }), lines), name).toEqual(lines.map(() => true));
+  }
+  const connections = page.getByRole('tabpanel', { name: 'Connections' });
+  await expect(connections).toContainText('Unavailable: <b>Composio</b>');
+  await expect(connections.locator('b')).toHaveCount(0);
+});
 
 test('Evals summary shares one card and wraps to two columns', async ({ page }) => {
   const panel = await openSeeded(page, 'Evals');
@@ -912,7 +940,8 @@ test('the tracker keeps only the latest 60 evaluations', async ({ page }) => {
   const first = await page.evaluate(created => new Date(created).toLocaleString(), new Date(Date.UTC(2026, 0, 1, 0, 15)).toISOString());
   await expect(segments(panel).first()).toHaveAccessibleName(new RegExp(first));
   await page.setViewportSize({ width: 390, height: 800 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  // The charts follow a resize on a later frame.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   const [strip, last] = [await tracker(panel).boundingBox(), await segments(panel).last().boundingBox()];
   expect(last.x + last.width).toBeLessThanOrEqual(strip.x + strip.width);
 });

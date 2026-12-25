@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openMoreRuns } from './helpers.js';
 
 const destination = 'acme/store/issues/3';
 const proofId = '01234567-1234-4567-8901-0123456789ab';
@@ -22,6 +23,7 @@ async function openProof(page) {
   await page.locator('#approve').click();
   await page.locator('#reviewed').check();
   await page.locator('#submit').click();
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   await page.getByRole('button', { name: 'Run proof' }).click();
   await expect(page.getByRole('button', { name: 'Copy PR summary' })).toBeVisible();

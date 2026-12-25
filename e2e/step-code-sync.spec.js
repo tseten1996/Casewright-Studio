@@ -453,9 +453,21 @@ test.describe('approval gate and Test Runs', () => {
     for (const name of ['Run healthy build', 'Run faulty build', 'Compare both builds'])
       await expect(dock(page).getByRole('button', { name })).toBeVisible();
     const more = dock(page).getByRole('group', { name: 'Other runs and evidence' });
+    await expect(more).not.toHaveAttribute('open');
+    await expect(page.locator('#evaluate')).toBeHidden();
+    // The keyboard opens the disclosure, and its summary stays in view with the results outside it.
+    await more.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(more).toHaveAttribute('open');
     for (const name of ['Replay to step', 'Request proof', 'Evaluate'])
       await expect(more.getByRole('button', { name })).toBeVisible();
-    for (const id of ['run-local', 'delete-baselines']) await expect(more.locator('#' + id)).toHaveCount(1);
+    await expect(more.locator('#delete-baselines')).toHaveCount(1);
+    // A local app run is a main run, and Cancel run and the results must never be folded away.
+    for (const id of ['run-local', 'cancel-local', 'report']) {
+      await expect(dock(page).locator('#' + id)).toHaveCount(1);
+      await expect(more.locator('#' + id)).toHaveCount(0);
+    }
+    await expect(page.locator('details').locator('#gate, #badge, #record-status, #approve')).toHaveCount(0);
     await expect(dock(page)).toHaveCSS('border-radius', '0px');
   });
 

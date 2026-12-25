@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { proofMarker } from '../src/proof.js';
 import { test, expect } from '@playwright/test';
+import { openMoreRuns } from './helpers.js';
 
 // axe measures blended colors while a dialog is still fading in.
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
@@ -15,6 +16,7 @@ async function approve(page) {
 test('only the approved version offers proof', async ({ page }) => {
   await page.goto('/');
   const request = page.getByRole('button', { name: 'Request proof' });
+  await openMoreRuns(page);
   await expect(request).toBeHidden();
   await approve(page);
   await expect(request).toBeVisible();
@@ -38,6 +40,7 @@ test('confirmation describes the run and cancellation writes nothing', async ({ 
   await page.locator('#name').fill('<b>Review</b>');
   await approve(page);
   const before = await list();
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('<b>Review</b>');
@@ -54,6 +57,7 @@ test('demo proof requires review before copying the literal summary', async ({ p
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/');
   await approve(page);
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   const dialog = page.getByRole('dialog');
   const names = dialog.getByLabel('Environment variable names', { exact: false });
@@ -97,6 +101,7 @@ test('proof downloads and thumbnails stay within the bundle', async ({ page }) =
     json.verdict.files.push('../secret', 'screenshots/../../secret', 'https://example.org/');
     await route.fulfill({ response, json });
   });
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   await page.getByRole('button', { name: 'Run proof' }).click();
   const dialog = page.getByRole('dialog');

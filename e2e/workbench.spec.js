@@ -3,7 +3,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 import { makeServer } from '../src/server.js';
-import { approve, contrast } from './helpers.js';
+import { approve, contrast, openMoreRuns, openScenario } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
 
@@ -167,6 +167,7 @@ test.describe('shell', () => {
 
   test('panes scroll on their own, and a short window scrolls the page', async ({ page }) => {
     await open(page);
+    await page.setViewportSize({ width: 1440, height: 640 });
     await page.locator('.code').evaluate(pane => { pane.scrollTop = 50; });
     expect(await page.locator('.code').evaluate(pane => pane.scrollTop)).toBe(50);
     expect(await page.locator('.scenario').evaluate(pane => pane.scrollTop)).toBe(0);
@@ -177,7 +178,7 @@ test.describe('shell', () => {
 
   test('narrow windows stack the rail and panes without horizontal scroll', async ({ page }) => {
     await open(page);
-    for (const width of [799, 390, 320]) {
+    for (const width of [799, 390, 375, 320]) {
       await page.setViewportSize({ width, height: 844 });
       const [rail, scenario, code] = await Promise.all(
         ['.rail', '.scenario', '.code'].map(selector => box(page.locator(selector))));
@@ -208,7 +209,7 @@ test.describe('shell', () => {
     }
   });
 
-  for (const width of [1440, 390]) for (const theme of ['dark', 'light']) {
+  for (const width of [1440, 390, 375]) for (const theme of ['dark', 'light']) {
     test(`the ${theme} workbench has no axe violations at ${width}px`, async ({ page }) => {
       await page.addInitScript(theme => localStorage.setItem('casewright-theme', theme), theme);
       await page.setViewportSize({ width, height: 900 });
@@ -225,6 +226,52 @@ test.describe('shell', () => {
       await expectAccessible();
       await page.locator('#guide').click();
       await expectAccessible();
+    });
+  }
+});
+
+/** Visible controls smaller than the given size. A checkbox counts as its label. */
+const undersized = (page, size) => page.evaluate(size => Array.from(document.querySelectorAll(
+  'a[href], button, input, select, summary, [role="tab"]'))
+  .filter(control => control.checkVisibility())
+  .map(control => control.closest('label.inline') ?? control)
+  .map(control => {
+    const { width, height } = control.getBoundingClientRect();
+    return { name: control.id || control.getAttribute('aria-label') || control.textContent.trim(), width, height };
+  })
+  .filter(({ width, height }) => Math.min(width, height) < size - 0.5), size);
+
+test('desktop controls stay compact and at least 24px', async ({ page }) => {
+  await open(page);
+  await openScenario(page);
+  await openMoreRuns(page);
+  expect(await undersized(page, 24)).toEqual([]);
+  expect((await box(page.locator('#save-revision'))).bottom - (await box(page.locator('#save-revision'))).top).toBe(32);
+  await expect(page.locator('#visit svg[aria-hidden="true"]')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'View sample form', exact: true })).toBeVisible();
+});
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
+
+  for (const theme of ['dark', 'light']) {
+    test(`controls are at least 44px in the ${theme} theme at 375px`, async ({ page }) => {
+      await page.addInitScript(theme => localStorage.setItem('casewright-theme', theme), theme);
+      await open(page);
+      await expect.poll(() => page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+      await openScenario(page);
+      await approve(page);
+      await openMoreRuns(page);
+      expect(await undersized(page, 44)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+      expect((await new AxeBuilder({ page }).analyze()).violations.map(({ id }) => id)).toEqual([]);
+      await page.locator('[data-edit="1"]').click();
+      expect(await undersized(page, 44)).toEqual([]);
+      await page.goto('/dashboard');
+      for (const name of ['Evals', 'Activity', 'Runs', 'Connections']) {
+        await page.getByRole('tab', { name }).click();
+        expect(await undersized(page, 44), name).toEqual([]);
+      }
     });
   }
 });
@@ -293,6 +340,47 @@ test.describe('rail', () => {
     }
   });
 
+  test('separates the scenario from the tools that open dialogs', async ({ page }) => {
+    await open(page);
+    const rail = page.locator('.rail');
+    await expect(rail.locator('.rail-nav button')).toHaveCount(5);
+    const tools = rail.getByRole('group', { name: 'Tools' });
+    await expect(tools.getByRole('button')).toHaveCount(4);
+    for (const tool of await tools.getByRole('button').all()) await expect(tool).toHaveAttribute('aria-haspopup', 'dialog');
+    await expect(tools.locator('#active-scenario')).toHaveCount(0);
+    await expect(tools).toHaveCSS('border-top-width', '1px');
+  });
+
+  test('starts as one row of named icons at 375px and opens on request', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await open(page);
+    const rail = page.locator('.rail');
+    await expect(railToggle(page)).toHaveAttribute('aria-expanded', 'false');
+    // The toggle keeps its label in view, because a touch screen cannot show a tooltip.
+    expect((await box(railToggle(page).locator('.rail-label'))).width).toBeGreaterThan(40);
+    const row = await box(rail);
+    expect(row.bottom - row.top).toBeLessThanOrEqual(60);
+    for (const name of names) await expect(rail.getByRole('button', { name })).toBeInViewport({ ratio: 1 });
+    await railToggle(page).click();
+    await expect(railToggle(page)).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('#workflow-list')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  });
+
+  test('collapses when the window narrows and restores the wide choice', async ({ page }) => {
+    const expectRail = async (width, expanded) => {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(railToggle(page)).toHaveAttribute('aria-expanded', expanded);
+    };
+    await open(page);
+    await expectRail(799, 'false');
+    await railToggle(page).click();
+    await expectRail(800, 'true');
+    await railToggle(page).click();
+    await expectRail(799, 'false');
+    await expectRail(800, 'false');
+  });
+
   test('collapsing moves focus from a hidden workflow to the toggle', async ({ page }) => {
     await page.route('**/api/projects/list', route => route.fulfill({
       json: { projects: [{ id: 'p1', title: 'Drivers', review: 'Draft', revision: 1 }] },
@@ -331,6 +419,13 @@ test.describe('scenario disclosure', () => {
     await page.locator('#login-state').fill('playwright/.auth/reviewer.json');
     await expect(summary).toContainText('/demo · Login state set · No requirement');
     await expect(details).toHaveAttribute('open');
+  });
+
+  test('Scenario holds the ways to define a test', async ({ page }) => {
+    await open(page);
+    const setup = page.getByRole('region', { name: 'Scenario', exact: true });
+    for (const name of ['Load example', 'Record actions', 'Import', 'Draft with AI'])
+      await expect(setup.getByRole('button', { name, exact: true })).toBeVisible();
   });
 
   test('the request form is the last section and approval sits with the code', async ({ page }) => {

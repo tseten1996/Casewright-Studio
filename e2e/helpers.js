@@ -6,6 +6,12 @@ export async function openScenario(page) {
   if (!await disclosure.evaluate(details => details.open)) await disclosure.locator('summary').click();
 }
 
+/** Opens the replay, proof, baseline and evaluation controls if they are collapsed. */
+export async function openMoreRuns(page) {
+  const disclosure = page.locator('#more-runs');
+  if (!await disclosure.evaluate(details => details.open)) await disclosure.locator('summary').click();
+}
+
 /** Approves the current version after its review. */
 export async function approve(page) {
   await page.locator('#approve').click();

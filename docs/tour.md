@@ -8,7 +8,7 @@ See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluati
 
 ![Studio with step 5 selected in Test steps and line 9 highlighted in the Playwright preview, while the Human approval gate still requires review](studio.png)
 
-The sidebar opens the inbox, agent history and saved work. **Scenario** and **Test steps** sit beside the **Playwright preview**. The **Human approval gate** and **Test runs** follow the code. Select a step to highlight the code it generates.
+The sidebar opens the inbox, agent history and saved work. In a window narrower than 800px it starts as a row of icons. Choose **Sidebar** to open it. **Scenario** and **Test steps** sit beside the **Playwright preview**. The **Human approval gate** and **Test runs** follow the code. Select a step to highlight the code it generates.
 
 ## Start a test
 
@@ -84,7 +84,7 @@ Sign off only if you accept that the test will no longer check whether the drive
 
 ![Local run confirmation showing the exact loopback URL](screenshots/local-confirm.png)
 
-After [configuring a disposable local app](runner.md#local-application-runs), set its URL and approve the updated plan. **Run local app** under **Other runs and evidence** asks you to confirm the destination because the test can change data.
+After [configuring a disposable local app](runner.md#local-application-runs), set its URL and approve the updated plan. **Run local app** under **Test runs** asks you to confirm the destination because the test can change data.
 
 ![Test runs for a local app, with a passing Chromium result and a successful GET request to /demo](screenshots/local.png)
 
@@ -94,11 +94,11 @@ After [configuring a disposable local app](runner.md#local-application-runs), se
 
 ![Three healthy demo attempts with three passes, pass@k yes and Flaky no](screenshots/eval.png)
 
-Set **Attempts (k)** and **Evaluation target**, then choose **Evaluate**. At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
+Open **Other runs and evidence**, set **Attempts (k)** and **Evaluation target**, then choose **Evaluate**. At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
 
 ## Share proof
 
-Choose **Request proof** under **Other runs and evidence**, then **Run proof**.
+Open **Other runs and evidence**, choose **Request proof**, then **Run proof**.
 
 ![Proof Pack with a flagged screenshot, an unchecked review box and Copy PR summary disabled](screenshots/proof.png)
 
@@ -106,7 +106,7 @@ Inspect every flagged screenshot for sensitive content before checking **I revie
 
 ## Review trends in the Dashboard
 
-Approve the test and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the bar to review results in a separate, read-only window. It opens on **Evals**, followed by **Activity**, **Runs** and **Connections**.
+Approve the test, open **Other runs and evidence** and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the bar to review results in a separate, read-only window. It opens on **Evals**, followed by **Activity**, **Runs** and **Connections**.
 
 ![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 

@@ -134,7 +134,7 @@ When a lookup finds an issue, Studio saves the repository, issue number and titl
 
 ## Evaluate repeat runs
 
-Approve a test without data rows or screenshot steps. Set **Attempts (k)** to 1–10 (default 3), choose **Demo** or a configured **Local app** under **Evaluation target**, then choose **Evaluate**. Confirm before running against a local app. Each attempt can change app data. **Cancel run** stops evaluation and keeps partial results.
+Approve a test without data rows or screenshot steps. Open **Other runs and evidence** under **Test runs**. Set **Attempts (k)** to 1–10 (default 3), choose **Demo** or a configured **Local app** under **Evaluation target**, then choose **Evaluate**. Confirm before running against a local app. Each attempt can change app data. **Cancel run** stops evaluation and keeps partial results.
 
 In the report, `pass@k` means at least one of k attempts passed. `Flaky` means at least one pass and at least one failure. For example, two passes and one failure give `yes` for both.
 

@@ -9,12 +9,16 @@ import { useActivity, type Activity } from './useActivity';
 
 export const mono = 'font-mono tabular-nums';
 
-export function Section({ title, total, children }: { title: string; total: number; children: ReactNode }) {
+/** A titled panel. The answer states the main reading before any chart or table. */
+export function Section({ title, total, answer, children }: {
+  title: string; total: number; answer?: ReactNode; children: ReactNode;
+}) {
   return <Card className="min-w-0 px-4">
     <div className="flex items-center gap-2">
       <CardTitle><h2>{title}</h2></CardTitle>
       <Badge variant="outline" className={mono}>{total}</Badge>
     </div>
+    {answer && <p className="text-lg leading-snug font-medium">{answer}</p>}
     {children}
   </Card>;
 }
@@ -43,9 +47,12 @@ function Repairs({ repairs }: { repairs: Activity['repairs'] }) {
   return <>
     <h3 className="text-sm font-medium">Proposals by decision</h3>
     <RepairOutcomeChart data={[...counts].map(([label, count]) => ({ label, count }))} />
-    <Breakdown title="Repair proposals" headers={['Kind', 'Provider', 'Accepted', 'Decision', 'Proposals']}
-      rows={repairs.groups.map(group => [group.kind, group.provider, group.accepted ? 'Yes' : 'No',
-        group.decision ?? 'Unspecified', group.count])} />
+    {/* Tables reach the panel edges, so their cells line up with the panel's own text. */}
+    <div className="-mx-4">
+      <Breakdown title="Repair proposals" headers={['Kind', 'Provider', 'Accepted', 'Decision', 'Proposals']}
+        rows={repairs.groups.map(group => [group.kind, group.provider, group.accepted ? 'Yes' : 'No',
+          group.decision ?? 'Unspecified', group.count])} />
+    </div>
   </>;
 }
 
@@ -57,9 +64,11 @@ function Proofs({ proofs }: { proofs: Activity['proofs'] }) {
       {verdicts.map(({ label, count }) => <Badge key={label} variant="outline">{label} <span className={mono}>{count}</span></Badge>)}
     </div>
     <ProofVerdictChart data={verdicts} />
-    <Breakdown title="Recent verdicts" headers={['Created', 'Verdict']}
-      rows={proofs.recent.map(row => [
-        <time className={mono} dateTime={row.created}>{new Date(row.created).toLocaleString()}</time>, row.verdict])} />
+    <div className="-mx-4">
+      <Breakdown title="Recent verdicts" headers={['Created', 'Verdict']}
+        rows={proofs.recent.map(row => [
+          <time className={mono} dateTime={row.created}>{new Date(row.created).toLocaleString()}</time>, row.verdict])} />
+    </div>
   </>;
 }
 
@@ -70,11 +79,14 @@ export function ActivityTab() {
     <Alert variant="destructive"><AlertDescription>Could not load activity.</AlertDescription></Alert>
   );
   const { repairs, proofs } = data;
+  const pending = repairs.groups.reduce((sum, group) => group.decision === 'pending' ? sum + group.count : sum, 0);
   return <div className="grid grid-cols-1 divide-y border-b border-glass-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-    <Section title="Agent Repairs" total={repairs.total}>
+    <Section title="Agent Repairs" total={repairs.total}
+      answer={repairs.total > 0 && `${pending} of ${repairs.total} awaiting a decision`}>
       {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
     </Section>
-    <Section title="Proof Packs" total={proofs.total}>
+    <Section title="Proof Packs" total={proofs.total}
+      answer={proofs.total > 0 && `${proofs.byVerdict.passed ?? 0} of ${proofs.total} passed`}>
       {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
     </Section>
   </div>;

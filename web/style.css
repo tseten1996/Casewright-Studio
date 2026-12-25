@@ -14,7 +14,6 @@
 }
 :root {
   --mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  --text-11: 11px;
   --text-12: 12px;
   --text-13: 13px;
   --text-14: 14px;
@@ -24,6 +23,11 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 20px;
+  --space-6: 24px;
+  /* Minimum control heights. Touch screens raise them all below. */
+  --size-sm: 28px;
+  --size-md: 32px;
+  --size-lg: 40px;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
@@ -39,6 +43,13 @@
   background: var(--ground);
   accent-color: var(--accent);
   -webkit-font-smoothing: antialiased;
+}
+@media (pointer: coarse) {
+  :root {
+    --size-sm: 44px;
+    --size-md: 44px;
+    --size-lg: 44px;
+  }
 }
 * {
   box-sizing: border-box;
@@ -168,7 +179,7 @@ button {
   justify-content: center;
   font-size: var(--text-13);
   background: var(--panel);
-  min-height: 32px;
+  min-height: var(--size-md);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-md);
   padding: var(--space-1) var(--space-3);
@@ -201,14 +212,21 @@ button:disabled {
   padding: var(--space-1) 0;
   border: 0;
   background: transparent;
-  min-height: 28px;
+  min-height: var(--size-sm);
+  min-width: var(--size-sm);
 }
 .plain {
   color: var(--ink-2);
 }
-#dashboard-link {
+#dashboard-link,
+#visit {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-1);
+  min-height: var(--size-sm);
+}
+#visit span {
+  display: flex;
 }
 .plain:where(:enabled):hover,
 .link:where(:enabled):hover {
@@ -233,7 +251,7 @@ button:disabled {
   height: 7px;
   border-radius: 50%;
   background: var(--cool);
-  margin-right: 3px;
+  margin-right: var(--space-1);
 }
 #record svg {
   color: var(--cool);
@@ -265,10 +283,14 @@ main {
 .rail > * {
   padding: var(--space-2);
 }
+.rail-nav + .rail-nav,
+.rail > section,
+.rail > footer {
+  border-top: 1px solid var(--line);
+}
 .rail > section,
 .rail > footer {
   padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--line);
 }
 .rail > button,
 .rail-nav button {
@@ -326,7 +348,7 @@ main {
 #rail-toggle[aria-expanded='false'] ~ .rail-nav button {
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
+  gap: var(--space-1);
   padding: var(--space-2) 0;
 }
 .pane {
@@ -394,6 +416,10 @@ select {
   background: var(--deep);
   line-height: 1.4;
   color: var(--ink);
+}
+input:not([type='checkbox']),
+select {
+  min-height: var(--size-lg);
 }
 ::placeholder {
   color: var(--muted);
@@ -467,7 +493,7 @@ ol {
 .step .lines {
   min-height: 24px;
   color: var(--ink-2);
-  font: var(--text-11) var(--mono);
+  font: var(--text-12) var(--mono);
   text-align: left;
   white-space: normal;
 }
@@ -510,13 +536,13 @@ ol {
 }
 .desc small {
   display: block;
-  margin-top: 2px;
+  margin-top: var(--space-1);
   font-family: var(--mono);
-  font-size: var(--text-11);
+  font-size: var(--text-12);
 }
 .controls {
   display: flex;
-  gap: 2px;
+  gap: var(--space-1);
 }
 .controls button {
   padding: var(--space-1);
@@ -580,7 +606,7 @@ ol {
   font: var(--text-12) var(--mono);
 }
 .tab b {
-  font: 500 var(--text-11) var(--mono);
+  font: 500 var(--text-12) var(--mono);
   color: var(--muted);
   margin-right: var(--space-1);
 }
@@ -592,7 +618,7 @@ pre {
   font: var(--text-12)/1.7 var(--mono);
   padding: var(--space-3);
   overflow: auto;
-  max-height: 485px;
+  max-height: 480px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -698,7 +724,7 @@ p {
 }
 /* Match the inputs beside it. The margin shows only when the button wraps. */
 .fields button {
-  min-height: 38px;
+  min-height: var(--size-lg);
   margin-top: var(--space-3);
 }
 #runs {
@@ -712,9 +738,6 @@ p {
 }
 #runs > .results {
   padding-top: 0;
-}
-#runs h3 {
-  margin-top: 0;
 }
 .run:first-child {
   padding-top: 0;
@@ -767,7 +790,7 @@ p {
   color: var(--bad);
 }
 dialog {
-  width: min(490px, 94vw);
+  width: min(480px, 94vw);
   padding: var(--space-5);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -866,7 +889,7 @@ dialog textarea {
 }
 #toast {
   position: fixed;
-  bottom: 24px;
+  bottom: var(--space-6);
   left: 50%;
   transform: translateX(-50%);
   padding: var(--space-3) var(--space-4);
@@ -894,18 +917,35 @@ dialog textarea {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
-  .rail-nav {
+  .rail-nav[role='group'] {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  #active-scenario {
-    grid-column: 1 / -1;
+  /* Collapsed, the rail is one row, with a hairline between the scenario and the tools. */
+  .rail:has(#rail-toggle[aria-expanded='false']) {
+    display: flex;
+  }
+  .rail > #rail-toggle[aria-expanded='false'] {
+    width: auto;
+  }
+  .rail #rail-toggle[aria-expanded='false'] .rail-label {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
   }
   #rail-toggle[aria-expanded='false'] ~ .rail-nav {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    flex: 1;
+    padding: var(--space-1);
   }
-  #rail-toggle[aria-expanded='false'] ~ .rail-nav #active-scenario {
-    grid-column: auto;
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav[role='group'] {
+    flex: 4;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav button {
+    flex-direction: row;
   }
   #workflow-list {
     max-height: 34vh;
@@ -928,12 +968,6 @@ dialog textarea {
   }
   .bar > .row:last-child button {
     flex: 1;
-  }
-  input,
-  textarea,
-  select,
-  #target {
-    font-size: var(--text-16);
   }
   #steps li {
     gap: var(--space-2);
@@ -977,11 +1011,24 @@ dialog {
 #saved-requests {
   margin-top: var(--space-3);
 }
+#request-form .row button {
+  min-height: var(--size-lg);
+}
 summary {
+  padding-block: var(--space-1);
   cursor: pointer;
   font-weight: 500;
 }
 #scenario-details {
+  margin-top: var(--space-3);
+}
+#more-runs[open] .review {
+  margin-top: var(--space-3);
+}
+#more-runs small {
+  display: block;
+}
+#run-local {
   margin-top: var(--space-3);
 }
 #scenario-summary {
@@ -1114,7 +1161,7 @@ summary {
   white-space: nowrap;
 }
 
-.result img { display: block; max-width: 100%; height: auto; margin: 1rem 0; }
+.result img { display: block; max-width: 100%; height: auto; margin: var(--space-4) 0; }
 
 .screenshot-comparison {
   display: grid;
@@ -1123,7 +1170,7 @@ summary {
   margin-top: var(--space-3);
 }
 .screenshot-comparison > :nth-child(3) { grid-column: 1 / -1; }
-.screenshot-comparison canvas { display: block; max-width: 100%; margin: 1rem 0; }
+.screenshot-comparison canvas { display: block; max-width: 100%; margin: var(--space-4) 0; }
 
 /* Keep native visibility and modal focus handling. Only the paint fades
    while display and top-layer removal wait for the exit transition. */
@@ -1259,4 +1306,43 @@ dialog:not([open])::backdrop,
 }
 #proof-summary {
   max-height: 32vh;
+}
+
+/* Smaller text makes iOS zoom in when a field takes focus. */
+@media (max-width: 550px), (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  #target,
+  dialog textarea {
+    font-size: var(--text-16);
+  }
+}
+@media (pointer: coarse) {
+  summary,
+  .inline {
+    padding-block: var(--space-3);
+  }
+  .step .lines {
+    min-height: var(--size-sm);
+  }
+}
+/* Four touch targets would squeeze the description, so they share the second row with the line label. */
+@media (pointer: coarse) and (max-width: 550px) {
+  #steps li {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .step {
+    display: contents;
+  }
+  .step .desc {
+    flex: 1 1 calc(100% - var(--space-6));
+  }
+  .step .lines {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    padding-left: var(--space-6);
+  }
 }

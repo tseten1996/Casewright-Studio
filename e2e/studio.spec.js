@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, expect, firefox, webkit } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { openScenario } from './helpers.js';
+import { openMoreRuns, openScenario } from './helpers.js';
 import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
@@ -1599,6 +1599,7 @@ test('replay confirms the destination and preserves the approved plan on failure
     calls.push(route.request().postDataJSON());
     return route.fulfill({ json: { passed: false, message: 'Step 2 failed.' } });
   });
+  await openMoreRuns(page);
   await page.locator('#replay').click();
   await expect(page.locator('#destination')).toHaveText(baseURL + '/demo');
   await page.locator('#before').selectOption('3');
@@ -1636,6 +1637,7 @@ test('replay inserts a complete recording in order and requires fresh approval',
     const rows = page.locator('#steps .desc');
     const original = await rows.allTextContents();
     async function start() {
+      await openMoreRuns(page);
       await page.locator('#replay').click();
       await page.locator('#before').selectOption('3');
       await page.getByRole('checkbox').check();

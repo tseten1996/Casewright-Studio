@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Card } from '@/components/ui/card';
+import { Card, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { getJson } from '@/lib/api';
@@ -37,9 +37,17 @@ export function ConnectionsTab() {
     <Alert variant="destructive"><AlertDescription>Could not load connections.</AlertDescription></Alert>
   );
 
+  const unavailable = rows.filter(row => row.status === 'unavailable').map(row => row.label);
   return (
-    <Card className="border-b py-0">
-      <Table aria-label="Connections" className="[&_:is(th,td):first-child]:pl-4 [&_:is(th,td):last-child]:pr-4">
+    <Card className="border-b pb-0">
+      <div className="px-4">
+        <CardTitle><h2>Connections</h2></CardTitle>
+        <p className="mt-3 text-lg leading-snug font-medium">
+          {rows.filter(row => row.status === 'configured').length} of {rows.length} configured
+        </p>
+        {unavailable.length > 0 && <p className="text-sm text-muted-foreground">Unavailable: {unavailable.join(', ')}</p>}
+      </div>
+      <Table aria-label="Connections">
         <TableHeader>
           <TableRow>
             {['Name', 'Status', 'Reason', 'Setup'].map(title => <TableHead key={title}>{title}</TableHead>)}

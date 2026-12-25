@@ -46,7 +46,7 @@ export function EvalsTab() {
       <HealthBanner rows={selected}>
         <label className="flex max-w-full items-center gap-3 text-xs font-medium text-muted-foreground">
           Plan
-          <select className="min-w-0 rounded-md border border-input bg-(--deep) px-3 py-1.5 text-base font-normal text-foreground sm:text-sm" value={plan} onChange={e => setPlan(e.target.value)}>
+          <select className="min-h-10 min-w-0 rounded-md border border-input bg-(--deep) px-3 py-1 text-base font-normal text-foreground pointer-coarse:min-h-11 sm:not-pointer-coarse:text-sm" value={plan} onChange={e => setPlan(e.target.value)}>
             <option value="">All plans</option>
             {[...plans.keys()].map(digest => <option key={digest} value={digest}>{planName(digest)}</option>)}
           </select>

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
-import { approve, openScenario } from './helpers.js';
+import { approve, openMoreRuns, openScenario } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
@@ -243,6 +243,7 @@ test('inbox actions align right and wrap below the title on mobile', async ({ pa
 
 test('dialog output is compact while the preview keeps its minimum height', async ({ page }) => {
   await approve(page);
+  await openMoreRuns(page);
   await page.locator('#request-proof').click();
   await page.locator('#submit').click();
   await expect(page.locator('#proof-summary')).toBeVisible({ timeout: 28_000 });
@@ -396,6 +397,7 @@ test('evaluation reports set durations and attempt numbers apart', async ({ page
   };
   await page.route('**/api/eval', route => route.fulfill({ json: { report } }));
   await approve(page);
+  await openMoreRuns(page);
   await page.locator('#evaluate').click();
   const result = page.locator('#report .result');
   await expect(result).toContainText('Attempt 2');
