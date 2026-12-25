@@ -1,9 +1,10 @@
 # Agent guide
 
-Casewright Studio is a local, single-user workspace that turns QA requirements and
-Playwright recordings into reviewed tests. These rules apply to every change, whether
-you are building or reviewing. When a rule and the code disagree, report it in the
-pull request.
+Casewright Studio is the local workbench for architecting and verifying agentic software.
+Today it is a single-user workspace that turns QA requirements and Playwright recordings
+into reviewed tests. Blueprints and scaffolding are planned, not built. These rules apply to
+every change, whether you are building or reviewing. When a rule and the code disagree,
+report it in the pull request.
 
 ## Safety invariants
 
