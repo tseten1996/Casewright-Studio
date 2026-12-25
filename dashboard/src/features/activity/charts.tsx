@@ -23,7 +23,7 @@ export function RunsChart({ days }: { days: Days }) {
     dataKey: key, stackId: 'runs', maxBarSize: 48, isAnimationActive: false,
     minPointSize: (_: unknown, index: number) => days[index]?.[key] ? 4 : 0,
   });
-  return <ChartContainer config={{}} className="h-44 w-full aspect-auto" aria-label="Daily runs in UTC">
+  return <ChartContainer className="h-44 w-full aspect-auto" aria-label="Daily runs in UTC">
     <BarChart data={days}>
       <CartesianGrid vertical={false} />
       <XAxis dataKey="day" tickFormatter={shortDay} minTickGap={24} padding={{ right: 20 }} {...numericAxis} />
@@ -39,7 +39,7 @@ function CountsChart({ data, title, color, horizontal = false }: {
   data: Counts; title: string; color?: string; horizontal?: boolean;
 }) {
   const height = horizontal ? 'h-52' : 'h-32';
-  return <ChartContainer config={{}} className={`${height} w-full aspect-auto`} aria-label={title}>
+  return <ChartContainer className={`${height} w-full aspect-auto`} aria-label={title}>
     <BarChart data={data} layout={horizontal ? 'vertical' : 'horizontal'}>
       <CartesianGrid horizontal={!horizontal} vertical={horizontal} />
       {horizontal ? <XAxis type="number" allowDecimals={false} {...numericAxis} /> : <XAxis dataKey="label" {...axis} />}

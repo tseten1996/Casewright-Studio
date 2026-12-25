@@ -112,7 +112,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
     if (!marker.isConnected) return;
     const clear = document.createElement('button');
     clear.type = 'button';
-    clear.className = 'link small';
+    clear.className = 'link';
     clear.textContent = 'Delete all local baselines…';
     clear.onclick = () => dialog(
       'Delete all local baselines?',
@@ -138,7 +138,7 @@ export function projectLibrary({ $, api, dialog, toast, snapshot, load, approval
       '<p id="project-info" role="status" aria-label="Project revision"></p><code id="project-preview" tabindex="0" role="region" aria-label="Project preview"></code>' +
       '<p>Opening or restoring replaces this tab’s work and resets approval. Save unsaved changes first.</p>' +
       (dirty() ? '<label class="inline"><input type="checkbox" id="discard-edits" required> Discard my unsaved changes</label>' : '') +
-      '<button type="button" class="link small" id="project-delete">Delete project…</button>',
+      '<button type="button" class="link" id="project-delete">Delete project…</button>',
       'Open project',
       async () => {
         if (!selected) throw new Error('Choose a revision first.');
