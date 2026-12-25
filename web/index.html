@@ -52,7 +52,7 @@
           <button id="knowledge" data-icon="book"><span class="rail-label">Knowledge base</span></button>
           <button id="projects" data-icon="folder"><span class="rail-label">Projects</span></button>
         </div>
-        <section class="workflows" id="saved-workflows" aria-labelledby="workflows-heading">
+        <section id="saved-workflows" aria-labelledby="workflows-heading">
           <h2 id="workflows-heading">Saved workflows</h2>
           <button id="save-suite" class="link">Save approved specs</button>
           <div id="workflow-list">Loading…</div>
@@ -67,7 +67,7 @@
           <section class="setup" aria-labelledby="scenario-heading" data-recording-lock>
             <div class="row between">
               <h2 id="scenario-heading">Scenario</h2>
-              <button class="link small" id="example" data-icon="reset">Load example</button>
+              <button class="link" id="example" data-icon="reset">Load example</button>
             </div>
             <label
               >Test name<input
@@ -103,16 +103,16 @@
             </details>
             <div class="row between narrow">
               <button id="record" class="plain" data-icon="record">Record actions</button
-              ><button id="ai" class="soft" data-icon="spark">Draft with AI</button>
+              ><button id="ai" data-icon="spark">Draft with AI</button>
             </div>
           </section>
           <section class="steps" aria-labelledby="steps-heading">
             <div class="row between" data-recording-lock>
               <h2 id="steps-heading">Test steps <span id="total"></span></h2>
               <div class="row">
-                <button id="undo" class="link small" title="Undo (Ctrl/⌘ Z)" disabled>Undo</button>
-                <button id="redo" class="link small" title="Redo (Ctrl/⌘ Shift Z or Ctrl Y)" disabled>Redo</button>
-                <button id="add" data-icon="plus" class="link small">Add step</button>
+                <button id="undo" class="link" title="Undo (Ctrl/⌘ Z)" disabled>Undo</button>
+                <button id="redo" class="link" title="Redo (Ctrl/⌘ Shift Z or Ctrl Y)" disabled>Redo</button>
+                <button id="add" data-icon="plus" class="link">Add step</button>
               </div>
             </div>
             <!-- Never lock an ancestor of this status. It holds Cancel recording. -->
@@ -122,7 +122,7 @@
             <section id="data" data-recording-lock hidden aria-label="Data rows">
               <div class="row between">
                 <h2>Data rows</h2>
-                <button id="add-row" class="link small" data-icon="plus">Add row</button>
+                <button id="add-row" class="link" data-icon="plus">Add row</button>
               </div>
               <p>Use synthetic data only. Export and local app runs use every row. Demo runs use the original step values.</p>
               <div id="data-rows"></div>
@@ -133,7 +133,7 @@
             <div class="row">
               <input id="request" maxlength="1000" autocomplete="off" aria-describedby="request-help"
                 placeholder="Test the invoice approval flow" />
-              <button type="submit" class="soft" id="send-request">Submit request</button>
+              <button type="submit" id="send-request">Submit request</button>
               <button type="button" id="import-issue" hidden>Import from connected app…</button>
             </div>
             <small id="request-help">Saved locally. Choose matching workflows to compose a draft. Leave out secrets and personal data.</small>
@@ -216,7 +216,7 @@
                 <button id="good" aria-label="Run healthy build" class="runbtn" data-icon="play" disabled>Run</button>
               </div>
               <div class="run">
-                <span class="mark bug" data-icon="bug"></span>
+                <span class="mark" data-icon="bug"></span>
                 <div><strong>Faulty build</strong><small>Adds an invalid driver</small></div>
                 <button id="bad" aria-label="Run faulty build" class="runbtn" data-icon="play" disabled>Run</button>
               </div>
@@ -228,7 +228,7 @@
                 <button id="replay" hidden disabled>Replay to step</button>
                 <button id="request-proof" hidden disabled>Request proof</button>
                 <button id="run-local" hidden disabled>Run local app</button>
-                <button id="delete-baselines" class="link small" hidden>Delete local baselines…</button>
+                <button id="delete-baselines" class="link" hidden>Delete local baselines…</button>
               </div>
               <div class="row fields">
                 <label>Attempts (k)<input id="eval-k" required type="number" min="1" max="10" step="1" value="3"></label>

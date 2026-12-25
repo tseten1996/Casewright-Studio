@@ -212,7 +212,6 @@ async function refreshRequests() {
       date.append(timestamp(request.received));
       const remove = document.createElement('button');
       remove.type = 'button';
-      remove.className = 'soft';
       remove.textContent = 'Delete request';
       remove.setAttribute('aria-label', 'Delete request ' + request.id + ': ' + request.body);
       remove.onclick = async () => {
@@ -312,7 +311,6 @@ function showMatches(text, matches) {
   const list = document.createElement('ul');
   const compose = document.createElement('button');
   compose.type = 'button';
-  compose.className = 'soft';
   compose.textContent = 'Compose draft';
   compose.disabled = true;
   const error = document.createElement('div');
@@ -1530,7 +1528,7 @@ async function recorderSession(url: string, replay?: { plan: Plan, token: string
     ? 'Replaying before step ' + replay.before + '. Wait for Inspector to record, then close the browser to insert your actions.'
     : 'Recording in progress. Close Playwright to import your draft.';
   const cancel = document.createElement('button');
-  cancel.className = 'plain small';
+  cancel.className = 'plain';
   cancel.textContent = 'Cancel recording';
   let cancelRequested = false;
   cancel.onclick = async () => {

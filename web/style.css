@@ -662,8 +662,7 @@ pre {
 .punc {
   color: var(--syntax-punctuation);
 }
-p,
-.tips {
+p {
   font-size: var(--text-13);
   color: var(--ink-2);
   line-height: 1.6;
