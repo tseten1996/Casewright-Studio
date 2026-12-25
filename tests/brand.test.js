@@ -72,9 +72,9 @@ test('the README, package description and roadmap share the positioning line', (
   }
 });
 
-test('the roadmap marks blueprints and scaffolding as planned, with human approval first', () => {
+test('the roadmap ships blueprints, still plans scaffolding, and puts human approval first', () => {
   const sections = readFileSync('docs/roadmap.md', 'utf8').split(/^## /m);
-  for (const label of ['Planned: Agentic Blueprint', 'Planned: Verified scaffolding']) {
+  for (const label of ['Agentic Blueprint', 'Planned: Verified scaffolding']) {
     const section = sections.find(text => text.startsWith(label + '\n'));
     assert.ok(section, label);
     assert.match(section, /human approval comes first/i, label);

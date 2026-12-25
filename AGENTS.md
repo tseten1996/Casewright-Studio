@@ -2,9 +2,9 @@
 
 Casewright Studio is the local workbench for architecting and verifying agentic software.
 Today it is a single-user workspace that turns QA requirements and Playwright recordings
-into reviewed tests. Blueprints and scaffolding are planned, not built. These rules apply to
-every change, whether you are building or reviewing. When a rule and the code disagree,
-report it in the pull request.
+into reviewed tests, and maps agentic applications as reviewed blueprints. Scaffolding is
+planned, not built. These rules apply to every change, whether you are building or
+reviewing. When a rule and the code disagree, report it in the pull request.
 
 ## Safety invariants
 
@@ -13,8 +13,8 @@ These are non-negotiable. A change that weakens one is wrong even if the tests p
 - **Loopback only.** `src/server.ts` listens on `127.0.0.1`. `CASEWRIGHT_TRUSTED_ORIGIN`
   is an explicit opt-in that accepts one private HTTPS origin, validated in
   `src/trusted-origin.ts`. It never changes the bind address.
-- **Human approval first.** A human must approve the current version before export or
-  execution. Any edit clears approval. Agents and MCP clients can propose drafts but
+- **Human approval first.** A human must approve the current version of a test or blueprint
+  before export or execution. Any edit clears approval. Agents and MCP clients can propose drafts but
   cannot approve, export or run them.
 - **Untrusted data.** Treat imports, recordings, model output and MCP proposals as
   untrusted. Validate them on the server and render them as text.
@@ -30,6 +30,7 @@ before changing approval, execution, network or storage behavior.
 | --- | --- |
 | `src/` | Node.js and TypeScript. Loopback HTTP server, plan validation and compiler, runners, MCP server and dashboard API |
 | `web/` | Main Studio workspace in plain TypeScript and DOM: `web/index.html`, `web/app.ts`, `web/style.css`, with shared colors in `web/theme.css`. No React |
+| `src/blueprint.ts`, `src/blueprint-api.ts`, `web/blueprint.ts` | Agentic blueprints: validation and findings, the approval and export gate, and the Blueprint view. `docs/blueprint.md` describes the format |
 | `dashboard/` | Separate read-only React app with Tailwind CSS v4, Radix UI and Recharts: `dashboard/src/main.tsx`, `dashboard/src/styles.css` |
 | `desktop/` | Mac, Windows and Linux packaging around the same server |
 | `tests/`, `e2e/` | Node tests and Playwright browser tests |

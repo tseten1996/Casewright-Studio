@@ -1,0 +1,432 @@
+import { readFile } from 'node:fs/promises';
+import AxeBuilder from '@axe-core/playwright';
+import { test, expect } from '@playwright/test';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { approve } from './helpers.js';
+import example from '../examples/blueprint.json' with { type: 'json' };
+import plan from '../examples/sample.json' with { type: 'json' };
+
+test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
+
+let violations, offOrigin;
+
+test.beforeEach(async ({ page, baseURL }) => {
+  violations = [];
+  offOrigin = [];
+  await page.exposeFunction('reportViolation', violation => violations.push(violation));
+  await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event =>
+    window['reportViolation'](event.violatedDirective + ' ' + event.blockedURI)));
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (!['data:', 'blob:'].includes(url.protocol) && url.origin !== new URL(baseURL).origin) offOrigin.push(url.href);
+  });
+  await page.goto('/');
+  await expect(page.locator('#preview')).toContainText('toHaveCount');
+});
+
+test.afterEach(() => {
+  expect(violations).toEqual([]);
+  expect(offOrigin).toEqual([]);
+});
+
+const view = page => page.locator('#blueprint-view');
+const badge = page => page.locator('#blueprint-badge');
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+
+async function openView(page) {
+  await button(page, 'Blueprint').click();
+  await expect(view(page)).toBeVisible();
+}
+
+async function loadExample(page) {
+  await openView(page);
+  await button(page, 'Load example').click();
+  await expect(button(page, 'Approve blueprint')).toBeEnabled();
+}
+
+async function importBlueprint(page, blueprint) {
+  await button(page, 'Import blueprint').click();
+  await page.locator('#blueprint-source').fill(JSON.stringify(blueprint));
+  await page.locator('#submit').click();
+}
+
+async function approveBlueprint(page) {
+  await button(page, 'Approve blueprint').click();
+  await page.locator('#blueprint-reviewed').check();
+  await page.locator('#submit').click();
+  await expect(badge(page)).toHaveText('Approved');
+}
+
+/** Types into a labelled dialog field. */
+const field = (page, name) => page.locator('#dialog').getByRole('textbox', { name, exact: true })
+  .or(page.locator('#dialog').getByRole('combobox', { name, exact: true }));
+
+async function readDownload(page, trigger) {
+  const [download] = await Promise.all([page.waitForEvent('download'), trigger()]);
+  return { name: download.suggestedFilename(), data: JSON.parse(await readFile(await download.path(), 'utf8')) };
+}
+
+test('imports, edits, resolves, approves and exports with only the keyboard', async ({ page }) => {
+  const press = async (locator, key = 'Enter') => {
+    await locator.focus();
+    await page.keyboard.press(key);
+  };
+  await press(button(page, 'Blueprint'));
+  await expect(page.getByRole('heading', { name: 'Blueprint', exact: true })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(button(page, 'Load example')).toBeFocused();
+
+  await press(button(page, 'Import blueprint'));
+  await page.locator('#blueprint-source').focus();
+  await page.keyboard.insertText(JSON.stringify({ ...example, seams: example.seams.slice(1) }));
+  await press(page.locator('#submit'));
+  await expect(button(page, 'Import blueprint')).toBeFocused();
+  await expect(page.locator('#blueprint-findings')).toContainText('agent/no-seam');
+  await expect(page.locator('#blueprint-findings')).toContainText('intake-agent');
+  await expect(button(page, 'Approve blueprint')).toBeDisabled();
+
+  await press(button(page, 'Add seam'));
+  for (const [label, value] of [['ID', 'intake-waits'], ['Given', 'No approval.'], ['When', 'Review ends.'], ['Then', 'Nothing changes.']]) {
+    await field(page, label).focus();
+    await page.keyboard.insertText(value);
+  }
+  await field(page, 'Covers').focus();
+  await page.keyboard.type('intake-agent');
+  await press(page.locator('#submit'));
+  await expect(button(page, 'Add seam')).toBeFocused();
+  await expect(page.locator('#blueprint-findings')).toContainText('No findings');
+
+  await press(button(page, 'Approve blueprint'));
+  await press(page.locator('#blueprint-reviewed'), 'Space');
+  await press(page.locator('#submit'));
+  await expect(badge(page)).toHaveText('Approved');
+  await expect(button(page, 'Export blueprint')).toBeFocused();
+  await expect(button(page, 'Approve blueprint')).toBeHidden();
+  const { name, data } = await readDownload(page, () => page.keyboard.press('Enter'));
+  expect(name).toBe('driver-entry-assistant.blueprint.json');
+  expect(data.seams.at(-1)).toEqual({
+    id: 'intake-waits', covers: 'intake-agent', kind: 'contract',
+    given: 'No approval.', when: 'Review ends.', then: 'Nothing changes.',
+  });
+});
+
+test('builds a blueprint from nothing and edits every section', async ({ page }) => {
+  await openView(page);
+  await expect(button(page, 'Save draft')).toBeDisabled();
+  await button(page, 'New blueprint').click();
+  await field(page, 'Title').fill('Refund assistant');
+  await field(page, 'Target').fill('A synthetic\nrefund form.');
+  await page.locator('#submit').click();
+  await expect(page.locator('#blueprint-preview')).toHaveText('components must not be empty.');
+
+  const add = async (noun, values, checks = []) => {
+    await button(page, 'Add ' + noun).click();
+    for (const [label, value] of Object.entries(values)) {
+      const control = field(page, label);
+      if (await control.evaluate(element => element.matches('select'))) await control.selectOption(value);
+      else await control.fill(value);
+    }
+    for (const id of checks) await page.locator('#dialog').getByRole('checkbox', { name: id }).check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#dialog')).toBeHidden();
+  };
+  await add('component', { ID: 'refund-form', Name: 'Refund form', Kind: 'interface', Summary: 'Takes a request.' });
+  await add('server', { ID: 'refunds', Kind: 'scaffold' });
+  await button(page, 'Add tool to refunds').click();
+  await field(page, 'ID').fill('pay-refund');
+  await field(page, 'Summary').fill('Pays one refund.');
+  await field(page, 'Effect').selectOption('write');
+  await field(page, 'Inputs').fill('amount: money');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('amount: money');
+  await field(page, 'Inputs').fill('amount: number\nurgent: boolean');
+  await page.locator('#submit').click();
+  await add('skill', { ID: 'refund-review', Description: 'Reviews refunds.', Instructions: '1. Read.\n2. Ask.' });
+  await add('guardrail', { ID: 'approve-refund', Kind: 'human-approval', Rule: 'A person approves.' });
+  await add('agent', { ID: 'refund-agent', Role: 'Proposes refunds.' }, ['refund-form', 'pay-refund', 'refund-review', 'approve-refund']);
+  await add('seam', { ID: 'agent-seam', Covers: 'refund-agent', Kind: 'behavior', Given: 'a', When: 'b', Then: 'c' });
+  await add('seam', { ID: 'tool-seam', Covers: 'pay-refund', Kind: 'contract', Given: 'a', When: 'b', Then: 'c' });
+  await expect(page.locator('#blueprint-findings')).toContainText('No findings');
+
+  // Renaming follows every reference.
+  await button(page, 'Edit tool: pay-refund write · Pays one refund.').click();
+  await expect(field(page, 'Inputs')).toHaveValue('amount: number\nurgent: boolean');
+  await field(page, 'ID').fill('refund-agent');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('already uses this ID');
+  await field(page, 'ID').fill('send-refund');
+  await page.locator('#submit').click();
+  await expect(page.locator('[data-edit="send-refund"]')).toBeFocused();
+  await expect(page.locator('#blueprint-findings')).toContainText('No findings');
+  await expect(page.locator('#blueprint-mapping')).toContainText('send-refund');
+  await expect(page.locator('#blueprint-mapping')).not.toContainText('pay-refund');
+
+  await button(page, 'Edit title and target').click();
+  await field(page, 'Title').fill('Refund desk');
+  await page.locator('#submit').click();
+  await expect(button(page, 'Save draft')).toBeEnabled();
+  const { name, data } = await readDownload(page, () => button(page, 'Save draft').click());
+  expect(name).toBe('refund-desk.draft.json');
+  expect(data).toMatchObject({
+    format: 'casewright-blueprint/v1', title: 'Refund desk', target: 'A synthetic refund form.',
+    agents: [{ id: 'refund-agent', components: ['refund-form'], tools: ['send-refund'], skills: ['refund-review'], guardrails: ['approve-refund'] }],
+    servers: [{ id: 'refunds', kind: 'scaffold', tools: [{
+      id: 'send-refund', effect: 'write', inputs: [{ id: 'amount', type: 'number' }, { id: 'urgent', type: 'boolean' }],
+    }] }],
+    skills: [{ instructions: '1. Read.\n2. Ask.' }],
+  });
+});
+
+test('shows the mapping from component to agent to its parts', async ({ page }) => {
+  await loadExample(page);
+  const form = page.locator('#blueprint-mapping > ul > li').first();
+  await expect(form).toContainText('Driver form');
+  await expect(form).toContainText('intake-agent');
+  for (const [term, value] of [['Tools', 'check-license, add-driver'], ['Skills', 'license-review'],
+    ['Guardrails', 'approve-new-driver, require-license'],
+    ['Seams', 'intake-waits-for-approval, blank-license-fails-check, blank-license-adds-nothing']])
+    await expect(form.locator('dt', { hasText: term }).locator('+ dd')).toHaveText(value);
+});
+
+test('deleting an item removes its references and moves focus to the nearest item', async ({ page }) => {
+  await loadExample(page);
+  await approveBlueprint(page);
+  await button(page, 'Delete server driver-tools').click();
+  await expect(page.locator('#dialog')).toContainText('2 tools');
+  await expect(page.locator('#dialog')).toContainText('2 seams');
+  await page.locator('#submit').click();
+  await expect(page.locator('[data-edit="roster"]')).toBeFocused();
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(page.locator('#blueprint-mapping')).not.toContainText('add-driver');
+  await expect(page.locator('#blueprint-findings')).toContainText('No findings');
+  await button(page, 'Delete skill license-review').click();
+  await page.locator('#submit').click();
+  await expect(button(page, 'Add skill')).toBeFocused();
+});
+
+test('an edit withdraws approval and export before the server responds', async ({ page }) => {
+  await loadExample(page);
+  await approveBlueprint(page);
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await page.route('**/api/blueprint/review', async route => {
+    await held;
+    await route.continue();
+  });
+  await button(page, 'Edit title and target').click();
+  await field(page, 'Title').fill('Changed');
+  await page.locator('#submit').click();
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(button(page, 'Export blueprint')).toBeHidden();
+  await expect(button(page, 'Approve blueprint')).toBeDisabled();
+  await expect(page.locator('#blueprint-status')).toContainText('Changed · Unsaved changes');
+  release(undefined);
+  await expect(button(page, 'Approve blueprint')).toBeEnabled();
+  await expect(badge(page)).toHaveText('Draft');
+});
+
+test('importing clears approval, and a rejected file changes nothing', async ({ page }) => {
+  await loadExample(page);
+  await approveBlueprint(page);
+  await importBlueprint(page, { ...example, approved: true });
+  await expect(page.locator('#error')).toContainText('has an unknown field');
+  await expect(badge(page)).toHaveText('Approved');
+  await page.locator('#blueprint-source').fill('{');
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toHaveText('Could not read blueprint JSON.');
+  const { data } = await readDownload(page, async () => {
+    await page.locator('#cancel').click();
+    await button(page, 'Export blueprint').click();
+  });
+  expect(data).toEqual(example);
+  await button(page, 'Import blueprint').click();
+  await page.locator('#blueprint-file').setInputFiles({
+    name: 'saved.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)),
+  });
+  await page.locator('#submit').click();
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(button(page, 'Export blueprint')).toBeHidden();
+});
+
+test('a token the server no longer knows returns the blueprint to Draft', async ({ page }) => {
+  await loadExample(page);
+  await approveBlueprint(page);
+  await page.route('**/api/blueprint/export', route =>
+    route.fulfill({ status: 403, json: { error: 'Review and approve this version first.' } }));
+  await button(page, 'Export blueprint').click();
+  await expect(page.locator('#toast')).toContainText('approve this version first');
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(button(page, 'Approve blueprint')).toBeFocused();
+});
+
+test('unsaved edits need confirmation before they are replaced or the page closes', async ({ page }) => {
+  await loadExample(page);
+  const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await guarded()).toBe(false);
+  await button(page, 'Edit title and target').click();
+  await field(page, 'Title').fill('Mine');
+  await page.locator('#submit').click();
+  expect(await guarded()).toBe(true);
+  for (const name of ['New blueprint', 'Import blueprint', 'Load example']) {
+    await button(page, name).click();
+    await expect(page.locator('#dialog').getByLabel('Discard my unsaved blueprint changes')).toHaveJSProperty('required', true);
+    await page.keyboard.press('Escape');
+    await expect(button(page, name)).toBeFocused();
+  }
+  await expect(page.locator('#blueprint-status')).toContainText('Mine');
+  await expect(button(page, 'Save draft')).toBeEnabled();
+  await readDownload(page, () => button(page, 'Save draft').click());
+  expect(await guarded()).toBe(false);
+});
+
+test('switching views preserves the test, its undo history and its approval', async ({ page }) => {
+  await page.getByRole('button', { name: 'Delete step 1' }).click();
+  await approve(page);
+  const steps = await page.locator('#steps').innerText();
+  await loadExample(page);
+  const workspace = page.locator('#test-view');
+  await expect(workspace).toBeHidden();
+  await expect(workspace).toHaveJSProperty('inert', true);
+  for (const id of ['project-status', 'badge', 'guide', 'save-revision', 'new'])
+    await expect(page.locator('#' + id)).toBeHidden();
+  await page.locator('#blueprint-heading').focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await approveBlueprint(page);
+
+  await page.locator('#active-scenario').click();
+  await expect(view(page)).toBeHidden();
+  await expect(view(page)).toHaveJSProperty('inert', true);
+  await expect(page.locator('#name')).toBeFocused();
+  expect(await page.locator('#steps').innerText()).toBe(steps);
+  await expect(page.locator('#badge')).toHaveText('Approved');
+  const download = page.waitForEvent('download');
+  await page.locator('#export').click();
+  await download;
+  await page.locator('#good').click();
+  await expect(page.locator('#blueprint')).toBeDisabled();
+  await expect(page.locator('#report')).toContainText(/Passed|Failed/, { timeout: 28_000 });
+  await expect(page.locator('#blueprint')).toBeEnabled();
+  await page.locator('#undo').click();
+  await expect(page.locator('#steps li')).toHaveCount(plan.steps.length);
+
+  await openView(page);
+  await expect(badge(page)).toHaveText('Approved');
+  await page.locator('#blueprint-heading').focus();
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await page.locator('#active-scenario').click();
+  await expect(page.locator('#steps li')).toHaveCount(plan.steps.length);
+});
+
+test('an MCP proposal waits while Blueprint is open', async ({ page, baseURL }) => {
+  const client = new Client({ name: 'test', version: '1.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['dist/build/src/mcp.js'], env: { PORT: new URL(baseURL).port },
+  }));
+  try {
+    await approve(page);
+    await openView(page);
+    // Let a request that was already in flight finish before proposing.
+    await page.waitForTimeout(500);
+    let polls = 0;
+    page.on('request', request => { if (request.url().endsWith('/api/proposals/take')) polls++; });
+    const result = await client.callTool({ name: 'propose_plan', arguments: { plan: { ...plan, title: 'Agent suggestion' } } });
+    expect(result.isError).toBeFalsy();
+    await page.waitForTimeout(4500);
+    expect(polls).toBe(0);
+    await expect(page.locator('#name')).toHaveValue(plan.title);
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    await page.locator('#active-scenario').click();
+    await expect(page.locator('#name')).toHaveValue('Agent suggestion');
+  } finally {
+    await client.close();
+  }
+});
+
+test('a draft composed before the switch does not replace the hidden test', async ({ page }) => {
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  await page.route('**/api/requests', route => route.fulfill({ json: { matches: [{ id: 'w1', title: 'Drivers', version: 1 }], skipped: 0 } }));
+  await page.route('**/api/requests/compose', async route => {
+    await held;
+    await route.fulfill({ json: { plan: { ...plan, title: 'Composed' }, sources: [{ id: 'w1', version: 1 }] } });
+  });
+  await page.locator('#request').fill('drivers');
+  await page.locator('#send-request').click();
+  await page.locator('#request-matches input').check();
+  await button(page, 'Compose draft').click();
+  await openView(page);
+  release(undefined);
+  await expect(page.locator('#toast')).toContainText('Compose draft');
+  await expect(page.locator('#name')).toHaveValue(plan.title);
+  await expect(view(page)).toBeVisible();
+});
+
+test('opening a saved test returns to the test view and keeps the blueprint', async ({ page }) => {
+  await page.route('**/api/knowledge/list', route => route.fulfill({ json: [{ id: 'w1', title: 'Drivers', version: 1 }] }));
+  await page.route('**/api/knowledge/read', route => route.fulfill({ json: {
+    plan, expectedOutcome: [], spec: { file: 'drivers.spec.ts', code: '', revision: 'a' }, runs: {},
+  } }));
+  await loadExample(page);
+  await page.locator('#knowledge').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#test-view')).toBeVisible();
+  await expect(page.locator('#knowledge')).toBeFocused();
+  await openView(page);
+  await expect(page.locator('#blueprint-status')).toContainText(example.title);
+});
+
+test('hostile labels render as text', async ({ page }) => {
+  const markup = '<img src=x onerror=alert(1)>';
+  const hostile = structuredClone(example);
+  hostile.title = hostile.target = hostile.components[0].name = hostile.components[0].summary = markup;
+  hostile.agents[0].role = hostile.servers[0].tools[0].summary = hostile.guardrails[0].rule = markup;
+  await openView(page);
+  await importBlueprint(page, hostile);
+  for (const id of ['blueprint-status', 'blueprint-mapping', 'blueprint-preview'])
+    await expect(page.locator('#' + id)).toContainText(markup);
+  await page.locator('[data-edit="driver-form"]').click();
+  await expect(field(page, 'Name')).toHaveValue(markup);
+  await page.locator('#cancel').click();
+  await button(page, 'Delete component driver-form').click();
+  await expect(page.locator('img[src=x]')).toHaveCount(0);
+});
+
+for (const width of [1440, 390, 320]) for (const theme of ['dark', 'light']) {
+  test(`the ${theme} Blueprint view fits and has no axe violations at ${width}px`, async ({ page }) => {
+    await page.evaluate(theme => window.casewrightTheme.set(theme), theme);
+    await page.setViewportSize({ width, height: 900 });
+    const expectAccessible = async () => {
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect(violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    await openView(page);
+    await expectAccessible();
+    await loadExample(page);
+    await approveBlueprint(page);
+    await expectAccessible();
+    if (width === 1440) await expect(button(page, 'Export blueprint')).toBeInViewport({ ratio: 1 });
+    await page.locator('[data-edit="intake-agent"]').click();
+    await expectAccessible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-edit="intake-agent"]')).toBeFocused();
+  });
+}
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 812 } });
+
+  test('Blueprint controls are at least 44px', async ({ page }) => {
+    await loadExample(page);
+    const small = () => page.evaluate(() => Array.from(document.querySelectorAll('button, input, select, textarea'))
+      .filter(control => control.checkVisibility())
+      .map(control => control.closest('label.inline') ?? control)
+      .filter(control => {
+        const { width, height } = control.getBoundingClientRect();
+        return Math.min(width, height) < 43.5;
+      }).map(control => control.id || control.textContent));
+    expect(await small()).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.locator('[data-edit="intake-agent"]').click();
+    expect(await small()).toEqual([]);
+  });
+});

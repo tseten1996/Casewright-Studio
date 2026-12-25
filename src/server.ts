@@ -54,6 +54,7 @@ const files = new Map([
   ['/dashboard/app.css', ['dashboard/app.css', 'text/css']],
   ['/', ['index.html', 'text/html']],
   ['/projects.js', ['projects.js', 'text/javascript']],
+  ['/blueprint.js', ['blueprint.js', 'text/javascript']],
   ['/filename.js', ['filename.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/theme.js', ['theme.js', 'text/javascript']],
@@ -63,6 +64,7 @@ const files = new Map([
   ['/fonts/host-grotesk.woff2', ['fonts/host-grotesk.woff2', 'font/woff2']],
   ['/fonts/atkinson-hyperlegible-mono.woff2', ['fonts/atkinson-hyperlegible-mono.woff2', 'font/woff2']],
   ['/sample.json', ['../examples/sample.json', 'application/json']],
+  ['/blueprint-sample.json', ['../examples/blueprint.json', 'application/json']],
   ['/demo', ['demo.html', 'text/html']],
 ]);
 const hash = (plan: unknown) => createHash('sha256').update(JSON.stringify(plan)).digest('hex');

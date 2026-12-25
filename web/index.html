@@ -13,7 +13,7 @@
   </head>
   <body>
     <header class="bar" data-recording-lock>
-      <h1 class="sr-only">Test workspace</h1>
+      <h1 class="sr-only" id="view-title">Test workspace</h1>
       <div class="brand">
         <svg width="24" height="24" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
           <path d="M7 4L29 16L7 28V22L18 16L7 10Z" />
@@ -21,10 +21,15 @@
         </svg>
         <div>Casewright <span>Studio</span></div>
       </div>
-      <div class="crumb">
+      <div class="crumb" data-view="test">
         <span>Scenario <span aria-hidden="true">/</span></span>
         <strong id="project-status" role="status" aria-label="Local project">Unsaved scenario</strong>
         <span class="badge" id="badge" role="status" aria-label="Approval">Draft</span>
+      </div>
+      <div class="crumb" data-view="blueprint" hidden>
+        <span>Blueprint <span aria-hidden="true">/</span></span>
+        <strong id="blueprint-status" role="status" aria-label="Blueprint">No blueprint open</strong>
+        <span class="badge" id="blueprint-badge" role="status" aria-label="Blueprint approval">Draft</span>
       </div>
       <nav class="views" aria-label="Views">
         <span aria-current="page">Workspace</span>
@@ -33,10 +38,10 @@
       <div class="row tools">
         <span id="access" hidden><i class="dot"></i></span>
         <button id="connection" class="plain"><span id="mode">Local mode</span></button>
-        <button class="plain" id="guide">Guide</button>
+        <button class="plain" id="guide" data-view="test">Guide</button>
         <button class="plain" id="theme-toggle" aria-pressed="false">Light theme</button>
       </div>
-      <div class="row">
+      <div class="row" data-view="test">
         <button id="save-revision" disabled>Save revision</button>
         <button id="new" data-icon="plus">New test</button>
       </div>
@@ -46,6 +51,7 @@
         <button id="rail-toggle" data-icon="sidebar" aria-expanded="true" aria-controls="rail"><span class="rail-label">Sidebar</span></button>
         <div class="rail-nav">
           <button id="active-scenario" data-icon="file" aria-current="true"><span class="rail-label">Active scenario <small id="active-name"></small></span></button>
+          <button id="blueprint" data-icon="map"><span class="rail-label">Blueprint</span></button>
         </div>
         <div class="rail-nav" role="group" aria-label="Tools">
           <button id="inbox" data-icon="inbox" aria-haspopup="dialog"><span class="rail-label">Approval inbox</span> <span id="inbox-count">0</span></button>
@@ -63,7 +69,7 @@
           Casewright Studio 0.1.0
         </footer>
       </aside>
-      <main>
+      <main id="test-view" data-view="test">
         <div class="pane scenario">
           <section class="setup" aria-labelledby="scenario-heading" data-recording-lock>
             <div class="row between">
@@ -173,7 +179,7 @@
                 <pre role="region" id="preview" tabindex="0" aria-label="Generated TypeScript"></pre>
               </div>
             </section>
-            <section id="gate" aria-labelledby="gate-heading">
+            <section id="gate" class="gate" aria-labelledby="gate-heading">
               <div>
                 <h2 id="gate-heading">Human approval gate</h2>
                 <p id="gate-state">Approval is required before export or running.</p>
@@ -242,6 +248,53 @@
               <button id="cancel-local" hidden>Cancel run</button>
               <div id="report" tabindex="-1" role="status" aria-label="Run results"></div>
               <div id="comparison-actions"></div>
+            </div>
+          </section>
+        </div>
+      </main>
+      <main id="blueprint-view" class="blueprint" data-view="blueprint" hidden inert>
+        <div class="pane">
+          <section id="blueprint-summary" aria-labelledby="blueprint-heading">
+            <div class="row between">
+              <h2 id="blueprint-heading" tabindex="-1">Blueprint</h2>
+              <button class="link" id="blueprint-example" data-icon="reset">Load example</button>
+            </div>
+            <p id="blueprint-target"></p>
+            <div class="row review">
+              <button id="blueprint-new" data-icon="plus">New blueprint</button
+              ><button id="blueprint-import" data-icon="upload">Import blueprint</button
+              ><button id="blueprint-edit" hidden>Edit title and target</button>
+            </div>
+          </section>
+        </div>
+        <div class="pane">
+          <section aria-labelledby="blueprint-mapping-heading">
+            <h2 id="blueprint-mapping-heading">Mapping</h2>
+            <div id="blueprint-mapping"></div>
+          </section>
+          <section aria-labelledby="blueprint-findings-heading">
+            <h2 id="blueprint-findings-heading">Findings</h2>
+            <div id="blueprint-findings"></div>
+          </section>
+          <section aria-labelledby="blueprint-preview-heading">
+            <div class="row between">
+              <h2 id="blueprint-preview-heading">Blueprint preview</h2>
+              <small id="blueprint-version"></small>
+            </div>
+            <div id="blueprint-validation" class="sr-only" role="status" aria-label="Blueprint validation"></div>
+            <pre id="blueprint-preview" role="region" tabindex="0" aria-label="Blueprint JSON"></pre>
+          </section>
+        </div>
+        <div class="pane">
+          <section class="gate" aria-labelledby="blueprint-gate-heading">
+            <div>
+              <h2 id="blueprint-gate-heading">Blueprint approval gate</h2>
+              <p id="blueprint-gate-state"></p>
+            </div>
+            <div class="row review">
+              <button class="plain" id="blueprint-save" data-icon="file" disabled>Save draft</button
+              ><button class="primary" id="blueprint-approve" data-icon="check" aria-describedby="blueprint-gate-state" disabled>Approve blueprint</button
+              ><button class="primary" id="blueprint-export" data-icon="download" hidden>Export blueprint</button>
             </div>
           </section>
         </div>

@@ -46,6 +46,10 @@ The Playwright workflow is the verification half of the [local workbench](roadma
 
 10. **Save and revisit**. Choose **Save revision** in the bar to resume editing later. In the approval gate, choose **Save to knowledge base** to reuse an approved workflow or **Save to folder** for one spec. **Saved workflows** in the sidebar lists earlier work and holds **Save approved specs** for a suite. See [local projects](projects.md) and [Revisit saved work](tour.md#revisit-saved-work).
 
+**Agentic blueprint**
+
+Choose **Blueprint** in the sidebar to describe an agentic application before any code exists. It has its own approval gate and leaves the open test unchanged. Approve the current version to show **Export blueprint**. See [Use the Blueprint view](blueprint.md#use-the-blueprint-view).
+
 **Monitor (read-only)**
 
 After approving the test, open **Other runs and evidence**, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the bar. It opens a separate window and cannot approve, export or run anything. It starts on **Evals**. Filter by plan, read the verdict, then compare **Pass@k** and **Flaky rate** with the failure causes. Open **Activity** for Agent Repairs and Proof Pack verdicts, and **Runs** for execution history. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.

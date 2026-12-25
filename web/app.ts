@@ -5,6 +5,7 @@ import type { GuardReport, GuardRow } from '../src/assertion-guard.js';
 import type { InboxItem, InboxSummary } from '../src/inbox.js';
 import type { ProofScrubSummary, ProofVerdict } from '../src/proof.js';
 import type { Plan, Step } from '../src/plan.js';
+import { blueprintView } from './blueprint.js';
 import { fileName } from './filename.js';
 import { projectLibrary } from './projects.js';
 
@@ -16,15 +17,16 @@ declare global {
 }
 
 // Controls in index.html and the dialog templates below.
-function $(id: 'active-scenario' | 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'browse' | 'cancel'
+function $(id: 'active-scenario' | 'add' | 'add-row' | 'agent-history' | 'ai' | 'approve' | 'bad' | 'blueprint' | 'blueprint-approve'
+    | 'blueprint-edit' | 'blueprint-example' | 'blueprint-export' | 'blueprint-import' | 'blueprint-new' | 'blueprint-save' | 'browse' | 'cancel'
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'rail-toggle' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
     | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'theme-toggle' | 'undo'): HTMLElementTagNameMap['button'];
-function $(id: 'add-workflow' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
+function $(id: 'add-workflow' | 'blueprint-file' | 'blueprint-reviewed' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
-function $(id: 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
+function $(id: 'blueprint-source' | 'container-text' | 'goal' | 'source' | 'workflow-summary'): HTMLElementTagNameMap['textarea'];
 function $(id: 'visit'): HTMLElementTagNameMap['a'];
 function $(id: 'action' | 'before' | 'by' | 'container-role' | 'delivery-destination' | 'eval-target' | 'project-list' | 'revision-list' | 'request-method' | 'role' | 'run-browser'
     | 'run-screen' | 'scan-scope' | 'workflow' | 'workflow-version'): HTMLElementTagNameMap['select'];
@@ -59,6 +61,7 @@ const icons = {
   inbox: 'M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z',
   history: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
   folder: 'M3 5h6l2 3h10v11H3z',
+  map: 'M9 3h6v6H9zM3 15h6v6H3zM15 15h6v6h-6zM12 9v3M6 15v-3h12v3',
   cursor: 'm4 3 6 17 2-7 7-2zM14 14l6 6',
 };
 function icon(name) {
@@ -97,7 +100,24 @@ $('rail-toggle').onclick = () => {
 };
 narrow.onchange = () => setRail(!narrow.matches && wideRail);
 if (narrow.matches) setRail(false);
-$('active-scenario').onclick = () => $('name').focus();
+let blueprintOpen = false;
+/** Shows one view. The other stays inert, so global Undo and focus cannot reach it. */
+function showView(view: 'test' | 'blueprint') {
+  blueprintOpen = view === 'blueprint';
+  for (const element of document.querySelectorAll<HTMLElement>('[data-view]'))
+    element.hidden = element.inert = element.dataset.view !== view;
+  $('view-title').textContent = blueprintOpen ? 'Blueprint workspace' : 'Test workspace';
+  $(blueprintOpen ? 'active-scenario' : 'blueprint').removeAttribute('aria-current');
+  $(blueprintOpen ? 'blueprint' : 'active-scenario').setAttribute('aria-current', 'true');
+}
+$('active-scenario').onclick = () => {
+  showView('test');
+  $('name').focus();
+};
+$('blueprint').onclick = () => {
+  showView('blueprint');
+  $('blueprint-heading').focus();
+};
 const escapeHTML = (s: unknown) =>
   String(s).replace(
     /[&<>"']/g,
@@ -356,7 +376,7 @@ function showMatches(text, matches) {
         requestMatches.replaceChildren();
         toast('Draft ready. Review the steps and assertions before approving.');
       };
-      if (busy || $('dialog').open) {
+      if (busy || blueprintOpen || $('dialog').open) {
         toast('Finish the current action, then choose Compose draft.');
       } else if (library.dirty()) {
         replace('Load the matching draft?', openDraft);
@@ -463,10 +483,10 @@ $('dialog').onclose = () => {
     if (document.activeElement === document.body) $('projects').focus();
   }
 };
-function download(source, ext) {
+function download(source: string, ext: string, title = plan().title) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([source], { type: 'text/plain;charset=utf-8' }));
-  a.download = fileName(plan().title) + ext;
+  a.download = fileName(title) + ext;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -601,7 +621,7 @@ function sync() {
   $('export').hidden = !approved;
   $('save').disabled = !code;
   $('save-revision').disabled = !code || busy;
-  $('record').disabled = $('projects').disabled = $('knowledge').disabled = $('inbox').disabled = busy;
+  $('record').disabled = $('blueprint').disabled = $('projects').disabled = $('knowledge').disabled = $('inbox').disabled = busy;
   $('workflow-list').inert = busy;
   $('copy').disabled = !approved;
   const state = approved ? 'Approved' : 'Draft';
@@ -1161,6 +1181,8 @@ function loadNewPlan(data: Plan, requirement = '', notes = []) {
 }
 
 function load(data: Plan, requirement = '', notes = [], keepProject = false) {
+  // Only a person's choice reaches this from Blueprint, so show them what it replaced.
+  showView('test');
   inboxId = '';
   if (!keepProject) {
     workflowId = undefined;
@@ -1862,6 +1884,11 @@ const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, ap
 export type ProjectControls = typeof projectControls;
 const library = projectLibrary(projectControls);
 
+const blueprintControls = { $, api, dialog, toast, escapeHTML, measured, icon, download,
+  returnTo: (element: HTMLElement) => { returnFocus = element; } };
+export type BlueprintControls = typeof blueprintControls;
+blueprintView(blueprintControls);
+
 let listRequest = 0;
 async function refreshWorkflows() {
   const current = ++listRequest;
@@ -2150,7 +2177,7 @@ $('approve').onclick = async () => {
   const current = version;
   try {
     const [findings, report] = await Promise.all([lintDraft(), baselineToken ? compareDraft(plan()) : undefined]);
-    if (current === version && !$('dialog').open) reviewApproval(findings, report);
+    if (current === version && !blueprintOpen && !$('dialog').open) reviewApproval(findings, report);
   } catch (error) {
     toast(error.message);
   }
@@ -2337,7 +2364,7 @@ async function showSnapshots(result, trace, label, run) {
               ? await api('/api/heal', { ...input, adapter: adapter.id })
               : await api('/api/repair', { ...input, agentProvider: info.agentProvider });
             if (draft.status === 'unavailable') return toast('No repair available.');
-            if (!request.isConnected || token !== approved || busy || $('dialog').open)
+            if (!request.isConnected || token !== approved || busy || blueprintOpen || $('dialog').open)
               return decide(draft.recordId, 'discarded');
             if (draft.status === 'refused') return toast('The agent declined to suggest a locator.');
             const locator = candidates[draft.index];
@@ -2969,7 +2996,7 @@ async function run(faulty, compare = false) {
 // Keep a claimed proposal in this tab if a dialog or run started during the request.
 let pendingProposal: { plan: Plan, id: string } | undefined;
 function editorAvailable() {
-  return !document.hidden && !busy && !submitting && !$('dialog').open &&
+  return !document.hidden && !busy && !submitting && !blueprintOpen && !$('dialog').open &&
     !$('record-status').classList.contains('active');
 }
 

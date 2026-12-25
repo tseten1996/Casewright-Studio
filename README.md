@@ -4,7 +4,9 @@ The local workbench for architecting and verifying agentic software.
 
 **Today:** Studio turns requirements and Playwright recordings into reviewed tests. Edit the steps, check the expected outcome, approve the test and export a TypeScript spec for your project.
 
-**Planned:** agentic blueprints and verified scaffolding. Neither is available yet. See the [roadmap](docs/roadmap.md).
+Studio also maps an agentic application as a [blueprint](docs/blueprint.md) of components, agents, tools, skills, guardrails and seams. Review it, approve it and export it as JSON.
+
+**Planned:** verified scaffolding. It is not available yet. See the [roadmap](docs/roadmap.md).
 
 **Alpha · Single-user desktop workflow · Optional AI · MIT**
 
