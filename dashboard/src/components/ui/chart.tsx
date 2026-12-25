@@ -76,13 +76,14 @@ function ChartContainer({
   )
 }
 
-// Recharts sets its white tooltip background inline, so classes cannot replace it.
+// Recharts sets its white tooltip background inline. Clearing it lets the glass class apply.
 function ChartTooltip(props: React.ComponentProps<typeof RechartsPrimitive.Tooltip>) {
   return (
     <RechartsPrimitive.Tooltip
       isAnimationActive={false}
+      wrapperClassName="glass-strong"
       contentStyle={{
-        backgroundColor: "var(--color-popover)",
+        backgroundColor: undefined,
         borderColor: "var(--color-input)",
         borderRadius: "var(--radius-md)",
         fontVariantNumeric: "tabular-nums",
@@ -176,7 +177,7 @@ function ChartTooltipContent({
   return (
     <div
       className={cn(
-        "grid min-w-[8rem] items-start gap-1.5 rounded-md border border-input bg-popover px-2.5 py-1.5 text-xs",
+        "glass-strong grid min-w-[8rem] items-start gap-1.5 rounded-md border border-input px-2.5 py-1.5 text-xs",
         className
       )}
     >

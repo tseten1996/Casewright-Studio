@@ -18,7 +18,7 @@ function App() {
   return (
     <>
       {/* Keep the bar in step with .bar and .views in web/style.css. */}
-      <header className="flex min-h-12 items-center gap-4 border-b bg-card px-4 py-1">
+      <header className="glass-strong sticky top-0 z-40 flex min-h-12 items-center gap-4 border-b px-4 py-1">
         <h1 className="sr-only">Dashboard</h1>
         <div className="flex items-center gap-2 font-medium whitespace-nowrap">
           <Logo />

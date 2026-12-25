@@ -62,6 +62,20 @@ the cause listed first in `knownCauses` in
 [metrics.ts](../dashboard/src/features/evals/metrics.ts). If no cause was recorded, the
 verdict says so.
 
+**Recent evaluations** shows the latest 60 evaluations in the selection, oldest first, with one
+segment each. The summary above it gives both totals, such as “Latest 60 of 200: 48 passed,
+7 flaky, 5 failed”. Color and shape both show the outcome:
+
+| Outcome | Condition | Segment |
+| --- | --- | --- |
+| Passed | Met pass@k and was not flaky | Full height |
+| Flaky | Had both passing and failing attempts | Split in two |
+| Failed | Missed pass@k | Short |
+
+Hover over or focus a segment for its date, plan, pass rate and k. The strip is one Tab stop that
+starts at the latest evaluation. Left and Right move between segments, Home and End jump to
+the ends, and Escape closes the tooltip.
+
 - Pass rate is the share of completed attempts that passed in one evaluation.
   Hover over a point for the exact counts, such as 1 of 3. Its accessible name gives the same counts.
   **Pass@k** means at least one attempt passed out of up to k attempts.
@@ -75,6 +89,12 @@ verdict says so.
 - Failure causes lists active causes by failed attempts, then mutes the causes with none.
   The bars stack the same counts over time. A cause Dashboard does not know appears as
   plain text with a neutral color.
+
+The Pass rate chart can mark merged pull requests. If an evaluation row has a `pull` field with a
+positive whole number, an amber line marks the first evaluation in the selection with that
+number, and a list below the chart gives each number and date. When labels would overlap, the
+newer one stays. `GET /api/dashboard/evals` does not return `pull` today, so no markers appear.
+`workflowVersion` describes the saved test plan and is never shown as a pull request.
 
 Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
@@ -160,6 +180,7 @@ The chart wrapper omits the dynamic style element. Pass a static color token fro
 | `--chart-5` | Failed |
 | `--chart-cause-1` to `--chart-cause-5` | Known failure causes, from light to dark in each theme |
 | `--color-primary` | Decisions made by a person |
+| `--accent` | Merged pull requests |
 | `--color-muted-foreground` | Unknown causes and cancelled proofs |
 | `--color-input` | Causes Dashboard does not recognize |
 
@@ -167,6 +188,19 @@ The colors come from `web/theme.css`, which Studio shares. `web/theme.js` runs b
 styles and applies the saved theme. Keep chart colors as CSS variables so that an open chart
 follows a theme change.
 Show a text label or count beside each color.
+
+Dashboard surfaces use three more tokens from `web/theme.css`. Studio does not use them.
+
+| Token | Use |
+| --- | --- |
+| `--glass` | Panels on the page ground, through the `glass` class |
+| `--glass-strong` | The sticky bar and tooltips, where content passes underneath, through the `glass-strong` class |
+| `--glass-line` | 1px panel borders |
+
+Both classes start from the opaque `--panel` color. They become translucent only when the browser
+supports `backdrop-filter`, and return to opaque when the system asks for reduced transparency.
+Do not show a grid background through 1px gaps, because it would tint the translucent cells.
+Use borders instead.
 
 Avoid scroll-lock components that inject styles. The browser test checks for
 CSP violations and off-origin requests on the shell and during chart hover and resize.

@@ -70,3 +70,20 @@ test('cause totals include unexpected names, even those of object members', () =
   assert.deepEqual(totals.map(({ cause }) => cause), [...metrics.knownCauses, 'constructor']);
   assert.deepEqual(totals.filter(({ count }) => count), [{ cause: 'unknown', count: 1 }, { cause: 'constructor', count: 4 }]);
 });
+
+test('an outcome is flaky first, then a pass or a fail', () => {
+  assert.equal(metrics.outcome({ passAtK: true, flaky: false }), 'pass');
+  assert.equal(metrics.outcome({ passAtK: true, flaky: true }), 'flaky');
+  assert.equal(metrics.outcome({ passAtK: false, flaky: true }), 'flaky');
+  assert.equal(metrics.outcome({ passAtK: false, flaky: false }), 'fail');
+});
+
+test('pull markers use the first evaluation of each valid number', () => {
+  const rows = (pulls: unknown[]) => pulls.map((pull, i) => ({ created: `2026-01-0${i + 1}`, pull: pull as number }));
+  assert.deepEqual(metrics.pullMarkers([]), []);
+  assert.deepEqual(metrics.pullMarkers([{ created: '2026-01-01' }]), []);
+  assert.deepEqual(metrics.pullMarkers(rows([0, -1, 1.5, NaN, '42', null, 2 ** 53, { number: 42 }])), []);
+  assert.deepEqual(metrics.pullMarkers(rows([undefined, 42, 42, 41, 42])), [
+    { pull: 42, created: '2026-01-02', index: 1 }, { pull: 41, created: '2026-01-04', index: 3 },
+  ]);
+});

@@ -5,8 +5,9 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card"
+      // Blur makes each card a stacking context, so raise the active one above its neighbours' edges.
       className={cn(
-        "flex flex-col gap-3 bg-card py-4 text-card-foreground",
+        "glass flex flex-col gap-3 border-glass-line py-4 text-card-foreground focus-within:z-10 hover:z-10",
         className
       )}
       {...props}

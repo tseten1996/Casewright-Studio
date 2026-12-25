@@ -22,6 +22,18 @@ test('dashboard ships a self-contained production bundle', () => {
     if (entry.isFile()) assert.doesNotMatch(read(entry.parentPath + '/' + entry.name), /innerHTML|dangerouslySetInnerHTML|\beval\s*\(/);
 });
 
+test('dashboard glass falls back to an opaque panel', () => {
+  const css = read('dist/build/web/dashboard/app.css');
+  const opaque = css.indexOf('.glass,.glass-strong{background-color:var(--panel)}');
+  const supports = css.search(/@supports [^{]*backdrop-filter:\s*blur\(1px\)/);
+  const reduced = css.search(/@media \(prefers-reduced-transparency:\s*reduce\)\{\.glass,\.glass-strong\{background-color:var\(--panel\)/);
+  assert.ok(opaque >= 0);
+  assert.ok(supports > opaque);
+  assert.ok(reduced > supports);
+  for (const use of css.matchAll(/background-color:var\(--glass(?:-strong)?\)|backdrop-filter:blur\(12px\)/g))
+    assert.ok(use.index > supports && use.index < reduced, use[0]);
+});
+
 async function workspace(t) {
   const server = makeServer(':memory:').listen(0, '127.0.0.1');
   t.after(() => server.close());
