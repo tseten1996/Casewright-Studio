@@ -4,52 +4,77 @@ import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { makeServer } from '../src/server.js';
-import { openScenario } from './helpers.js';
+import { approve, openScenario } from './helpers.js';
 import plan from '../examples/sample.json' with { type: 'json' };
 
 test.skip(process.env.CASEWRIGHT_DOCS_SCREENSHOTS !== '1', 'Opt in to refresh documentation images');
 test.use({ contextOptions: { reducedMotion: 'reduce' }, locale: 'en-US', timezoneId: 'UTC' });
 
 const now = '2026-12-22T12:00:00Z';
-const wide = { width: 1440, height: 1030 };
 
 test.beforeEach(async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 720 });
+  // Tall enough to show both panes and every dialog without scrolling.
+  await page.setViewportSize({ width: 1280, height: 1040 });
+  await page.addInitScript(() => localStorage.setItem('casewright-theme', 'dark'));
   await page.clock.setFixedTime(now);
   await page.goto('/');
 });
 
 // Keep images small enough to load quickly in the docs. Pass a higher limit only with a reason.
 async function save(target, file, { mask = [], limit = 60000 } = {}) {
-  const fonts = await target.evaluate(async () => {
+  const { theme, line, fonts } = await target.evaluate(async () => {
     await document.fonts.ready;
-    return [...document.fonts].map(font => font.status);
+    const root = document.documentElement;
+    return {
+      theme: root.dataset.theme,
+      line: getComputedStyle(root).getPropertyValue('--line'),
+      fonts: [...document.fonts].map(font => font.status),
+    };
   });
+  expect(theme, 'Captures must use Dark IDE').toBe('dark');
   expect(fonts, 'Bundled fonts must load before a capture').toEqual(['loaded', 'loaded']);
   const png = await target.screenshot({
     path: resolve(process.cwd(), 'docs', file),
-    animations: 'disabled', caret: 'hide', scale: 'css', mask,
-    // Matches --line in web/theme.css.
-    maskColor: 'oklch(31% 0.01 250)',
+    animations: 'disabled', caret: 'hide', scale: 'css', mask, maskColor: line,
   });
   expect(png.length).toBeLessThanOrEqual(limit);
 }
 
 async function capture(panel, name, options) {
+  // Moving a dialog before its first paint can leave some text a pixel off.
+  await panel.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   // Rounded corners, centering on a half pixel and part-pixel heights expose the page behind the dialog.
-  await panel.evaluate(element => {
+  const style = await panel.evaluate(element => {
+    const before = element.getAttribute('style');
     element.style.borderRadius = '0';
     element.style.margin = '0';
-    if (!element.matches('dialog')) return;
-    // Every modal reuses one dialog, so drop the height set by an earlier capture.
-    element.style.height = '';
-    element.style.height = Math.ceil(element.getBoundingClientRect().height) + 'px';
+    if (element.matches('dialog')) element.style.height = Math.ceil(element.getBoundingClientRect().height) + 'px';
+    return before;
   });
+  // A scrolling pane would cut off anything that does not fit. Allow for part-pixel edges.
+  await panel.scrollIntoViewIfNeeded();
+  await expect(panel, 'The whole panel must be in view').toBeInViewport({ ratio: 0.999 });
+  expect(await overflow(panel), 'The panel must not scroll').toBeLessThanOrEqual(0);
   const page = panel.page();
   await page.mouse.move(0, 0);
   await expect(page.locator('#toast')).toBeHidden();
   await save(panel, 'screenshots/' + name + '.png', options);
+  // Every modal reuses one dialog, so remove the capture styles before the next image.
+  await panel.evaluate((element, style) => {
+    if (style === null) element.removeAttribute('style');
+    else element.setAttribute('style', style);
+  }, style);
 }
+
+function overflow(locator) {
+  return locator.evaluate(element => element.scrollHeight - element.clientHeight);
+}
+
+const region = (page, name) => page.getByRole('region', { name, exact: true });
+const scenarioPane = page => page.locator('main > div').filter({ has: region(page, 'Scenario') });
+const codePane = page => page.locator('main > div').filter({ has: region(page, 'Test runs') });
+// The whole scenario pane holds more text than a dialog. The larger image measured 66,600 bytes.
+const paneLimit = 70000;
 
 for (const font of ['host-grotesk', 'atkinson-hyperlegible-mono']) {
   test(`capture is refused when ${font} has not loaded`, async ({ page }) => {
@@ -59,44 +84,59 @@ for (const font of ['host-grotesk', 'atkinson-hyperlegible-mono']) {
   });
 }
 
+test('capture is refused in Crisp Daylight', async ({ page }) => {
+  await page.getByRole('button', { name: 'Light theme', exact: true }).click();
+  await expect(save(page, 'studio.png')).rejects.toThrow('Dark IDE');
+});
+
 test('main workspace with the sample loaded', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 863 });
-  await expect(page.locator('#approve')).toBeEnabled();
-  await expect(page.locator('#total')).toHaveText('5');
-  await expect(page.locator('#workflow-list')).toHaveText('No saved workflows yet.');
-  // End the image between two buttons so neither is cut off.
-  await expect(page.locator('#compare')).toBeInViewport({ ratio: 1 });
-  await expect(page.locator('#replay')).not.toBeInViewport();
-  // The full workspace includes every pane and the highlighted code, so it needs more than one panel.
-  await save(page, 'studio.png', { limit: 220000 });
+  await page.setViewportSize({ width: 1440, height: 1040 });
+  await expect(region(page, 'Human approval gate').getByRole('button', { name: 'Approve test' })).toBeEnabled();
+  await expect(region(page, 'Saved workflows')).toContainText('No saved workflows yet.');
+  // Select the final assertion, which finds the bug in the sample form.
+  await page.getByRole('button', { name: 'Line 9 in spec' }).click();
+  await expect(region(page, /^Test steps/).locator('li[aria-current]')).toContainText('Has count “0”');
+  await expect(page.locator('#preview .active')).toContainText('toHaveCount(0)');
+  await page.locator('#preview').blur();
+  await page.mouse.move(0, 0);
+  for (const pane of [scenarioPane(page), codePane(page)]) expect(await overflow(pane)).toBeLessThanOrEqual(0);
+  // The full workspace includes every pane and the highlighted code. Measured at 222,000 bytes.
+  await save(page, 'studio.png', { limit: 230000 });
 });
 
 test('example scenario and steps', async ({ page }) => {
-  await page.locator('#example').click();
+  // End the image just below the pane's last control.
+  await page.setViewportSize({ width: 1280, height: 940 });
+  await page.getByRole('button', { name: 'Load example' }).click();
   await page.locator('#submit').click();
-  await expect(page.locator('#total')).toHaveText('5');
-  const panels = page.locator('.scenario');
-  // Fit the pane within the PNG budget.
-  await panels.evaluate(element => { element.style.zoom = '0.9'; });
-  await capture(panels, 'example');
+  const steps = region(page, /^Test steps/);
+  await expect(steps.getByRole('listitem')).toHaveCount(5);
+  // Each line label stays unavailable until the server has checked the plan.
+  await expect(steps.getByRole('button', { name: /^Lines? .+ in spec/ })).toHaveCount(5);
+  await capture(scenarioPane(page), 'example', { limit: paneLimit });
 });
 
 test('new test with a requirement and no steps', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 880 });
   await page.locator('#new').click();
   await page.locator('#submit').click();
+  await openScenario(page);
   await page.getByLabel('Test name').fill(plan.title);
   await page.getByLabel('Start URL').fill('/demo');
   const requirement = page.getByLabel(/^Requirement/);
   await requirement.fill('Show a validation message and keep the driver list empty.');
   await requirement.blur();
   await expect(page.locator('#total')).toHaveText('0');
-  await capture(page.locator('.scenario'), 'new-test');
+  await capture(scenarioPane(page), 'new-test', { limit: paneLimit });
 });
 
 test('recorder setup for the sample form', async ({ page }) => {
   await page.locator('#record').click();
   await expect(page.locator('#record-url')).toHaveValue('/demo');
-  await capture(page.getByRole('dialog'), 'record');
+  const dialog = page.getByRole('dialog');
+  await capture(dialog, 'record');
+  // Dialogs share one element, so a leftover style would change the next image.
+  await expect(dialog).not.toHaveAttribute('style');
 });
 
 test('import with a recording selected', async ({ page }) => {
@@ -106,8 +146,6 @@ test('import with a recording selected', async ({ page }) => {
 });
 
 test('editing the count assertion', async ({ page }) => {
-  // Show the whole form and its buttons without scrolling the dialog.
-  await page.setViewportSize(wide);
   await page.locator('[data-edit="4"]').click();
   const dialog = page.getByRole('dialog', { name: 'Edit step 5' });
   await expect(dialog.getByLabel('Value', { exact: true })).toHaveValue('0');
@@ -131,18 +169,10 @@ test('drift-lint waiver before approval', async ({ page }) => {
   await capture(page.getByRole('dialog'), 'drift-lint');
 });
 
-async function approve(page) {
-  await page.locator('#approve').click();
-  await page.locator('#reviewed').check();
-  await page.locator('#submit').click();
-  await expect(page.locator('#export')).toBeVisible();
-}
-
 test('approved test ready to export', async ({ page }) => {
-  await page.setViewportSize(wide);
   await approve(page);
   // Highlighted code on a dark background compresses less than the other panels.
-  await capture(page.locator('.output'), 'export', { limit: 80000 });
+  await capture(region(page, 'Human approval gate').locator('..'), 'export', { limit: 80000 });
 });
 
 async function listen(server, port = 0) {
@@ -223,7 +253,6 @@ test('saved project, knowledge base entry and workflow list', async ({ page }) =
   const studio = makeServer(':memory:');
   try {
     await page.goto(await listen(studio));
-    await page.setViewportSize(wide);
     await page.locator('#save-revision').click();
     await page.getByRole('button', { name: 'Create project' }).click();
     await expect(page.locator('#project-status')).toContainText('v1 · Saved');
@@ -255,7 +284,7 @@ test('saved project, knowledge base entry and workflow list', async ({ page }) =
     await capture(entry, 'save-workflow');
     await entry.getByRole('button', { name: 'Save workflow' }).click();
 
-    const workflows = page.getByRole('region', { name: 'Saved workflows' });
+    const workflows = region(page, 'Saved workflows');
     await expect(workflows).toContainText('Draft · v1');
     await expect(workflows).toContainText('Approved · Knowledge base v1');
     await expect(workflows.getByRole('button', { name: 'Save approved specs' })).toBeVisible();
@@ -302,7 +331,7 @@ test('confirmation and passing run of a local app', async ({ page }) => {
     await expect(report).toContainText('Local app · Passed · 1.0s', { timeout: 20000 });
     await expect(report).toContainText('Navigation · GET /demo · 200');
     await expect(report).not.toContainText('Loading');
-    await capture(report, 'local');
+    await capture(region(page, 'Test runs'), 'local');
   } finally {
     studio?.close();
     app.close();
@@ -311,12 +340,16 @@ test('confirmation and passing run of a local app', async ({ page }) => {
 
 async function openDashboardTab(page, name) {
   // The panels sit side by side from 1024px.
-  await page.setViewportSize({ width: 1040, height: 720 });
+  await page.setViewportSize({ width: 1040, height: 1040 });
   await page.goto('/dashboard');
-  await page.getByRole('tab', { name }).click();
+  const tab = page.getByRole('tab', { name });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await tab.blur();
   // Keep chart tooltips hidden when the panel scrolls into view.
   await page.mouse.move(0, 0);
-  return page.getByRole('tabpanel', { name });
+  // Include the tabs, so each image shows where Evals, Activity and Runs are.
+  return { view: page.getByRole('main'), panel: page.getByRole('tabpanel', { name }) };
 }
 
 test('Dashboard Evals for one plan', async ({ page }) => {
@@ -328,28 +361,27 @@ test('Dashboard Evals for one plan', async ({ page }) => {
     medianMs: 200, causes: failures ? { 'timed out': failures } : {},
   }));
   await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals } }));
-  const panel = await openDashboardTab(page, 'Evals');
+  const { view, panel } = await openDashboardTab(page, 'Evals');
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(planDigest);
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
-  // The charts and cause list hold more detail than a single dialog. Measured at 76,500 bytes.
-  await capture(panel, 'dashboard-evals', { limit: 80000 });
+  await expect(panel.getByRole('status', { name: 'Evaluation health' })).toContainText('Some evaluations missed pass@k');
+  // The tabs, verdict, charts and cause list hold more detail than a single dialog. Measured at 85,600 bytes.
+  await capture(view, 'dashboard-evals', { limit: 90000 });
 });
 
-test('Dashboard Activity for runs, repairs and proof', async ({ page }) => {
+test('Dashboard Activity for repairs and proof', async ({ page }) => {
   const created = '2026-12-22T10:00:00.000Z';
-  const run = { created, kind: 'demo', browser: 'chromium', passed: true };
   const proposal = { kind: 'repair', provider: 'mock', accepted: true, decision: 'added', count: 3 };
   await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
-    runs: [run, { ...run, passed: false, cause: 'timed out' },
-      { ...run, created: '2026-12-21T10:00:00.000Z', kind: 'local', browser: 'firefox' }],
+    runs: [],
     repairs: { total: 4, groups: [proposal,
       { ...proposal, accepted: false, decision: 'discarded', count: 1 }] },
     proofs: { total: 2, byVerdict: { passed: 1, cancelled: 1 },
       recent: [{ created, verdict: 'passed' }, { created: '2026-12-21T10:00:00.000Z', verdict: 'cancelled' }] },
   } }));
-  const panel = await openDashboardTab(page, 'Activity');
+  const { view, panel } = await openDashboardTab(page, 'Activity');
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(2);
-  await capture(panel, 'dashboard-activity');
+  await capture(view, 'dashboard-activity');
 });
 
 // Queue proposals last so later page loads cannot pick up a pending draft.

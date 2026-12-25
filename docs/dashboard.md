@@ -1,6 +1,8 @@
 # Dashboard
 
-Open **Dashboard** in the Studio header. The link opens a separate window with no
+Dashboard is read-only. It cannot approve, export or run tests.
+
+Open **Dashboard** in the Studio bar. The link opens a separate window with no
 opener, leaving the original editor and unsaved changes in place. **Workspace** in the
 bar loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
@@ -10,9 +12,10 @@ keys move between tabs. Radix keeps the selection in React state, so the URL sta
 `/dashboard` and a reload returns to Evals. The server matches the full request URL,
 including any query string.
 
-**Light theme** switches between Dark IDE and Crisp Daylight. Studio and Dashboard share the
-choice, and a change in one open window appears in the other. If browser storage is blocked,
-the choice lasts until the page closes.
+Dark IDE is the default. **Light theme** switches to Crisp Daylight. Studio and Dashboard remember
+the choice in the same browser and origin, and a change in one open window appears in the other.
+If browser storage is blocked, the choice lasts until the page closes. The desktop app starts with
+a fresh profile, so it returns to Dark IDE on the next launch.
 
 ## Connections
 
@@ -98,10 +101,11 @@ newer one stays. `GET /api/dashboard/evals` does not return `pull` today, so no 
 
 Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
-![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
+![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 
 ## Activity
 
+Activity covers Agent Repairs and Proof Packs. [Runs](#runs) covers execution history.
 Activity reads `GET /api/dashboard/activity` when you open the tab.
 
 Agent Repairs groups proposals by kind, provider, acceptance and decision.
@@ -111,11 +115,11 @@ as “Unspecified”.
 Proof Pack counts and recent verdicts cover only the newest `proofLimit` (10)
 bundles. Activity is read-only and offers no downloads or actions.
 
-![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
+![Activity showing three added and one discarded Agent Repair, and one passed and one cancelled Proof Pack](screenshots/dashboard-activity.png)
 
 ## Runs
 
-Runs reads the same `GET /api/dashboard/activity` response. It shows the latest 500
+Runs covers execution history. It reads the same `GET /api/dashboard/activity` response. It shows the latest 500
 recorded runs by UTC day, kind and browser, plus the five most frequent failure causes.
 Approval Inbox runs stay in memory and are not shown.
 
@@ -230,4 +234,4 @@ machine.
 
 The Windows and Linux workflow smoke test opens the packaged dashboard and
 checks the Dashboard and Runs headings and CSP. On a Mac, run `npm run package:mac`, launch the
-built app and open Dashboard from the header.
+built app and open Dashboard from the bar.
