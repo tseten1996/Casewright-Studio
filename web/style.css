@@ -598,7 +598,6 @@ pre {
 }
 #preview {
   min-height: 260px;
-  scroll-behavior: smooth;
 }
 /* Reach across the preview's own padding so the tint covers the full line. */
 .line {
@@ -1177,9 +1176,6 @@ dialog:not([open])::backdrop,
   #notes,
   #saved-requests::details-content {
     transition: none;
-  }
-  #preview {
-    scroll-behavior: auto;
   }
 }
 

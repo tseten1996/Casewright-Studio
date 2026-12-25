@@ -513,6 +513,7 @@ function showCode() {
     return line;
   }));
   markSelection();
+  revealSelection();
 }
 // Code and its line map come from one response, so they always change together.
 function setCode(source = '', lines: number[][] = []) {
@@ -548,6 +549,7 @@ function markSelection() {
   for (const number of stepLines[selectedIndex] ?? []) $('preview').children[number - 1]?.classList.add('active');
 }
 // Scroll the preview itself. scrollIntoView would also move the pane and the page.
+// Scroll instantly so an earlier animation cannot carry the preview past a newer selection.
 function revealSelection() {
   const line = $('preview').querySelector('.active');
   if (!line) return;
@@ -917,7 +919,6 @@ function changed() {
       const data = await api('/api/preview', { plan: plan() });
       if (current !== version) return;
       setCode(data.code, data.stepLines);
-      revealSelection();
       $('validation').textContent = 'Preview ready for review.';
       sync();
     } catch (e) {

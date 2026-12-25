@@ -158,6 +158,40 @@ test.describe('line mapping', () => {
     expect(await active(page)).toEqual([{ number: 6, text: expect.stringContaining('.click()') }]);
   });
 
+  test('a missing-assertion waiver reveals the lines of a late step', async ({ page }) => {
+    await open(page);
+    await load(page, { title: 'Long', url: '/demo', steps: [...Array(40).fill(click), scan] });
+    await page.getByRole('button', { name: 'Delete step 41' }).click();
+    await expectSelected(page, 40);
+    await page.locator('#approve').click();
+    await page.getByRole('checkbox', { name: /^Waive/ }).check();
+    await page.getByRole('textbox', { name: /^Waiver reason/ }).fill('Synthetic smoke test');
+    await page.locator('#reviewed').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#badge')).toHaveText('Approved');
+    await expect(page.locator('.line.active')).toBeInViewport({ ratio: 1 });
+  });
+
+  test('rapid selections with motion enabled end on the latest line', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await open(page);
+    await load(page, { title: 'Long', url: '/demo', steps: [...Array(40).fill(click), scan] });
+    const settled = await page.evaluate(async () => {
+      const buttons = document.querySelectorAll('#steps [data-select]');
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      buttons[40].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await wait(40);
+      buttons[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      // Longer than Chromium's smooth scroll, so an animation left running would finish.
+      await wait(1500);
+      const [view, line] = ['#preview', '.line.active'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect());
+      return { above: line.top < view.top, below: line.bottom > view.bottom };
+    });
+    await expectSelected(page, 1);
+    expect(settled).toEqual({ above: false, below: false });
+  });
+
   test('selection scrolls only the preview, and only when the line is out of view', async ({ page }) => {
     await open(page);
     await load(page, { title: 'Long', url: '/demo', steps: [...Array(40).fill(click), scan] });
