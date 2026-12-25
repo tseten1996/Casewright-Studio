@@ -1,6 +1,6 @@
 # Casewright Studio workflow
 
-Follow the bundled driver form from draft to saved test. Skip the agent and connected app steps if you’re working offline.
+The Playwright workflow is the verification half of the [local workbench](roadmap.md). Follow the bundled driver form from draft to saved test. Skip the agent and connected app steps if you’re working offline.
 
 1. **Start**. Choose **Load example** to test what happens when a driver submits a blank license number. For your own test, choose **Record actions**, **Import**, **New test** or **Draft with AI**. See [Start a test](tour.md#start-a-test), [recording](recording.md) and [model setup](model.md). **Start URL, login and requirement** opens the fields below the test name. Dark IDE is the default theme. **Light theme** in the bar switches to Crisp Daylight. Studio and Dashboard remember the choice in the same browser and origin. The desktop app starts with a fresh profile, so it returns to Dark IDE on the next launch.
 

@@ -1,6 +1,10 @@
 # Casewright Studio
 
-Turn a recorded browser workflow or a written requirement into a Playwright test. Edit the steps, check the expected outcome and export a TypeScript spec for your project.
+The local workbench for architecting and verifying agentic software.
+
+**Today:** Studio turns requirements and Playwright recordings into reviewed tests. Edit the steps, check the expected outcome, approve the test and export a TypeScript spec for your project.
+
+**Planned:** agentic blueprints and verified scaffolding. Neither is available yet. See the [roadmap](docs/roadmap.md).
 
 **Alpha · Single-user desktop workflow · Optional AI · MIT**
 

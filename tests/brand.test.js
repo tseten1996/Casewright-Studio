@@ -61,3 +61,22 @@ test('Studio, Dashboard and the favicon share the mark geometry', () => {
   assert.deepEqual(geometry('web/index.html'), paths);
   assert.deepEqual(geometry('dashboard/src/components/Logo.tsx'), paths);
 });
+
+test('the README, package description and roadmap share the positioning line', () => {
+  const line = 'The local workbench for architecting and verifying agentic software';
+  const { description } = JSON.parse(readFileSync('package.json', 'utf8'));
+  assert.ok(description.startsWith(line + '. Today '), 'package.json');
+  assert.doesNotMatch(description, /\n/);
+  for (const file of ['README.md', 'docs/roadmap.md']) {
+    assert.ok(readFileSync(file, 'utf8').includes(line), file);
+  }
+});
+
+test('the roadmap marks blueprints and scaffolding as planned, with human approval first', () => {
+  const sections = readFileSync('docs/roadmap.md', 'utf8').split(/^## /m);
+  for (const label of ['Planned: Agentic Blueprint', 'Planned: Verified scaffolding']) {
+    const section = sections.find(text => text.startsWith(label + '\n'));
+    assert.ok(section, label);
+    assert.match(section, /human approval comes first/i, label);
+  }
+});

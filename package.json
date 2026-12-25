@@ -1,7 +1,7 @@
 {
   "name": "casewright-studio",
   "version": "0.1.0",
-  "description": "A local workspace for turning QA requirements and Playwright recordings into reviewed tests.",
+  "description": "The local workbench for architecting and verifying agentic software. Today it turns QA requirements and Playwright recordings into reviewed tests.",
   "private": true,
   "license": "MIT",
   "type": "module",
