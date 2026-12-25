@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { checkSecret, sensitiveWorkflowValue } from './sensitive.js';
 
@@ -137,4 +138,47 @@ export function validateBlueprint(input: unknown): Blueprint {
   checkSecrets(result.data);
   checkReferences(result.data);
   return result.data;
+}
+
+const rules = {
+  'component/no-agent': 'Assign an agent to this component.',
+  'agent/no-seam': 'Add a seam that covers this agent.',
+  'tool/no-seam': 'Add a seam that covers this tool.',
+  'agent/unapproved-write': 'Add a human-approval guardrail to this agent, because it uses a write tool.',
+  'tool/unused': 'Give this tool to an agent or remove it.',
+  'skill/unused': 'Give this skill to an agent or remove it.',
+  'guardrail/unused': 'Apply this guardrail to an agent or remove it.',
+} as const;
+
+export type BlueprintRule = keyof typeof rules;
+export type BlueprintFinding = { id: string; rule: BlueprintRule; item: string; message: string };
+
+export function reviewBlueprint(input: unknown): BlueprintFinding[] {
+  const { components, agents, servers, skills, guardrails, seams } = validateBlueprint(input);
+  const tools = servers.flatMap(server => server.tools);
+  const covered = new Set(seams.map(seam => seam.covers));
+  const used = new Set(agents.flatMap(agent =>
+    [...agent.components, ...agent.tools, ...agent.skills, ...agent.guardrails]));
+  const writes = new Set(idsOf(tools.filter(tool => tool.effect === 'write')));
+  const approvals = new Set(idsOf(guardrails.filter(guardrail => guardrail.kind === 'human-approval')));
+
+  const report = (rule: BlueprintRule, items: { id: string }[]) =>
+    idsOf(items).map(item => ({ id: `${rule}@${item}`, rule, item, message: rules[rule] }));
+  const unused = ({ id }: { id: string }) => !used.has(id);
+  const uncovered = ({ id }: { id: string }) => !covered.has(id);
+  return [
+    ...report('component/no-agent', components.filter(unused)),
+    ...report('agent/no-seam', agents.filter(uncovered)),
+    ...report('tool/no-seam', tools.filter(uncovered)),
+    ...report('agent/unapproved-write', agents.filter(agent =>
+      agent.tools.some(tool => writes.has(tool)) && !agent.guardrails.some(rule => approvals.has(rule)))),
+    ...report('tool/unused', tools.filter(unused)),
+    ...report('skill/unused', skills.filter(unused)),
+    ...report('guardrail/unused', guardrails.filter(unused)),
+  ];
+}
+
+export function blueprintDigest(input: unknown): string {
+  // Validation rebuilds each object in schema order, so key order cannot change the digest.
+  return createHash('sha256').update(JSON.stringify(validateBlueprint(input))).digest('hex');
 }

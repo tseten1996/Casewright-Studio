@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateBlueprint, type Blueprint } from '../src/blueprint.js';
+import { blueprintDigest, reviewBlueprint, validateBlueprint, type Blueprint } from '../src/blueprint.js';
 import example from '../examples/blueprint.json' with { type: 'json' };
 
 // Loose so cases can build malformed documents.
@@ -228,4 +228,93 @@ test('rejected values and unknown field names never appear in errors', () => {
     (d: Draft) => { d.seams[0].covers = marker; },
     (d: Draft) => { d.title = marker + '\0'; },
   ]) assert.ok(!messageFrom(() => validateBlueprint(edited(edit))).includes(marker));
+});
+
+const findingIds = (draft: Draft) => reviewBlueprint(draft).map(finding => finding.id);
+
+test('the example has no coverage findings', () => {
+  assert.deepEqual(reviewBlueprint(example), []);
+});
+
+const gaps: [name: string, edit: (draft: Draft) => void, expected: string[]][] = [
+  ['a component has no agent', d => { d.agents[1].components = []; }, ['component/no-agent@driver-list']],
+  ['an agent has no seam', d => { d.seams.splice(0, 1); }, ['agent/no-seam@intake-agent']],
+  ['a tool has no seam', d => { d.seams.splice(3, 1); }, ['tool/no-seam@add-driver']],
+  ['a write tool has no approval guardrail', d => { d.guardrails[0].kind = 'scope'; }, ['agent/unapproved-write@intake-agent']],
+  ['the approval guardrail belongs to another agent', d => {
+    d.agents[1].guardrails.push(d.agents[0].guardrails.shift());
+  }, ['agent/unapproved-write@intake-agent']],
+  ['a tool is unused', d => { d.agents[1].tools = []; }, ['tool/unused@list-drivers']],
+  ['a skill is unused', d => { d.agents[0].skills = []; }, ['skill/unused@license-review']],
+  ['a guardrail is unused', d => { d.agents[1].guardrails.pop(); }, ['guardrail/unused@roster-read-only']],
+];
+
+for (const [name, edit, expected] of gaps)
+  test('review reports when ' + name, () => {
+    assert.deepEqual(findingIds(edited(edit)), expected);
+  });
+
+test('findings follow rule order, then document order', () => {
+  const draft = edited(d => {
+    d.agents = [{ ...d.agents[0], components: [], skills: [], guardrails: [] }];
+    d.seams = [];
+  });
+  assert.deepEqual(findingIds(draft), [
+    'component/no-agent@driver-form', 'component/no-agent@driver-list', 'component/no-agent@driver-intake',
+    'agent/no-seam@intake-agent',
+    'tool/no-seam@check-license', 'tool/no-seam@add-driver', 'tool/no-seam@list-drivers',
+    'agent/unapproved-write@intake-agent',
+    'tool/unused@list-drivers',
+    'skill/unused@license-review',
+    'guardrail/unused@approve-new-driver', 'guardrail/unused@require-license',
+    'guardrail/unused@synthetic-data-only', 'guardrail/unused@roster-read-only',
+  ]);
+});
+
+test('a finding names its rule, item and remedy', () => {
+  assert.deepEqual(reviewBlueprint(edited(d => { d.agents[0].skills = []; })), [{
+    id: 'skill/unused@license-review', rule: 'skill/unused', item: 'license-review',
+    message: 'Give this skill to an agent or remove it.',
+  }]);
+});
+
+test('review and digest reject an invalid blueprint', () => {
+  const draft = edited(d => { d.extra = true; });
+  for (const read of [reviewBlueprint, blueprintDigest]) assert.match(messageFrom(() => read(draft)), /unknown field/);
+});
+
+function reverseKeys(value: Draft): Draft {
+  if (Array.isArray(value)) return value.map(reverseKeys);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reverseKeys(item)]));
+}
+
+test('the digest survives a JSON round trip and ignores object key order', () => {
+  const digest = blueprintDigest(example);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.equal(blueprintDigest(JSON.parse(JSON.stringify(example, null, 2))), digest);
+  const reversed = reverseKeys(example);
+  assert.notEqual(JSON.stringify(reversed), JSON.stringify(example));
+  assert.equal(blueprintDigest(reversed), digest);
+});
+
+test('any semantic edit changes the digest', () => {
+  const edits: ((draft: Draft) => void)[] = [
+    ...prose.map(path => (d: Draft) => {
+      path.slice(0, -1).reduce((node, key) => node[key], d)[path.at(-1)] += ' more';
+    }),
+    d => { d.components[0].kind = 'service'; },
+    d => { d.servers[0].kind = 'existing'; },
+    d => { d.servers[0].tools[0].effect = 'write'; },
+    d => { d.servers[0].tools[0].inputs[0].type = 'number'; },
+    d => { d.servers[0].tools[0].inputs[0].id = 'license'; },
+    d => { d.guardrails[0].kind = 'scope'; },
+    d => { d.seams[0].kind = 'contract'; },
+    d => { d.seams[0].covers = 'roster-agent'; },
+    d => { d.seams[0].id = 'renamed'; },
+    d => { d.agents[0].guardrails.pop(); },
+    d => { d.agents.reverse(); },
+  ];
+  const digests = new Set([blueprintDigest(example), ...edits.map(edit => blueprintDigest(edited(edit)))]);
+  assert.equal(digests.size, edits.length + 1);
 });
