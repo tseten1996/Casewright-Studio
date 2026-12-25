@@ -144,6 +144,10 @@ let info,
   token = '',
   baselineToken: string | null = '', // null means the server lost a previous approval.
   code = '',
+  // One-based source lines for each step, from the response that supplied code.
+  stepLines: number[][] = [],
+  selected: Step,
+  selectedIndex = 0,
   version = 0,
   busy = false,
   timer,
@@ -493,6 +497,56 @@ function showCode() {
         '</span></span>',
     )
     .join('');
+  markSelection();
+}
+// Code and its line map come from one response, so they always change together.
+function setCode(source = '', lines: number[][] = []) {
+  code = source;
+  stepLines = lines;
+  for (const [i, button] of $('steps').querySelectorAll<HTMLElement>('[data-select]').entries()) {
+    const { label, ranges } = lineLabel(stepLines[i]);
+    button.textContent = label;
+    button.setAttribute('aria-label', label + (ranges ? ': ' + ranges : '') + ', for step ' + (i + 1));
+  }
+  if (code) showCode();
+}
+function lineLabel(lines: number[] = []) {
+  if (!lines.length) return { label: 'Line unavailable' };
+  const ranges: number[][] = [];
+  for (const line of lines) {
+    if (ranges.at(-1)?.at(-1) === line - 1) ranges.at(-1).push(line);
+    else ranges.push([line]);
+  }
+  const names = ranges.map(range => range.length > 1 ? range[0] + '-' + range.at(-1) : String(range[0]));
+  const more = lines.length - ranges[0].length;
+  return {
+    label: (ranges[0].length > 1 ? 'Lines ' : 'Line ') + names[0] + (more ? ' and ' + more + ' more' : '') + ' in spec',
+    ranges: more ? names.join(', ') : '',
+  };
+}
+function markSelection() {
+  for (const [i, row] of Array.from($('steps').children).entries()) {
+    if (steps[i] && i === selectedIndex) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+  }
+  for (const line of $('preview').querySelectorAll('.active')) line.classList.remove('active');
+  for (const number of stepLines[selectedIndex] ?? []) $('preview').children[number - 1]?.classList.add('active');
+}
+// Scroll the preview itself. scrollIntoView would also move the pane and the page.
+function revealSelection() {
+  const line = $('preview').querySelector('.active');
+  if (!line) return;
+  const view = $('preview').getBoundingClientRect(), { top, bottom } = line.getBoundingClientRect();
+  if (top >= view.top && bottom <= view.bottom) return;
+  $('preview').scrollTo({ top: $('preview').scrollTop + top - view.top - view.height / 3 });
+}
+function selectStep(row: Element) {
+  const index = Array.from($('steps').children).indexOf(row);
+  if (!steps[index]) return;
+  selected = steps[index];
+  selectedIndex = index;
+  markSelection();
+  revealSelection();
 }
 let missingAssertion = false;
 function syncApprovalButton() {
@@ -827,7 +881,7 @@ function changed() {
   const current = ++version;
   library.changed();
   missingAssertion = false;
-  code = '';
+  setCode();
   token = '';
   $('report').replaceChildren();
   $('comparison-actions').replaceChildren();
@@ -844,8 +898,8 @@ function changed() {
     try {
       const data = await api('/api/preview', { plan: plan() });
       if (current !== version) return;
-      code = data.code;
-      showCode();
+      setCode(data.code, data.stepLines);
+      revealSelection();
       $('validation').textContent = 'Preview ready for review.';
       sync();
     } catch (e) {
@@ -938,7 +992,7 @@ $('data-rows').onclick = event => {
 // deletions cannot change history, while preserving unchanged step identities.
 const undoStack = [], redoStack = [];
 function stepSnapshot() {
-  return { steps: steps.slice(), rows: rows.slice() };
+  return { steps: steps.slice(), rows: rows.slice(), selected };
 }
 
 function rememberEdit() {
@@ -951,10 +1005,12 @@ function restore(from, to) {
   if (!from.length) return;
   const undoing = from === undoStack;
   const moveFocus = from.length === 1 && document.activeElement === $(undoing ? 'undo' : 'redo');
+  const inSteps = $('steps').contains(document.activeElement);
   to.push(stepSnapshot());
-  ({ steps, rows } = from.pop());
+  ({ steps, rows, selected } = from.pop());
   renderSteps();
   if (moveFocus) $(undoing ? 'redo' : 'undo').focus();
+  if (inSteps) ($('steps').querySelector<HTMLElement>('[aria-current] [data-edit]') || $('add')).focus();
   toast(undoing ? 'Change undone' : 'Change redone');
 }
 
@@ -998,6 +1054,10 @@ function duplicateStep(index) {
 }
 
 function renderSteps() {
+  // A moved step keeps its identity. An edited or deleted one leaves its place to the nearest step.
+  const index = steps.indexOf(selected);
+  selectedIndex = index < 0 ? Math.max(0, Math.min(selectedIndex, steps.length - 1)) : index;
+  selected = steps[selectedIndex];
   renderRows();
   $('total').textContent = String(steps.length);
   $('steps').innerHTML =
@@ -1016,7 +1076,7 @@ function renderSteps() {
           '">' +
           icon(isCheck ? 'check' : 'cursor') +
           '</span>' +
-          '<span hidden id="edit-label-' + i + '">Edit step ' + (i + 1) + ':</span>' +
+          '<div class="step"><span hidden id="edit-label-' + i + '">Edit step ' + (i + 1) + ':</span>' +
           '<button class="desc plain" title="Edit step" data-edit="' + i +
           '" id="edit-' + i + '" aria-labelledby="edit-label-' + i + ' edit-' + i + '">' +
           escapeHTML(desc) +
@@ -1027,7 +1087,7 @@ function renderSteps() {
           (provenance ? '<small class="provenance">' + escapeHTML(
             `Recorded · ${provenance.environment} · ${actions[provenance.action]} · ${provenance.target} #${provenance.targetId} · Session ${provenance.sessionId}`
           ) + '</small>' : '') +
-          '</button>' +
+          '</button><button type="button" class="lines plain" data-select="' + i + '"></button></div>' +
           '<div class="controls">' +
           ['up', 'down', 'copy', 'trash']
             .map(
@@ -1053,6 +1113,7 @@ function renderSteps() {
       })
       .join('') || '<li><p>Record a workflow, add a step or draft from a requirement.</p></li>';
   $('add').disabled = steps.length >= maxSteps;
+  markSelection();
   changed();
 }
 // Text retained for the exit fade no longer belongs to the current plan.
@@ -1094,6 +1155,7 @@ function load(data: Plan, requirement = '', notes = [], keepProject = false) {
   undoStack.length = redoStack.length = 0;
   steps = structuredClone(data.steps);
   rows = structuredClone(data.rows ?? []);
+  selected = steps[0];
   renderSteps();
 }
 function example() {
@@ -1333,9 +1395,13 @@ function editStep(index: number) {
   update();
 }
 $('add').onclick = () => editStep(steps.length);
+$('steps').addEventListener('focusin', event => selectStep((event.target as HTMLElement).closest('li')));
 $('steps').onclick = (e) => {
-  const b = (e.target as HTMLElement).closest('button');
-  if (!b) return;
+  const target = e.target as HTMLElement;
+  // Some browsers do not focus a clicked button.
+  selectStep(target.closest('li'));
+  const b = target.closest('button');
+  if (!b || b.hasAttribute('data-select')) return;
   const [cmd, n] = Object.entries(b.dataset)[0],
     i = Number(n);
   if (cmd === 'edit') return editStep(i);
@@ -2128,11 +2194,8 @@ function reviewApproval(findings: LintFinding[], report?: GuardReport) {
       draftRecords.delete(proposal);
       returnFocus = $('export');
       baselineToken = token = data.token;
-      code = data.code;
-      if (missingAssertion) {
-        showCode();
-        $('validation').textContent = 'Approved with a missing assertion waiver.';
-      }
+      setCode(data.code, data.stepLines);
+      if (missingAssertion) $('validation').textContent = 'Approved with a missing assertion waiver.';
       sync();
       toast('Approved. Your Playwright test is ready to export.');
     },

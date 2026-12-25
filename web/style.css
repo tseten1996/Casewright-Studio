@@ -451,9 +451,25 @@ ol {
   padding: var(--space-1) var(--space-2);
   transition: background-color 120ms;
 }
-#steps li:hover,
-#steps li:focus-within {
+#steps li:hover {
   background: var(--deep);
+}
+#steps li[aria-current] {
+  background: var(--line);
+}
+.step {
+  flex: 1;
+  min-width: 0;
+}
+.step .desc {
+  width: 100%;
+}
+.step .lines {
+  min-height: 24px;
+  color: var(--ink-2);
+  font: var(--text-11) var(--mono);
+  text-align: left;
+  white-space: normal;
 }
 #steps .idx,
 #total,
@@ -509,6 +525,9 @@ ol {
 .controls button:where(:enabled):hover {
   background: var(--line);
 }
+[aria-current] > .controls button:where(:enabled):hover {
+  background: var(--line-2);
+}
 .controls button:disabled {
   opacity: 0.2;
 }
@@ -561,8 +580,13 @@ pre {
 }
 #preview {
   min-height: 260px;
+  scroll-behavior: smooth;
 }
+/* Reach across the preview's own padding so the tint covers the full line. */
 .line {
+  position: relative;
+  margin-inline: calc(-1 * var(--space-3));
+  padding-inline: var(--space-3);
   display: grid;
   grid-template-columns: 24px 1fr;
   gap: var(--space-3);
@@ -577,6 +601,19 @@ pre {
   text-align: right;
   user-select: none;
   color: var(--muted);
+}
+.line.active {
+  background: var(--line);
+}
+.active > .num {
+  color: var(--ink);
+  font-weight: 700;
+}
+/* Generated content stays out of copied text and the accessible name. */
+.active > .num::before {
+  content: '›' / '';
+  position: absolute;
+  left: var(--space-1);
 }
 .kw,
 .param {
@@ -1088,6 +1125,9 @@ dialog:not([open])::backdrop,
   #notes,
   #saved-requests::details-content {
     transition: none;
+  }
+  #preview {
+    scroll-behavior: auto;
   }
 }
 
