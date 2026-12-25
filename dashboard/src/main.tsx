@@ -1,36 +1,37 @@
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft } from 'lucide-react';
 import { Logo } from '@/components/Logo';
+import { ThemeToggle } from '@/components/ThemeToggle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EvalsTab } from '@/features/evals/EvalsTab';
 import { ConnectionsTab } from '@/features/connections/ConnectionsTab';
 import { ActivityTab } from '@/features/activity/ActivityTab';
+import { RunsTab } from '@/features/runs/RunsTab';
 
 const sections = [
-  { name: 'Connections', Panel: ConnectionsTab },
   { name: 'Evals', Panel: EvalsTab },
   { name: 'Activity', Panel: ActivityTab },
+  { name: 'Runs', Panel: RunsTab },
+  { name: 'Connections', Panel: ConnectionsTab },
 ];
-
-const frame = 'mx-auto max-w-312 px-3 sm:px-5 lg:px-8';
 
 function App() {
   return (
     <>
-      <header className="border-b">
-        <div className={`${frame} flex h-14 items-center justify-between gap-4`}>
-          <div className="flex items-center gap-2 text-base font-medium tracking-[-0.3px]">
-            <Logo />
-            <span>Casewright <span className="font-normal text-muted-foreground">Studio</span></span>
-          </div>
-          <a href="/" className="inline-flex items-center gap-2 text-sm font-medium underline decoration-input underline-offset-[3px] hover:text-primary">
-            <ArrowLeft size={16} aria-hidden /> Back to Studio
-          </a>
+      {/* Keep the bar in step with .bar and .views in web/style.css. */}
+      <header className="flex min-h-12 items-center gap-4 border-b bg-card px-4 py-1">
+        <h1 className="sr-only">Dashboard</h1>
+        <div className="flex items-center gap-2 font-medium whitespace-nowrap">
+          <Logo />
+          <span className="max-sm:sr-only">Casewright <span className="font-normal text-muted-foreground">Studio</span></span>
         </div>
+        <nav aria-label="Views" className="ml-auto flex items-center gap-3 text-sm font-medium">
+          <a href="/" className="py-1 text-accent-foreground hover:text-foreground">Workspace</a>
+          <span aria-current="page" className="rounded-md bg-accent px-2 py-1">Dashboard</span>
+        </nav>
+        <ThemeToggle />
       </header>
-      <main className={`${frame} py-4`}>
-        <h1 className="mb-3 text-2xl leading-tight font-medium tracking-[-0.5px]">Dashboard</h1>
-        <Tabs defaultValue="Connections" className="gap-4">
+      <main>
+        <Tabs defaultValue={sections[0].name} className="gap-0">
           <TabsList aria-label="Dashboard sections">
             {sections.map(({ name }) => <TabsTrigger key={name} value={name}>{name}</TabsTrigger>)}
           </TabsList>

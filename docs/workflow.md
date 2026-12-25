@@ -44,7 +44,7 @@ Follow the bundled driver form from draft to saved test. Skip the agent and conn
 
 **Monitor (read-only)**
 
-After approving the test, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the header. It opens a separate window and cannot approve, export or run anything. In **Evals**, filter by plan and compare **Pass@k** and **Flaky rate** with the failure-cause bars. Open **Activity** for daily runs, Agent Repairs and Proof Pack verdicts. **Back to Studio** opens a fresh view. Switch to the original window to resume unsaved edits.
+After approving the test, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the header. It opens a separate window and cannot approve, export or run anything. In **Evals**, filter by plan and compare **Pass@k** and **Flaky rate** with the failure causes. Open **Runs** for daily runs, and **Activity** for Agent Repairs and Proof Pack verdicts. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.
 
 ![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
 

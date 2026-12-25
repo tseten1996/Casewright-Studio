@@ -1,13 +1,18 @@
 # Dashboard
 
 Open **Dashboard** in the Studio header. The link opens a separate window with no
-opener, leaving the original editor and unsaved changes in place. **Back to Studio**
-loads a separate Studio view in the dashboard window. To resume an unsaved draft,
+opener, leaving the original editor and unsaved changes in place. **Workspace** in the
+bar loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
 
-Arrow keys move between tabs. Radix keeps the selection in React state, so the URL stays at `/dashboard`
-and a reload returns to Connections. The server matches the full request URL,
+Dashboard opens on **Evals**, followed by **Activity**, **Runs** and **Connections**. Arrow
+keys move between tabs. Radix keeps the selection in React state, so the URL stays at
+`/dashboard` and a reload returns to Evals. The server matches the full request URL,
 including any query string.
+
+**Light theme** switches between Dark IDE and Crisp Daylight. Studio and Dashboard share the
+choice, and a change in one open window appears in the other. If browser storage is blocked,
+the choice lasts until the page closes.
 
 ## Connections
 
@@ -39,18 +44,37 @@ Storage reports only “default location”, “custom file” or “in-memory�
 ## Evals
 
 Evals reads the latest 200 evaluations from `GET /api/dashboard/evals` and
-plots them oldest first. Choose a plan to filter all charts and cards locally.
+plots them oldest first. Choose a plan to filter the verdict, measures and charts locally.
 A short digest identifies each plan even when labels match or are missing.
 
+The verdict at the top uses only the evaluations in the selection. It applies no score or
+threshold:
+
+| Verdict | Condition |
+| --- | --- |
+| All evaluations met pass@k | Every evaluation met pass@k and none was flaky |
+| All evaluations met pass@k, with flaky results | Every evaluation met pass@k and at least one was flaky |
+| Some evaluations missed pass@k | At least one evaluation missed it |
+| No evaluation met pass@k | Every evaluation missed it |
+
+Below the verdict are the counts and the cause with the most failed attempts. A tie goes to
+the cause listed first in `knownCauses` in
+[metrics.ts](../dashboard/src/features/evals/metrics.ts). If no cause was recorded, the
+verdict says so.
+
 - Pass rate is the share of completed attempts that passed in one evaluation.
+  Hover over a point for the exact counts, such as 1 of 3. Its accessible name gives the same counts.
   **Pass@k** means at least one attempt passed out of up to k attempts.
-  The card shows the share of evaluations meeting that condition.
+  The measure shows the share of evaluations meeting that condition.
 - **Flaky** means the evaluation had both passing and failing attempts.
-  These evaluations also meet pass@k. The card covers the full selection.
+  These evaluations also meet pass@k. The measure covers the full selection.
   Each rolling point uses the current evaluation and up to nine preceding
   evaluations in the selection, dividing by the number available.
 - Median duration is the median of reported evaluation medians, excluding
-  missing durations. Failure bars stack failed attempt counts by cause.
+  missing durations.
+- Failure causes lists active causes by failed attempts, then mutes the causes with none.
+  The bars stack the same counts over time. A cause Dashboard does not know appears as
+  plain text with a neutral color.
 
 Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
@@ -58,9 +82,7 @@ Run Evaluate in Studio after approving the plan. Reopen Evals to refresh.
 
 ## Activity
 
-Activity reads `GET /api/dashboard/activity` when you open the tab. Runs shows
-the latest 500 recorded runs by UTC day, kind and browser, plus the five most
-frequent failure causes. Approval Inbox runs stay in memory and are not shown.
+Activity reads `GET /api/dashboard/activity` when you open the tab.
 
 Agent Repairs groups proposals by kind, provider, acceptance and decision.
 The accepted flag is separate from the decision. A missing decision appears
@@ -70,6 +92,12 @@ Proof Pack counts and recent verdicts cover only the newest `proofLimit` (10)
 bundles. Activity is read-only and offers no downloads or actions.
 
 ![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
+
+## Runs
+
+Runs reads the same `GET /api/dashboard/activity` response. It shows the latest 500
+recorded runs by UTC day, kind and browser, plus the five most frequent failure causes.
+Approval Inbox runs stay in memory and are not shown.
 
 ## Metrics store
 
@@ -100,8 +128,8 @@ Existing workflow counters stay separate.
 Run `npm ci` and `npm run build`. The dashboard has its own TypeScript project,
 checked by `npm run typecheck`. esbuild bundles React, the shadcn/ui tabs and
 cards, and the Recharts helpers into a single production module. Tailwind v4
-compiles local styles to CSS. The HTML references only these two same-origin
-files.
+compiles local styles to CSS. The HTML references these two files, the shared
+`/theme.js` and `/theme.css`, and the favicon, all from the same origin.
 
 Studio serves two bundled Latin variable fonts from its own loopback server, so
 neither page downloads fonts from the internet:
@@ -130,12 +158,14 @@ The chart wrapper omits the dynamic style element. Pass a static color token fro
 | `--chart-1` | Passed |
 | `--chart-2` | Machine readings, such as the flaky rate |
 | `--chart-5` | Failed |
-| `--chart-cause-1` to `--chart-cause-5` | Known failure causes, from light to dark |
+| `--chart-cause-1` to `--chart-cause-5` | Known failure causes, from light to dark in each theme |
 | `--color-primary` | Decisions made by a person |
 | `--color-muted-foreground` | Unknown causes and cancelled proofs |
+| `--color-input` | Causes Dashboard does not recognize |
 
-The colors come from `web/theme.css`, which Studio shares. Dashboard does not load
-`web/theme.js`, so it always uses the dark theme.
+The colors come from `web/theme.css`, which Studio shares. `web/theme.js` runs before the
+styles and applies the saved theme. Keep chart colors as CSS variables so that an open chart
+follows a theme change.
 Show a text label or count beside each color.
 
 Avoid scroll-lock components that inject styles. The browser test checks for

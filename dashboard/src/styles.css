@@ -16,18 +16,25 @@
   font-display: swap;
 }
 
-/* The variables below come from web/theme.css, which index.html loads first. */
+/* The variables below come from web/theme.css, which index.html loads before this file. */
 :root {
   /* Passed, machine readings and failed. */
   --chart-1: var(--ok);
   --chart-2: var(--cool);
   --chart-5: var(--bad);
-  /* Failure causes step down in lightness. Each is at least 3:1 on a panel. */
+  /* Failure causes step down in lightness. Each is at least 3:1 on a panel in its theme. */
   --chart-cause-1: oklch(90% 0.05 25);
   --chart-cause-2: oklch(81% 0.1 25);
   --chart-cause-3: oklch(72% 0.16 25);
   --chart-cause-4: oklch(63% 0.19 25);
   --chart-cause-5: oklch(54% 0.18 25);
+}
+:root[data-theme='light'] {
+  --chart-cause-1: oklch(64% 0.17 25);
+  --chart-cause-2: oklch(56% 0.18 25);
+  --chart-cause-3: oklch(47% 0.16 25);
+  --chart-cause-4: oklch(38% 0.13 25);
+  --chart-cause-5: oklch(28% 0.09 25);
 }
 
 @theme {
