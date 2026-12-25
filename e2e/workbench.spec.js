@@ -274,6 +274,51 @@ test.describe('touch', () => {
       }
     });
   }
+
+  /** Resize, wait for touch emulation to settle, then open or collapse the rail. */
+  const layout = async (page, width, expanded) => {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => [innerWidth, matchMedia('(pointer: coarse)').matches]))
+      .toEqual([width, true]);
+    // Crossing 800px moves the rail in the next frame, so read its state after that.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    if (await railToggle(page).getAttribute('aria-expanded') !== expanded) await railToggle(page).click();
+    await expect(railToggle(page)).toHaveAttribute('aria-expanded', expanded);
+  };
+
+  test('step descriptions stay readable at every pane width', async ({ page }) => {
+    await open(page);
+    for (const expanded of ['true', 'false']) for (const width of [320, 375, 799, 800, 850, 900, 1024, 1180, 1440]) {
+      await layout(page, width, expanded);
+      const label = `${width}px, rail expanded: ${expanded}`;
+      for (const edit of await page.locator('#steps .desc').all())
+        expect((await box(edit)).width, label).toBeGreaterThanOrEqual(150);
+      // The description starts beside its icon, and the controls take at most one more row.
+      const [mark, desc, row] = await Promise.all(['.mark', '.desc', 'li'].map(part =>
+        box(page.locator(part === 'li' ? '#steps li' : `#steps ${part}`).first())));
+      expect(desc.left, label).toBeGreaterThanOrEqual(mark.right);
+      expect(row.bottom - row.top, label).toBeLessThanOrEqual(110);
+      expect(await undersized(page, 44), label).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), label).toBe(width);
+    }
+    await layout(page, 800, 'true');
+    await page.locator('[data-edit="1"]').click();
+    await expect(page.locator('#dialog')).toBeVisible();
+  });
+
+  test('the collapsed rail keeps 44px targets', async ({ page }) => {
+    await open(page);
+    for (const width of [320, 375, 799, 800, 900, 1024, 1440]) {
+      await layout(page, width, 'false');
+      const buttons = await page.locator('.rail-nav button').all();
+      expect(buttons).toHaveLength(5);
+      for (const target of [railToggle(page), ...buttons]) {
+        const { left, right, top, bottom } = await box(target);
+        expect(Math.min(right - left, bottom - top), String(width)).toBeGreaterThanOrEqual(44);
+        expect(right, String(width)).toBeLessThanOrEqual((await box(page.locator('.rail'))).right);
+      }
+    }
+  });
 });
 
 test('text, controls and focus keep their contrast in both themes', async ({ page }) => {

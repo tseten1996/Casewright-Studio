@@ -97,6 +97,10 @@ button,
   align-items: center;
   gap: var(--space-2);
 }
+/* Step rows adapt to the pane, whose width also depends on the rail. */
+.steps {
+  container-type: inline-size;
+}
 .steps > .row {
   flex-wrap: wrap;
 }
@@ -344,6 +348,12 @@ main {
 }
 .rail:has(#rail-toggle[aria-expanded='false']) {
   width: 48px;
+}
+/* One touch target, the padding on both sides and the hairline. */
+@media (pointer: coarse) {
+  .rail:has(#rail-toggle[aria-expanded='false']) {
+    width: calc(var(--size-lg) + 2 * var(--space-2) + 1px);
+  }
 }
 #rail-toggle[aria-expanded='false'] ~ .rail-nav button {
   flex-direction: column;
@@ -1327,22 +1337,45 @@ dialog:not([open])::backdrop,
     min-height: var(--size-sm);
   }
 }
+/* Give the width to the buttons, so all five reach 44px beside the toggle at 320px. */
+@media (pointer: coarse) and (width < 800px) {
+  .rail > #rail-toggle[aria-expanded='false'] {
+    padding-inline: var(--space-2);
+  }
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav {
+    padding-inline: 0;
+  }
+}
 /* Four touch targets would squeeze the description, so they share the second row with the line label. */
-@media (pointer: coarse) and (max-width: 550px) {
-  #steps li {
-    flex-wrap: wrap;
-    row-gap: 0;
+@media (pointer: coarse) {
+  @container (width <= 520px) {
+    #steps li {
+      flex-wrap: wrap;
+      gap: 0 var(--space-2);
+    }
+    #steps .idx {
+      display: none;
+    }
+    .step {
+      display: contents;
+    }
+    .step .desc {
+      flex: 1 1 calc(100% - var(--space-6));
+    }
+    .step .lines {
+      flex: 1;
+      min-width: 0;
+      justify-content: flex-start;
+      padding-left: var(--space-6);
+    }
   }
-  .step {
-    display: contents;
-  }
-  .step .desc {
-    flex: 1 1 calc(100% - var(--space-6));
-  }
-  .step .lines {
-    flex: 1;
-    min-width: 0;
-    justify-content: flex-start;
-    padding-left: var(--space-6);
+  /* Just enough for the line label to fit two lines. The buttons pad their own icons. */
+  @container (width <= 280px) {
+    .step .lines {
+      padding-left: 0;
+    }
+    #steps .controls {
+      margin-left: calc(-1 * var(--space-2));
+    }
   }
 }
