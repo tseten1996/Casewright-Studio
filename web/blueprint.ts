@@ -323,10 +323,11 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
   }
 
   /** Opens a complete blueprint as a clean draft, or leaves the current one alone if the server rejects it. */
-  async function open(input: unknown) {
-    const current = version;
-    const reply: Review = await api('/api/blueprint/review', { blueprint: input });
-    if (current !== version) return;
+  async function open(read: () => unknown) {
+    const current = version, inDialog = $('dialog').open;
+    const reply: Review = await api('/api/blueprint/review', { blueprint: await read() });
+    // Never replace a draft that was edited, or is being edited, during the wait.
+    if (current !== version || $('dialog').open !== inDialog) return;
     version++;
     review = reply;
     draft = reply.blueprint;
@@ -415,11 +416,11 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
       } catch {
         throw new Error('Could not read blueprint JSON.');
       }
-      await open(data);
+      await open(() => data);
     });
 
   $('blueprint-example').onclick = () => {
-    const load = async () => open(await api('/blueprint-sample.json'));
+    const load = () => open(() => api('/blueprint-sample.json'));
     if (dirty()) dialog('Load the example blueprint?', '<p>This replaces the current blueprint.</p>' + discard, 'Continue', load);
     else load().catch(error => toast(error.message));
   };

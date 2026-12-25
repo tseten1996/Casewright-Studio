@@ -279,6 +279,39 @@ test('unsaved edits need confirmation before they are replaced or the page close
   expect(await guarded()).toBe(false);
 });
 
+for (const path of ['blueprint-sample.json', 'api/blueprint/review']) for (const first of ['edit', 'reply']) {
+  test(`a delayed example keeps the open edit when ${path} is held and the ${first} lands first`, async ({ page }) => {
+    await openView(page);
+    const mine = structuredClone(example);
+    mine.components[0].name = 'My own form';
+    await importBlueprint(page, mine);
+    await expect(button(page, 'Approve blueprint')).toBeEnabled();
+    const { promise: held, resolve: release } = Promise.withResolvers();
+    await page.route('**/' + path, async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    const requested = page.waitForRequest('**/' + path);
+    await button(page, 'Load example').click();
+    await requested;
+    await button(page, 'Edit title and target').click();
+    await field(page, 'Title').fill('Keep my edit');
+    const reply = async () => {
+      const response = page.waitForResponse('**/' + path);
+      release(undefined);
+      await response;
+      // Leave time for a stale reply to replace the draft.
+      await page.waitForTimeout(300);
+    };
+    if (first === 'reply') await reply();
+    await page.locator('#submit').click();
+    if (first === 'edit') await reply();
+    await expect(page.locator('#blueprint-status')).toHaveText('Keep my edit · Unsaved changes');
+    await expect(page.locator('#blueprint-mapping')).toContainText('My own form');
+    expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+  });
+}
+
 test('switching views preserves the test, its undo history and its approval', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete step 1' }).click();
   await approve(page);
