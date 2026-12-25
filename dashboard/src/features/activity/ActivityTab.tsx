@@ -1,25 +1,15 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardTitle } from '@/components/ui/card';
-import { ChartKey } from '@/components/ui/chart';
 import { Skeleton } from '@/components/ui/skeleton';
-import { getJson } from '@/lib/api';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { CausesChart, ProofVerdictChart, RepairOutcomeChart, RunsChart } from './charts';
-import { bucketByDay, topCauses, type Run } from './metrics';
+import { ProofVerdictChart, RepairOutcomeChart } from './charts';
+import { useActivity, type Activity } from './useActivity';
 
-type Activity = {
-  runs: Run[];
-  repairs: { total: number; groups: {
-    kind: string; provider: string; accepted: boolean; decision: string | null; count: number;
-  }[] };
-  proofs: { total: number; byVerdict: Record<string, number>; recent: { created: string; verdict: string }[] };
-};
+export const mono = 'font-mono tabular-nums';
 
-const mono = 'font-mono tabular-nums';
-
-function Section({ title, total, children }: { title: string; total: number; children: ReactNode }) {
+export function Section({ title, total, children }: { title: string; total: number; children: ReactNode }) {
   return <Card className="min-w-0 px-4">
     <div className="flex items-center gap-2">
       <CardTitle><h2>{title}</h2></CardTitle>
@@ -29,11 +19,11 @@ function Section({ title, total, children }: { title: string; total: number; chi
   </Card>;
 }
 
-function Empty({ children }: { children: ReactNode }) {
+export function Empty({ children }: { children: ReactNode }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
 }
 
-function Breakdown({ title, headers, rows }: { title: string; headers: string[]; rows: ReactNode[][] }) {
+export function Breakdown({ title, headers, rows }: { title: string; headers: string[]; rows: ReactNode[][] }) {
   return <Table aria-label={title}>
     <TableHeader><TableRow>
       {headers.map((header, j) => <TableHead key={header} className={typeof rows[0]?.[j] === 'number' ? 'text-right' : undefined}>{header}</TableHead>)}
@@ -42,34 +32,6 @@ function Breakdown({ title, headers, rows }: { title: string; headers: string[];
       {row.map((value, j) => <TableCell key={headers[j]} className={typeof value === 'number' ? `text-right ${mono}` : undefined}>{value}</TableCell>)}
     </TableRow>)}</TableBody>
   </Table>;
-}
-
-function Runs({ runs }: { runs: Run[] }) {
-  const passes = runs.filter(run => run.passed).length;
-  const causes = topCauses(runs, 5);
-  const groups = new Map<string, { kind: string; browser: string; passed: number; failed: number }>();
-  for (const { kind, browser = 'Unspecified', passed } of runs) {
-    const key = JSON.stringify([kind, browser]);
-    const group = groups.get(key) ?? { kind, browser, passed: 0, failed: 0 };
-    group[passed ? 'passed' : 'failed']++;
-    groups.set(key, group);
-  }
-  return <div className="-mx-4 -mb-4 grid grid-cols-1 divide-y border-t lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
-    <div className="p-4">
-      <h3 className="text-sm font-medium">Daily runs (UTC)</h3>
-      <div className="mt-1 mb-2 flex gap-4 text-xs">
-        <ChartKey color="var(--chart-1)">Passed <span className={mono}>{passes}</span></ChartKey>
-        <ChartKey color="var(--chart-5)">Failed <span className={mono}>{runs.length - passes}</span></ChartKey>
-      </div>
-      <RunsChart days={bucketByDay(runs)} />
-    </div>
-    <div className="p-4">
-      <h3 className="mb-2 text-sm font-medium">Top failure causes</h3>
-      {causes.length ? <CausesChart data={causes} /> : <Empty>No failures recorded.</Empty>}
-    </div>
-    <Breakdown title="Runs by kind and browser" headers={['Kind', 'Browser', 'Passed', 'Failed']}
-      rows={[...groups.values()].map(group => [group.kind, group.browser, group.passed, group.failed])} />
-  </div>;
 }
 
 function Repairs({ repairs }: { repairs: Activity['repairs'] }) {
@@ -102,31 +64,19 @@ function Proofs({ proofs }: { proofs: Activity['proofs'] }) {
 }
 
 export function ActivityTab() {
-  const [data, setData] = useState<Activity | 'error' | null>(null);
-  useEffect(() => {
-    let active = true;
-    getJson('/api/dashboard/activity').then(result => {
-      if (active) setData(result as Activity);
-    }).catch(() => { if (active) setData('error'); });
-    return () => { active = false; };
-  }, []);
-
+  const data = useActivity();
   if (!data) return <Skeleton role="status" aria-label="Loading activity" className="h-64" />;
   if (data === 'error') return (
     <Alert variant="destructive"><AlertDescription>Could not load activity.</AlertDescription></Alert>
   );
-  const { runs, repairs, proofs } = data;
-  return <div className="grid grid-cols-1 gap-4">
-    <Section title="Runs" total={runs.length}>
-      {runs.length ? <Runs runs={runs} /> : <Empty>No runs recorded yet.</Empty>}
+  const { repairs, proofs } = data;
+  // The 1px gap shows the border color as the divider in either direction.
+  return <div className="grid grid-cols-1 gap-px border-b bg-border lg:grid-cols-2">
+    <Section title="Agent Repairs" total={repairs.total}>
+      {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
     </Section>
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <Section title="Agent Repairs" total={repairs.total}>
-        {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
-      </Section>
-      <Section title="Proof Packs" total={proofs.total}>
-        {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
-      </Section>
-    </div>
+    <Section title="Proof Packs" total={proofs.total}>
+      {proofs.total ? <Proofs proofs={proofs} /> : <Empty>No retained Proof Packs.</Empty>}
+    </Section>
   </div>;
 }

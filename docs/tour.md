@@ -102,9 +102,9 @@ In **Evals**, select a plan. Here, four of five evaluations met **Pass@k**, but 
 
 ![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
 
-Open **Activity** to compare runs per day, review Agent Repairs and check recent Proof Pack verdicts.
+Open **Runs** to compare runs per day. Open **Activity** to review Agent Repairs and check recent Proof Pack verdicts.
 
-Choose **Back to Studio** for a fresh Studio view, or switch to the original window to continue with your unsaved changes.
+Choose **Workspace** for a fresh Studio view, or switch to the original window to continue with your unsaved changes.
 
 ## Revisit saved work
 

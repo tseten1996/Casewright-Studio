@@ -332,7 +332,7 @@ test('Dashboard Evals for one plan', async ({ page }) => {
   await panel.getByRole('combobox', { name: 'Plan' }).selectOption(planDigest);
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(3);
   // The side-by-side charts hold more detail than a single dialog.
-  await capture(panel, 'dashboard-evals', { limit: 70000 });
+  await capture(panel, 'dashboard-evals', { limit: 80000 });
 });
 
 test('Dashboard Activity for runs, repairs and proof', async ({ page }) => {
@@ -348,7 +348,7 @@ test('Dashboard Activity for runs, repairs and proof', async ({ page }) => {
       recent: [{ created, verdict: 'passed' }, { created: '2026-12-21T10:00:00.000Z', verdict: 'cancelled' }] },
   } }));
   const panel = await openDashboardTab(page, 'Activity');
-  await expect(panel.locator('svg.recharts-surface')).toHaveCount(4);
+  await expect(panel.locator('svg.recharts-surface')).toHaveCount(2);
   await capture(panel, 'dashboard-activity');
 });
 

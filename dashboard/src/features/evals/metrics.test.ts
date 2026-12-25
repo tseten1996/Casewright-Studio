@@ -29,3 +29,38 @@ test('plan groups preserve order and separate identical labels by digest', () =>
     ['a', [first, last]], ['b', [second]],
   ]);
 });
+
+const row = (passAtK: boolean, flaky: boolean, causes: Record<string, number> = {}) => ({ passAtK, flaky, causes });
+
+test('health has no verdict without evaluations', () => {
+  assert.equal(metrics.evalHealth([]), null);
+});
+
+test('health separates a clean pass from a pass with flaky evaluations', () => {
+  assert.deepEqual(metrics.evalHealth([row(true, false), row(true, false)]),
+    { status: 'passed', met: 2, flaky: 0, total: 2, topCause: undefined });
+  assert.deepEqual(metrics.evalHealth([row(true, false), row(true, true, { 'timed out': 1 })]),
+    { status: 'flaky', met: 2, flaky: 1, total: 2, topCause: { cause: 'timed out', count: 1 } });
+});
+
+test('health reports misses and counts failed attempts, not evaluations, by cause', () => {
+  const rows = [row(true, true, { 'timed out': 1 }), row(false, false, { unknown: 3 }), row(true, true, { 'timed out': 1 })];
+  assert.deepEqual(metrics.evalHealth(rows),
+    { status: 'missed', met: 2, flaky: 2, total: 3, topCause: { cause: 'unknown', count: 3 } });
+});
+
+test('health names no cause when none is recorded', () => {
+  assert.equal(metrics.evalHealth([row(false, false)])?.topCause, undefined);
+  assert.equal(metrics.evalHealth([row(false, false, { unknown: 0 })])?.topCause, undefined);
+});
+
+test('tied causes keep the existing order, with unexpected names after known ones', () => {
+  const health = metrics.evalHealth([row(false, false, { '<b>new</b>': 2, 'timed out': 2, 'target not found': 2 })]);
+  assert.deepEqual(health?.topCause, { cause: 'target not found', count: 2 });
+});
+
+test('cause totals include unexpected names, even those of object members', () => {
+  const totals = metrics.causeTotals([row(false, false, { constructor: 4 }), row(false, false, { unknown: 1 })]);
+  assert.deepEqual(totals.map(({ cause }) => cause), [...metrics.knownCauses, 'constructor']);
+  assert.deepEqual(totals.filter(({ count }) => count), [{ cause: 'unknown', count: 1 }, { cause: 'constructor', count: 4 }]);
+});

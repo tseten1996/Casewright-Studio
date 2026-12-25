@@ -35,3 +35,31 @@ export type Evaluation = {
 };
 
 export const percent = (rate: number) => Math.round(rate * 100) + '%';
+
+export const knownCauses = ['target not unique', 'target not found', 'assertion did not match', 'timed out', 'blocked network request', 'unknown'];
+
+/** Failed attempts by cause: known causes in their fixed order, then any other name the API returns. */
+export function causeTotals(evals: Pick<Evaluation, 'causes'>[]) {
+  const counts = new Map(knownCauses.map(cause => [cause, 0]));
+  for (const { causes } of evals)
+    for (const [cause, count] of Object.entries(causes)) counts.set(cause, (counts.get(cause) ?? 0) + count);
+  return [...counts].map(([cause, count]) => ({ cause, count }));
+}
+
+/** Active causes from most to least frequent. The sort is stable, so ties keep the causeTotals order. */
+export function activeCauses(evals: Pick<Evaluation, 'causes'>[]) {
+  return causeTotals(evals).filter(({ count }) => count > 0).sort((a, b) => b.count - a.count);
+}
+
+function healthStatus(met: number, flaky: number, total: number) {
+  if (met < total) return 'missed';
+  return flaky ? 'flaky' : 'passed';
+}
+
+export function evalHealth(evals: Pick<Evaluation, 'passAtK' | 'flaky' | 'causes'>[]) {
+  if (!evals.length) return null;
+  const total = evals.length;
+  const met = evals.filter(row => row.passAtK).length;
+  const flaky = evals.filter(row => row.flaky).length;
+  return { status: healthStatus(met, flaky, total), met, flaky, total, topCause: activeCauses(evals).at(0) } as const;
+}

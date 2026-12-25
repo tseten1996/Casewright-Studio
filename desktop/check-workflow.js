@@ -41,7 +41,7 @@ try {
   });
   await dashboard.goto(origin + '/dashboard');
   await expect(dashboard.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
-  await dashboard.getByRole('tab', { name: 'Activity' }).click();
+  await dashboard.getByRole('tab', { name: 'Runs' }).click();
   await expect(dashboard.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible();
   expect(await dashboard.evaluate(() => window['violations'])).toEqual([]);
 } finally {

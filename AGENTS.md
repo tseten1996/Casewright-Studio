@@ -57,8 +57,7 @@ default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; 
 ## Interface rules
 
 Match the existing interface. Reuse its variables, classes and components before adding
-new ones. The syntax tokens below and the Dashboard layout and theme toggle are targets of the
-workbench redesign that have not landed yet.
+new ones. The syntax tokens below are a target of the workbench redesign that has not landed yet.
 
 - **Tokens:** `web/theme.css` holds the color tokens for both frontends. Give every token a
   value in both themes. `dashboard/src/styles.css` maps them to its `--color-*` theme names.

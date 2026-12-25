@@ -84,12 +84,12 @@ test.describe('themes', () => {
     await expect(html(other)).toHaveAttribute('data-theme', 'light');
   });
 
-  test('Dashboard stays dark after a daylight choice', async ({ page }) => {
+  test('Dashboard follows a daylight choice', async ({ page }) => {
     await open(page);
     await themeToggle(page).click();
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
-    await expect(page.locator('body')).toHaveCSS('background-color', dark);
+    await expect(page.locator('body')).toHaveCSS('background-color', light);
   });
 });
 

@@ -38,8 +38,8 @@ export function ConnectionsTab() {
   );
 
   return (
-    <Card className="py-0">
-      <Table aria-label="Connections">
+    <Card className="border-b py-0">
+      <Table aria-label="Connections" className="[&_:is(th,td):first-child]:pl-4 [&_:is(th,td):last-child]:pr-4">
         <TableHeader>
           <TableRow>
             {['Name', 'Status', 'Reason', 'Setup'].map(title => <TableHead key={title}>{title}</TableHead>)}

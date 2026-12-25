@@ -34,6 +34,5 @@ test('pages load the theme before their other stylesheets', () => {
   const assets = file => Array.from(readFileSync(file, 'utf8')
     .matchAll(/(?:href|src)="(\/[\w/]+\.(?:css|js))"/g), match => match[1]);
   assert.deepEqual(assets('web/index.html'), ['/theme.js', '/theme.css', '/style.css', '/app.js']);
-  // Dashboard stays dark until it has its own theme control.
-  assert.deepEqual(assets('dashboard/index.html'), ['/theme.css', '/dashboard/app.css', '/dashboard/app.js']);
+  assert.deepEqual(assets('dashboard/index.html'), ['/theme.js', '/theme.css', '/dashboard/app.css', '/dashboard/app.js']);
 });
