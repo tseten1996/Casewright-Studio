@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test, expect, firefox, webkit } from '@playwright/test';
 import { EventEmitter, once } from 'node:events';
 import { makeServer } from '../src/server.js';
-import { openMoreRuns, openScenario } from './helpers.js';
+import { openMoreRuns, openScenario, sameFrameBoxes } from './helpers.js';
 import { mkdir, mkdtemp, readdir, realpath, rm, readFile, writeFile, unlink } from 'node:fs/promises';
 
 async function approve(page) {
@@ -884,9 +884,8 @@ test('the request form ends the scenario pane', async ({ page }) => {
   await expect(page.locator('.line').first()).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 800 });
-    const form = await page.locator('#request-form').boundingBox();
-    const pane = await page.locator('.scenario').boundingBox();
-    const steps = await page.locator('.steps').boundingBox();
+    const [form, pane, steps] = await sameFrameBoxes(page,
+      ['#request-form', '.scenario', '.steps'].map(selector => page.locator(selector)));
     expect(form.x).toBe(pane.x);
     expect(form.width).toBeCloseTo(pane.width, 0);
     expect(form.y).toBeCloseTo(steps.y + steps.height, 0);

@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
-import { approve, contrast } from './helpers.js';
+import { approve, contrast, sameFrameBoxes } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
 
@@ -402,11 +402,8 @@ test.describe('approval gate and Test Runs', () => {
     await open(page);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const [pane, editor, bar, runs] = await Promise.all(
-        [page.locator('.code'), page.locator('.editor'), gate(page), dock(page)].map(locator => locator.evaluate(element => {
-          const { left, right, top, bottom } = element.getBoundingClientRect();
-          return { left, right, top, bottom };
-        })));
+      const [pane, editor, bar, runs] = await sameFrameBoxes(page,
+        [page.locator('.code'), page.locator('.editor'), gate(page), dock(page)]);
       // The pane keeps one hairline on its leading edge.
       expect(bar.left - pane.left).toBeLessThanOrEqual(1);
       expect(bar.right).toBe(pane.right);

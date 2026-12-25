@@ -3,7 +3,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 import { makeServer } from '../src/server.js';
-import { approve, contrast, openMoreRuns, openScenario } from './helpers.js';
+import { approve, contrast, openMoreRuns, openScenario, sameFrameBoxes } from './helpers.js';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' }, viewport: { width: 1440, height: 900 } });
 
@@ -180,8 +180,8 @@ test.describe('shell', () => {
     await open(page);
     for (const width of [799, 390, 375, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const [rail, scenario, code] = await Promise.all(
-        ['.rail', '.scenario', '.code'].map(selector => box(page.locator(selector))));
+      const [rail, scenario, code] = await sameFrameBoxes(page,
+        ['.rail', '.scenario', '.code'].map(selector => page.locator(selector)));
       expect(scenario.top).toBeGreaterThanOrEqual(rail.bottom);
       expect(code.top).toBeGreaterThanOrEqual(scenario.bottom);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
