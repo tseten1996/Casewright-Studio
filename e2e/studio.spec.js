@@ -1583,6 +1583,8 @@ test('pick a locator without running steps or changing other steps', async ({ pa
   await page.locator('#submit').click();
   await expect(page.locator('#badge')).toHaveText('Draft');
   await expect(page.locator('#good')).toBeDisabled();
+  // An edit clears the line labels until the new preview arrives.
+  await expect(steps.last()).toContainText('Line 9 in spec');
   const after = await steps.allTextContents();
   expect(after[1]).toContain('Add driver');
   expect(after.filter((_, i) => i !== 1)).toEqual(before.filter((_, i) => i !== 1));
