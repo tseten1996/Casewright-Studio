@@ -1,3 +1,4 @@
+import { blueprintApi } from './blueprint-api.js';
 import { assertDashboardRead, dashboardRead, isDashboardApi } from './dashboard-api.js';
 import { traceSkipReason } from './sensitive.js';
 import { buildProof } from './proof.js';
@@ -170,6 +171,7 @@ export function makeServer(
   // The latest comparison can produce a candidate for each build.
   const pendingBaselines = new Map();
   const approvals = new Map<string, Approval>();
+  const blueprintRequest = blueprintApi();
   const commits = new Map<string, Awaited<ReturnType<typeof reviewCommit>>>();
   const savedReviews = new Map<string, SaveReview>();
   const adapters = listAdapters();
@@ -394,6 +396,7 @@ export function makeServer(
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
+      if (path.startsWith('/api/blueprint/')) return send(blueprintRequest(path, data));
       if (path === '/api/agent-history') return send({ records: history().list() });
       if (path === '/api/agent-history/delete' || path === '/api/agent-history/decision') {
         if (typeof data.id !== 'string') fail('Choose a proposal.');

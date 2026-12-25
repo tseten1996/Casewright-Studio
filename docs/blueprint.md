@@ -1,6 +1,6 @@
 # Agentic Blueprint format
 
-**Not yet available in the Studio interface.** This page describes the file format and the checks in [`src/blueprint.ts`](../src/blueprint.ts). Studio cannot open, edit, approve or scaffold a blueprint yet. See the [roadmap](roadmap.md).
+**Not yet available in the Studio interface.** This page describes the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts) and the local server's approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). The interface cannot open, edit or approve a blueprint yet, and Studio cannot scaffold one. See the [roadmap](roadmap.md).
 
 A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
 
@@ -58,3 +58,21 @@ Findings follow the order of this table, then the order of the document. Each ha
 `blueprintDigest` returns a SHA-256 digest of the validated content. Whitespace between JSON tokens and the order of object keys do not affect it. Any other change does, including the order of a list.
 
 `blueprintMarkdown` returns a readable summary. Text from the blueprint is encoded so that HTML, links, mentions and code fences appear as plain characters.
+
+## Approval and export
+
+The local server exports a blueprint only with a token issued for that exact version. Send each request as a JSON object with the document in `blueprint`.
+
+| Route | Also requires | Returns |
+| --- | --- | --- |
+| `POST /api/blueprint/review` | Nothing | `blueprint`, `findings`, `digest` and `markdown` |
+| `POST /api/blueprint/approve` | `reviewed: true` and the `digest` from the review | `token` |
+| `POST /api/blueprint/export` | `token` | `blueprint` and `markdown` |
+
+- **Review** grants no approval.
+- **Approval** is for a person who has read the current version. It returns 409 if the blueprint changed after review or still has findings.
+- **Export** returns 403 if the token is missing, unknown or issued for another version. Any change to the [digest](#digest-and-markdown) requires approval again.
+- **Tokens** stay in memory. A restart clears them, and the server keeps only the 64 most recent. A test plan token cannot export a blueprint, and a blueprint token cannot authorize a plan.
+- **Approval state in the document** is rejected as an unknown field.
+
+Requests have the same host, origin and header checks as the rest of Studio. The 256 KiB request limit includes the fields around the blueprint, so a document close to that size cannot be sent.
