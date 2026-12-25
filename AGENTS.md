@@ -89,7 +89,9 @@ new ones. The syntax tokens below are a target of the workbench redesign that ha
   the path data identical in all three.
 - **Decoration:** separate panes with 1px hairline borders. Add no gradients, glows, glass,
   textures, decorative shadows, side-stripe accents on rounded boxes, eyebrow labels or emoji
-  icons.
+  icons. One exception: Dashboard surfaces may use `--glass`, `--glass-strong` and `--glass-line`
+  through the `glass` and `glass-strong` classes in `dashboard/src/styles.css`, which keep an
+  opaque fallback. Studio has no glass.
 - **Motion:** limit it to short state transitions, and honor `prefers-reduced-motion`.
 - **Copy:** name the action or state plainly. Leave out filler, slogans and hype.
 - **Dependencies:** do not add a UI library when existing code or the platform will do.

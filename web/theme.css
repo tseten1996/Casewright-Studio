@@ -26,6 +26,10 @@
   --bad: oklch(70% 0.17 25);
   --bad-soft: oklch(24.5% 0.035 25);
   --backdrop: oklch(13% 0.004 285 / 70%);
+  /* Dashboard surfaces only: panels, content that scrolls underneath, and panel borders. */
+  --glass: oklch(18% 0.006 285 / 72%);
+  --glass-strong: oklch(18% 0.006 285 / 93%);
+  --glass-line: oklch(95% 0.005 250 / 14%);
 }
 /* Crisp Daylight */
 :root[data-theme='light'] {
@@ -50,4 +54,7 @@
   --bad: oklch(50% 0.18 27);
   --bad-soft: oklch(95% 0.025 25);
   --backdrop: oklch(22% 0.01 250 / 45%);
+  --glass: oklch(100% 0 0 / 76%);
+  --glass-strong: oklch(100% 0 0 / 94%);
+  --glass-line: oklch(22% 0.01 250 / 13%);
 }

@@ -70,8 +70,7 @@ export function ActivityTab() {
     <Alert variant="destructive"><AlertDescription>Could not load activity.</AlertDescription></Alert>
   );
   const { repairs, proofs } = data;
-  // The 1px gap shows the border color as the divider in either direction.
-  return <div className="grid grid-cols-1 gap-px border-b bg-border lg:grid-cols-2">
+  return <div className="grid grid-cols-1 divide-y border-b border-glass-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
     <Section title="Agent Repairs" total={repairs.total}>
       {repairs.total ? <Repairs repairs={repairs} /> : <Empty>No repair proposals yet.</Empty>}
     </Section>

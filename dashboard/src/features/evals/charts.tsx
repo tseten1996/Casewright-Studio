@@ -1,19 +1,16 @@
 import type { ComponentProps } from 'react';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Rectangle, XAxis, YAxis, type BarShapeProps } from 'recharts';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Rectangle, ReferenceLine, useXAxisScale, XAxis, YAxis, type BarShapeProps } from 'recharts';
 import { ChartContainer, ChartKey, ChartTooltip, numericTick } from '@/components/ui/chart';
 import { Card, CardTitle } from '@/components/ui/card';
-import { activeCauses, causeTotals, knownCauses, passCount, percent, rollingFlakyRate, type Evaluation } from './metrics';
+import { activeCauses, causeTotals, knownCauses, outcome, outcomeColors, passCount, percent, pullMarkers, rollingFlakyRate, type Evaluation } from './metrics';
 
 const windowSize = 10;
 // The ramp, then neutrals for unknown and for any cause the API adds later.
 const causeColors = [...[1, 2, 3, 4, 5].map(step => `var(--chart-cause-${step})`), 'var(--color-muted-foreground)'];
 const causeColor = (cause: string) => causeColors[knownCauses.indexOf(cause)] ?? 'var(--color-input)';
-const passed = 'var(--chart-1)';
-const flaky = 'var(--chart-2)';
-const failed = 'var(--chart-5)';
 const date = (value: string) => new Date(value).toLocaleString();
 const chartClass = 'h-40 w-full aspect-auto';
-const panelClass = 'min-w-0 px-4';
+const panelClass = 'min-w-0 border-b px-4';
 type Props = { rows: Evaluation[] };
 
 function shortDate(rows: Props['rows']) {
@@ -39,26 +36,62 @@ function Axes({ rows, counts = false, formatter }: Props & { counts?: boolean; f
   </>;
 }
 
+const markerColor = 'var(--accent)';
+const markerLabel = (pull: number) => `PR ${pull}`;
+// 12px Atkinson Hyperlegible Mono advances about 7.5px per character.
+const labelWidth = (pull: number) => markerLabel(pull).length * 7.5 + 4;
+
+function PullMarkers({ rows, markers }: Props & { markers: ReturnType<typeof pullMarkers> }) {
+  const scale = useXAxisScale();
+  // Recharts places evaluations by index, not by date, when two share a timestamp.
+  const byIndex = new Set(rows.map(row => row.created)).size < rows.length;
+  const placed = markers.map(marker => ({ ...marker, x: byIndex ? marker.index : marker.created }));
+  // Walk back from the newest marker and keep each label that clears the one after it.
+  const labelled = new Set<number>();
+  let limit = Infinity;
+  for (const { pull, x } of placed.slice().reverse()) {
+    const center = scale?.(x);
+    if (center === undefined || center + labelWidth(pull) / 2 > limit) continue;
+    labelled.add(pull);
+    limit = center - labelWidth(pull) / 2;
+  }
+  return placed.map(({ pull, x }) => (
+    <ReferenceLine key={pull} x={x} stroke={markerColor} strokeWidth={1.5}
+      label={labelled.has(pull) ? { value: markerLabel(pull), position: 'top', offset: 10, fill: markerColor, className: 'font-mono' } : undefined} />
+  ));
+}
+
 export function PassRateChart({ rows }: Props) {
+  const markers = pullMarkers(rows);
   return (
-    <Card className={`${panelClass} lg:row-span-2`}>
+    <Card className={`${panelClass} lg:row-span-2 lg:border-r`}>
       <CardTitle><h2>Pass rate</h2></CardTitle>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        <ChartKey color={passed}>Pass@k without failures</ChartKey>
-        <ChartKey color={flaky}>Flaky</ChartKey>
-        <ChartKey color={failed}>No passes</ChartKey>
+        <ChartKey color={outcomeColors.pass}>Pass@k without failures</ChartKey>
+        <ChartKey color={outcomeColors.flaky}>Flaky</ChartKey>
+        <ChartKey color={outcomeColors.fail}>No passes</ChartKey>
+        {markers.length > 0 && <ChartKey color={markerColor}>Merged PR</ChartKey>}
       </div>
       <ChartContainer config={{}} className={`${chartClass} lg:h-auto lg:flex-1`} aria-label="Pass rate">
-        <LineChart data={rows}>
+        <LineChart data={rows} margin={{ top: markers.length ? 26 : 5, right: 5, bottom: 5, left: 5 }}>
           <Axes rows={rows} formatter={(_value, _name, item) => passCount(item.payload)} />
+          <PullMarkers rows={rows} markers={markers} />
           <Line dataKey="passRate" name="Pass rate" stroke="var(--color-accent-foreground)" strokeWidth={2.5} isAnimationActive={false}
             dot={({ cx, cy, payload, index }) => (
               <circle key={index} cx={cx} cy={cy} r={4} role="img"
                 aria-label={`Pass@${payload.k} ${payload.passAtK ? 'met' : 'missed'}, ${passCount(payload)}${payload.flaky ? ', flaky' : ''}`}
-                fill={payload.flaky ? flaky : payload.passAtK ? passed : failed} />
+                fill={outcomeColors[outcome(payload)]} />
             )} />
         </LineChart>
       </ChartContainer>
+      {markers.length > 0 && <ul aria-label="Merged pull requests" className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {markers.map(({ pull, created }) => (
+          <li key={pull}>
+            <span className="font-mono text-foreground">{markerLabel(pull)}</span> first evaluated{' '}
+            <time dateTime={created} className="font-mono tabular-nums">{date(created)}</time>
+          </li>
+        ))}
+      </ul>}
     </Card>
   );
 }
@@ -72,7 +105,7 @@ export function FlakinessChart({ rows }: Props) {
       <ChartContainer config={{}} className={chartClass} aria-label={title}>
         <AreaChart data={rows.map((row, i) => ({ created: row.created, rate: rates[i] }))}>
           <Axes rows={rows} />
-          <Area dataKey="rate" name="Flaky rate" stroke={flaky} fill={flaky}
+          <Area dataKey="rate" name="Flaky rate" stroke={outcomeColors.flaky} fill={outcomeColors.flaky}
             fillOpacity={0.15} dot={{ r: 3 }} isAnimationActive={false} />
         </AreaChart>
       </ChartContainer>

@@ -59,16 +59,32 @@
   --color-accent: var(--line);
   --color-accent-foreground: var(--ink-2);
   --color-border: var(--line);
+  --color-glass-line: var(--glass-line);
   --color-input: var(--control);
   --color-ring: var(--focus);
   --color-destructive: var(--bad);
 }
 
 @layer base {
+  /* Clear the sticky bar when focus scrolls a control into view. */
+  html { scroll-padding-top: 3.5rem; }
   * { @apply border-border; }
   body {
     @apply bg-background text-foreground antialiased;
     font-size: 14px;
   }
   :focus-visible { @apply outline-2 outline-offset-2 outline-ring; }
+}
+
+/* Opaque first. Only browsers that can blur the content behind a surface make it translucent. */
+@layer utilities {
+  .glass, .glass-strong { background-color: var(--panel); }
+  @supports (backdrop-filter: blur(1px)) {
+    .glass { background-color: var(--glass); }
+    .glass-strong { background-color: var(--glass-strong); }
+    .glass, .glass-strong { backdrop-filter: blur(12px); }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .glass, .glass-strong { background-color: var(--panel); backdrop-filter: none; }
+  }
 }

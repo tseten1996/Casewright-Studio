@@ -34,7 +34,26 @@ export type Evaluation = {
   flaky: boolean;
   medianMs: number | null;
   causes: Record<string, number>;
+  /** The merged pull request number, when the API returns one. */
+  pull?: number;
 };
+
+export function outcome({ passAtK, flaky }: Pick<Evaluation, 'passAtK' | 'flaky'>) {
+  if (flaky) return 'flaky';
+  return passAtK ? 'pass' : 'fail';
+}
+
+export const outcomeColors = { pass: 'var(--chart-1)', flaky: 'var(--chart-2)', fail: 'var(--chart-5)' };
+
+/** The first evaluation of each distinct pull request number, in row order. */
+export function pullMarkers(evals: Pick<Evaluation, 'created' | 'pull'>[]) {
+  const markers = new Map<number, { pull: number; created: string; index: number }>();
+  for (const [index, { created, pull }] of evals.entries()) {
+    if (pull === undefined || !Number.isSafeInteger(pull) || pull < 1 || markers.has(pull)) continue;
+    markers.set(pull, { pull, created, index });
+  }
+  return [...markers.values()];
+}
 
 export const percent = (rate: number) => Math.round(rate * 100) + '%';
 

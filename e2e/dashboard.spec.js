@@ -46,6 +46,31 @@ function token(page, name) {
   }, name);
 }
 
+/** The opaque color that results from painting the given colors over each other, bottom first. */
+function composite(page, ...layers) {
+  return page.evaluate(layers => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas unavailable');
+    for (const layer of layers) {
+      context.fillStyle = layer;
+      context.fillRect(0, 0, 1, 1);
+    }
+    return `rgb(${Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3).join(' ')})`;
+  }, layers);
+}
+
+async function surface(page, glass, under) {
+  return composite(page, await token(page, under), await token(page, glass));
+}
+
+/** Playwright's emulateMedia has no reduced transparency option. */
+async function reduceTransparency(page) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+}
+
 const style = (locator, property) => locator.evaluate((element, property) => getComputedStyle(element)[property], property);
 
 test('dashboard tabs are accessible, local and CSP compliant', async ({ page, baseURL }) => {
@@ -246,6 +271,9 @@ test('one approved healthy Studio run increases the Runs pass count by one', asy
   await page.getByRole('tab', { name: 'Runs' }).click();
   await expect(page.getByText(`Passed ${passed + 1}`, { exact: true })).toBeVisible();
 });
+
+const tracker = panel => panel.getByRole('group', { name: /^Latest \d+ of \d+:/ });
+const segments = panel => tracker(panel).getByRole('img');
 
 const chartNames = {
   Evals: ['Pass rate', 'Flaky rate · trailing 10 evaluations', 'Failure causes'],
@@ -500,12 +528,13 @@ test('failure cause segments keep a gap between them', async ({ page }) => {
 
 test('chart tooltips use readable panel colors', async ({ page }) => {
   const panel = await openSeeded(page, 'Evals');
-  const card = await token(page, '--color-card');
+  const strong = await token(page, '--glass-strong');
+  const card = await surface(page, '--glass-strong', '--ink');
   const check = async (chart, target) => {
     await target.hover();
     const tooltip = chart.locator('.recharts-default-tooltip');
     await expect(tooltip).toBeVisible();
-    await expect(tooltip).toHaveCSS('background-color', card);
+    await expect(tooltip).toHaveCSS('background-color', strong);
     await expect(tooltip).toHaveCSS('box-shadow', 'none');
     for (const text of await tooltip.locator('.recharts-tooltip-label, .recharts-tooltip-item').all())
       expect(await contrast(page, await style(text, 'color'), card)).toBeGreaterThanOrEqual(4.5);
@@ -590,7 +619,7 @@ test('keyboard focus is visible on charts and the tab panel', async ({ page }) =
   const ring = await token(page, '--color-ring');
   for (const surface of ['--color-background', '--color-card'])
     expect(await contrast(page, ring, await token(page, surface)), surface).toBeGreaterThanOrEqual(3);
-  for (const target of [panel, panel.getByRole('combobox'), surface]) {
+  for (const target of [panel, panel.getByRole('combobox'), segments(panel).last(), surface]) {
     await page.keyboard.press('Tab');
     await expect(target).toBeFocused();
     await expect(target).toHaveCSS('outline-style', 'solid');
@@ -603,16 +632,16 @@ test('Dashboard shares the Studio bar, switcher and saved theme', async ({ page 
   await page.goto('/');
   const studio = await page.locator('.bar').evaluate(bar => {
     const { height } = bar.getBoundingClientRect();
-    const { backgroundColor, borderBottomColor, paddingLeft } = getComputedStyle(bar);
-    return { height, backgroundColor, borderBottomColor, paddingLeft };
+    const { borderBottomColor, paddingLeft } = getComputedStyle(bar);
+    return { height, borderBottomColor, paddingLeft };
   });
   await page.goto('/dashboard');
   const bar = page.getByRole('banner');
   await expect(themeToggle(page)).toHaveAttribute('aria-pressed', 'false');
   expect(await bar.evaluate(bar => {
     const { height, width } = bar.getBoundingClientRect();
-    const { backgroundColor, borderBottomColor, paddingLeft } = getComputedStyle(bar);
-    return { height, full: width === innerWidth, backgroundColor, borderBottomColor, paddingLeft };
+    const { borderBottomColor, paddingLeft } = getComputedStyle(bar);
+    return { height, full: width === innerWidth, borderBottomColor, paddingLeft };
   })).toEqual({ ...studio, full: true });
   const views = bar.getByRole('navigation', { name: 'Views' });
   await expect(views.getByRole('link')).toHaveText(['Workspace']);
@@ -668,13 +697,19 @@ test('the Dashboard theme works in memory when storage is blocked', async ({ pag
 for (const theme of themes) test(`text, controls and chart marks keep their contrast in the ${theme} theme`, async ({ page }) => {
   await saveTheme(page, theme);
   await openSeeded(page, 'Evals');
-  const surfaces = await Promise.all(['--color-card', '--color-background'].map(name => token(page, name)));
+  const surfaces = await Promise.all([
+    token(page, '--color-card'), token(page, '--color-background'), surface(page, '--glass', '--ground'),
+    surface(page, '--glass-strong', '--ground'), surface(page, '--glass-strong', '--ink'),
+  ]);
   const minimums = {
     4.5: ['--color-foreground', '--color-muted-foreground', '--color-primary', '--chart-1', '--chart-2', '--chart-5'],
-    3: ['--color-input', '--color-ring', ...[1, 2, 3, 4, 5].map(step => '--chart-cause-' + step)],
+    3: ['--color-input', '--color-ring'],
   };
   for (const [minimum, names] of Object.entries(minimums)) for (const name of names) for (const surface of surfaces)
     expect(await contrast(page, await token(page, name), surface), name).toBeGreaterThanOrEqual(Number(minimum));
+  // Cause bars only appear on panels, never on the bar or in tooltips.
+  for (const step of [1, 2, 3, 4, 5]) for (const surface of surfaces.slice(0, 3))
+    expect(await contrast(page, await token(page, '--chart-cause-' + step), surface), `cause ${step}`).toBeGreaterThanOrEqual(3);
   const steps = await Promise.all([1, 2, 3, 4, 5].map(step => token(page, '--chart-cause-' + step)));
   for (const [i, step] of steps.slice(1).entries())
     expect(await contrast(page, steps[i], step), `steps ${i + 1} and ${i + 2}`).toBeGreaterThanOrEqual(1.25);
@@ -731,4 +766,189 @@ test.describe('request states', () => {
       expect((await alert.boundingBox()).height).toBeLessThan(60);
     });
   }
+});
+
+const outcomeRows = [
+  { ...demo, created: '2026-01-01T10:00:00.000Z', passes: 2, failures: 0, passRate: 1, flaky: false, causes: {} },
+  { ...demo, created: '2026-01-02T10:00:00.000Z' },
+  { ...evals[1], created: '2026-01-03T10:00:00.000Z' },
+];
+/** `count` passing evaluations a minute apart, newest first as the API returns them. */
+const many = (count, change = _i => ({})) => Array.from({ length: count }, (_, i) => ({
+  ...outcomeRows[0], created: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), ...change(i),
+})).reverse();
+const passRate = panel => panel.getByRole('group', { name: 'Pass rate', exact: true });
+
+for (const theme of themes) {
+  test(`panels, the bar and tooltips use glass, or opaque panels on request, in the ${theme} theme`, async ({ page }) => {
+    await saveTheme(page, theme);
+    const panel = await openSeeded(page, 'Evals');
+    const cards = panel.locator('[data-slot="card"]');
+    await expect(cards).toHaveCount(5);
+    const verdict = panel.locator('.glass').filter({ has: page.getByRole('status', { name: 'Evaluation health' }) });
+    const [glass, strong, opaque] = await Promise.all(['--glass', '--glass-strong', '--panel'].map(name => token(page, name)));
+    for (const item of [verdict, ...await cards.all()]) {
+      await expect(item).toHaveCSS('background-color', glass);
+      await expect(item).toHaveCSS('backdrop-filter', /blur/);
+    }
+    await expect(page.getByRole('banner')).toHaveCSS('background-color', strong);
+    await segments(panel).last().focus();
+    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCSS('background-color', strong);
+    await reduceTransparency(page);
+    for (const item of [verdict, ...await cards.all(), page.getByRole('banner'), page.locator('[data-slot="tooltip-content"]')]) {
+      await expect(item).toHaveCSS('background-color', opaque);
+      await expect(item).toHaveCSS('backdrop-filter', 'none');
+    }
+  });
+
+  test(`the tracker shows each outcome by color and shape in the ${theme} theme`, async ({ page }) => {
+    await saveTheme(page, theme);
+    const panel = await openSeeded(page, 'Evals', { evals: outcomeRows.toReversed() });
+    await expect(panel.getByText('Latest 3 of 3: 1 passed, 1 flaky, 1 failed', { exact: true })).toBeVisible();
+    await expect(tracker(panel)).toHaveAccessibleName('Latest 3 of 3: 1 passed, 1 flaky, 1 failed');
+    const dates = await page.evaluate(rows => rows.map(row => new Date(row).toLocaleString()), outcomeRows.map(row => row.created));
+    const names = [
+      `Passed, ${dates[0]}, <b>x</b> · aaaaaaaaaa, pass rate 100%, k = 2`,
+      `Flaky, ${dates[1]}, <b>x</b> · aaaaaaaaaa, pass rate 50%, k = 2`,
+      `Failed, ${dates[2]}, Plan · bbbbbbbbbb, pass rate 0%, k = 2`,
+    ];
+    await expect(segments(panel)).toHaveCount(3);
+    for (const [i, name] of names.entries()) await expect(segments(panel).nth(i)).toHaveAccessibleName(name);
+    const marks = await segments(panel).evaluateAll(items => items.map(item => Array.from(item.children, mark => ({
+      color: getComputedStyle(mark).backgroundColor, height: mark.getBoundingClientRect().height,
+    }))));
+    const [pass, flaky, fail] = await Promise.all(['--chart-1', '--chart-2', '--chart-5'].map(name => token(page, name)));
+    expect(marks.map(shape => shape.map(mark => mark.color))).toEqual([[pass], [flaky, flaky], [fail]]);
+    expect(marks[1][0].height + marks[1][1].height).toBeLessThan(marks[0][0].height);
+    expect(marks[2][0].height).toBeLessThan(marks[0][0].height / 2);
+    const under = await surface(page, '--glass', '--ground');
+    for (const color of [pass, flaky, fail]) expect(await contrast(page, color, under)).toBeGreaterThanOrEqual(3);
+
+    await segments(panel).nth(1).hover();
+    const tooltip = page.locator('[data-slot="tooltip-content"]');
+    for (const text of ['Flaky', dates[1], '<b>x</b> · aaaaaaaaaa', 'Pass rate 50%, k = 2']) await expect(tooltip).toContainText(text);
+    await expect(page.locator('b')).toHaveCount(0);
+    expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id)).toEqual([]);
+
+    await panel.getByRole('combobox', { name: 'Plan' }).selectOption('b'.repeat(64));
+    await expect(tracker(panel)).toHaveAccessibleName('Latest 1 of 1: 0 passed, 0 flaky, 1 failed');
+    await expect(segments(panel)).toHaveCount(1);
+  });
+
+  test(`merged pull requests appear as amber lines and text in the ${theme} theme`, async ({ page }) => {
+    await saveTheme(page, theme);
+    const pulls = { 1: 41, 2: 41, 5: 42, 6: 43, 7: 0, 8: 1.5, 9: '44' };
+    const panel = await openSeeded(page, 'Evals', { evals: many(40, i => i in pulls ? { pull: pulls[i] } : {}) });
+    const lines = passRate(panel).locator('.recharts-reference-line-line');
+    await expect(lines).toHaveCount(3);
+    const accent = await token(page, '--accent');
+    for (const line of await lines.all()) await expect(line).toHaveCSS('stroke', accent);
+    expect(await contrast(page, accent, await surface(page, '--glass', '--ground'))).toBeGreaterThanOrEqual(3);
+    // The first evaluation of each number anchors its line.
+    const x = async item => { const box = await item.boundingBox(); return box.x + box.width / 2; };
+    for (const [i, row] of [1, 5, 6].entries())
+      expect(await x(lines.nth(i))).toBeCloseTo(await x(passRate(panel).locator('circle').nth(row)), 0);
+    // PR 42 and PR 43 are one point apart, so only the newer label fits.
+    const labels = passRate(panel).getByText(/^PR \d+$/);
+    await expect(labels).toHaveText(['PR 41', 'PR 43']);
+    const [left, right] = [await labels.nth(0).boundingBox(), await labels.nth(1).boundingBox()];
+    expect(left.x + left.width).toBeLessThan(right.x);
+    const created = await page.evaluate(dates => dates.map(date => new Date(date).toLocaleString()),
+      [1, 5, 6].map(i => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString()));
+    await expect(panel.getByRole('list', { name: 'Merged pull requests' }).getByRole('listitem')).toHaveText(
+      [41, 42, 43].map((pull, i) => `PR ${pull} first evaluated ${created[i]}`));
+    expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id)).toEqual([]);
+  });
+}
+
+test('evaluations without a pull request number add nothing to the chart', async ({ page }) => {
+  const versioned = { ...demo, workflowVersion: 7 };
+  const panel = await openSeeded(page, 'Evals', { evals: [versioned, { ...versioned, pull: -1 }, { ...versioned, pull: null }] });
+  await expect(passRate(panel).locator('circle')).toHaveCount(3);
+  await expect(passRate(panel).locator('.recharts-reference-line')).toHaveCount(0);
+  await expect(panel.getByRole('list', { name: 'Merged pull requests' })).toHaveCount(0);
+  await expect(panel).not.toContainText(/PR \d|Merged/);
+});
+
+test('pull request lines survive evaluations that share a timestamp', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals', { evals: [{ ...demo, pull: 43 }, { ...demo, pull: 42 }, demo] });
+  await expect(passRate(panel).locator('.recharts-reference-line-line')).toHaveCount(2);
+});
+
+test('the tracker keeps only the latest 60 evaluations', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals', { evals: many(75, i => i < 15 ? evals[1] : {}) });
+  await expect(tracker(panel)).toHaveAccessibleName('Latest 60 of 75: 60 passed, 0 flaky, 0 failed');
+  await expect(segments(panel)).toHaveCount(60);
+  const first = await page.evaluate(created => new Date(created).toLocaleString(), new Date(Date.UTC(2026, 0, 1, 0, 15)).toISOString());
+  await expect(segments(panel).first()).toHaveAccessibleName(new RegExp(first));
+  await page.setViewportSize({ width: 390, height: 800 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const [strip, last] = [await tracker(panel).boundingBox(), await segments(panel).last().boundingBox()];
+  expect(last.x + last.width).toBeLessThanOrEqual(strip.x + strip.width);
+});
+
+test('the tracker is one Tab stop with arrow, Home, End and Escape keys', async ({ page }) => {
+  const panel = await openSeeded(page, 'Evals', { evals: outcomeRows.toReversed() });
+  const tooltip = page.locator('[data-slot="tooltip-content"]');
+  await panel.getByRole('combobox', { name: 'Plan' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(segments(panel).nth(2)).toBeFocused();
+  await expect(tooltip).toContainText('Failed');
+  for (const [key, i, text] of /** @type {const} */ ([
+    ['ArrowRight', 2, 'Failed'], ['ArrowLeft', 1, 'Flaky'], ['ArrowLeft', 0, 'Passed'], ['ArrowLeft', 0, 'Passed'],
+    ['ArrowRight', 1, 'Flaky'], ['End', 2, 'Failed'], ['Home', 0, 'Passed'],
+  ])) {
+    await page.keyboard.press(key);
+    await expect(segments(panel).nth(i)).toBeFocused();
+    await expect(tooltip).toHaveCount(1);
+    await expect(tooltip).toContainText(text);
+  }
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toHaveCount(0);
+  await expect(segments(panel).first()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(passRate(panel).locator('svg.recharts-surface')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(segments(panel).first()).toBeFocused();
+});
+
+test('the bar stays in view without covering a focused control', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 400 });
+  const panel = await openSeeded(page, 'Evals');
+  await panel.getByRole('group', { name: 'Failure causes' }).locator('svg.recharts-surface').focus();
+  const bar = page.getByRole('banner');
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  expect((await bar.boundingBox()).y).toBe(0);
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press('Shift+Tab');
+    const [focused, edge] = await page.evaluate(() => {
+      const { top, height } = document.activeElement.getBoundingClientRect();
+      return [height < innerHeight / 2 ? top : Infinity, document.querySelector('header').getBoundingClientRect().bottom];
+    });
+    expect(focused).toBeGreaterThanOrEqual(edge);
+  }
+});
+
+test('visiting every tab and using the tracker and charts sends only same-origin GET requests', async ({ page, baseURL }) => {
+  await page.addInitScript(() => {
+    const violations = [];
+    Object.assign(window, { violations });
+    document.addEventListener('securitypolicyviolation', event => violations.push(event.violatedDirective));
+  });
+  const requests = [];
+  page.on('request', request => requests.push([request.method(), new URL(request.url()).origin]));
+  const panel = await openSeeded(page, 'Evals', { evals: many(5, i => ({ pull: 40 + i, passRate: 0.5 })) });
+  await panel.getByRole('combobox', { name: 'Plan' }).selectOption(demo.planDigest);
+  await segments(panel).first().hover();
+  await expect(page.locator('[data-slot="tooltip-content"]')).toBeVisible();
+  await segments(panel).last().focus();
+  await page.keyboard.press('Home');
+  await passRate(panel).locator('circle').first().hover();
+  await expect(passRate(panel).locator('.recharts-default-tooltip')).toBeVisible();
+  for (const name of tabs) {
+    await page.getByRole('tab', { name }).click();
+    await expect(page.getByRole('tabpanel', { name }).locator('[data-slot="card"]').first()).toBeVisible();
+  }
+  expect(new Set(requests.map(String))).toEqual(new Set(['GET,' + baseURL]));
+  expect(await page.evaluate(() => window['violations'])).toEqual([]);
 });
