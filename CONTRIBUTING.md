@@ -27,12 +27,12 @@ Keep `.js` import paths in TypeScript. The two CommonJS helpers must still emit 
 | --- | --- |
 | Scenario editor, preview and sample form | `web/` |
 | Read-only Studio Dashboard | `dashboard/`, `src/dashboard-api.ts`, `src/connections.ts`, `e2e/dashboard.spec.js`, [Dashboard](docs/dashboard.md) |
-| Desktop recorder and TypeScript import | `src/record.js`, `src/importer.js` |
+| Desktop recorder and TypeScript import | `src/record.ts`, `src/importer.ts` |
 | Plan validation and TypeScript generation | `src/plan.ts`, [plan format](docs/plan.md) |
-| Optional model requests and response validation | `src/planner.js`, [model setup](docs/model.md) |
+| Optional model requests and response validation | `src/planner.ts`, [model setup](docs/model.md) |
 | Local revisions and rollback | `src/projects.ts`, `web/projects.ts`, [project storage](docs/projects.md) |
-| Local app execution | `src/local-runner.js`, `src/local-worker.js`, `e2e/local.spec.js` |
-| Local HTTP API, approval and demo execution | `src/server.js`, `src/runner.js` |
+| Local app execution | `src/local-runner.ts`, `src/local-worker.ts`, `e2e/local.spec.js` |
+| Local HTTP API, approval and demo execution | `src/server.ts`, `src/runner.ts` |
 
 Run `CASEWRIGHT_DOCS_SCREENSHOTS=1 npm run test:e2e -- docs-screenshots` to refresh the main Studio screenshot (`docs/studio.png`) and the workflow and Dashboard screenshots in `docs/screenshots/`.
 

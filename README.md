@@ -282,4 +282,4 @@ See [GitHub history for failed runs](docs/runner.md#github-history-for-failed-ru
 
 ## Contribute
 
-Run `npm run typecheck` to check JavaScript and JSDoc without writing files. Run `npm run check` for the typecheck, unit tests and browser tests. See [Contributing](CONTRIBUTING.md) for the source map and how to submit a change.
+Run `npm run typecheck` to check TypeScript and JavaScript with JSDoc without writing files. Run `npm run check` for the typecheck, unit tests and browser tests. See [Contributing](CONTRIBUTING.md) for the source map and how to submit a change.
