@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Rectangle, ReferenceLine, useXAxisScale, XAxis, YAxis, type BarShapeProps } from 'recharts';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, Rectangle, ReferenceLine, useChartWidth, useXAxisScale, XAxis, YAxis, type BarShapeProps } from 'recharts';
 import { ChartContainer, ChartKey, ChartTooltip, numericTick } from '@/components/ui/chart';
 import { Card, CardTitle } from '@/components/ui/card';
 import { activeCauses, causeTotals, knownCauses, outcome, outcomeColors, passCount, percent, pullMarkers, rollingFlakyRate, type Evaluation } from './metrics';
@@ -43,21 +43,27 @@ const labelWidth = (pull: number) => markerLabel(pull).length * 7.5 + 4;
 
 function PullMarkers({ rows, markers }: Props & { markers: ReturnType<typeof pullMarkers> }) {
   const scale = useXAxisScale();
+  const chartWidth = useChartWidth() ?? 0;
   // Recharts places evaluations by index, not by date, when two share a timestamp.
   const byIndex = new Set(rows.map(row => row.created)).size < rows.length;
   const placed = markers.map(marker => ({ ...marker, x: byIndex ? marker.index : marker.created }));
   // Walk back from the newest marker and keep each label that clears the one after it.
-  const labelled = new Set<number>();
+  // The value is how far the label moves from its line to stay inside the chart.
+  const labelShifts = new Map<number, number>();
   let limit = Infinity;
   for (const { pull, x } of placed.slice().reverse()) {
-    const center = scale?.(x);
-    if (center === undefined || center + labelWidth(pull) / 2 > limit) continue;
-    labelled.add(pull);
-    limit = center - labelWidth(pull) / 2;
+    const lineX = scale?.(x);
+    if (lineX === undefined) continue;
+    const half = labelWidth(pull) / 2;
+    const center = Math.max(half, Math.min(lineX, chartWidth - half));
+    if (center + half > limit) continue;
+    labelShifts.set(pull, center - lineX);
+    limit = center - half;
   }
   return placed.map(({ pull, x }) => (
-    <ReferenceLine key={pull} x={x} stroke={markerColor} strokeWidth={1.5}
-      label={labelled.has(pull) ? { value: markerLabel(pull), position: 'top', offset: 10, fill: markerColor, className: 'font-mono' } : undefined} />
+    // Rounding can put the first or last point just outside the plot, where Recharts would discard its line.
+    <ReferenceLine key={pull} x={x} ifOverflow="visible" stroke={markerColor} strokeWidth={1.5}
+      label={labelShifts.has(pull) ? { value: markerLabel(pull), position: 'top', offset: 10, dx: labelShifts.get(pull), fill: markerColor, className: 'font-mono' } : undefined} />
   ));
 }
 

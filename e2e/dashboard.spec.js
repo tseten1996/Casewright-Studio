@@ -870,6 +870,36 @@ test('evaluations without a pull request number add nothing to the chart', async
   await expect(panel).not.toContainText(/PR \d|Merged/);
 });
 
+test('markers on the first and last points keep their lines and full labels on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const long = 1234567890123456;
+  for (const [first, last] of [[42, 43], [42, long], [long, 43]]) {
+    await page.unrouteAll();
+    const panel = await openSeeded(page, 'Evals', { evals: many(60, i => ({ 0: { pull: first }, 59: { pull: last } })[i] ?? {}) });
+    const lines = passRate(panel).locator('.recharts-reference-line-line');
+    await expect(lines).toHaveCount(2);
+    const x = async item => { const box = await item.boundingBox(); return box.x + box.width / 2; };
+    for (const [line, point] of [[lines.first(), 'first'], [lines.last(), 'last']])
+      expect(Math.abs(await x(line) - await x(passRate(panel).locator('circle')[point]()))).toBeLessThan(1);
+    const labels = passRate(panel).getByText(/^PR \d+$/);
+    await expect(labels).toHaveText([`PR ${first}`, `PR ${last}`]);
+    const svg = await passRate(panel).locator('svg.recharts-surface').boundingBox();
+    const [left, right] = [await labels.first().boundingBox(), await labels.last().boundingBox()];
+    expect(left.x).toBeGreaterThanOrEqual(svg.x);
+    expect(left.x + left.width).toBeLessThan(right.x);
+    expect(right.x + right.width).toBeLessThanOrEqual(svg.x + svg.width);
+  }
+});
+
+test('collision checks use the position of a label moved inside the chart edge', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const panel = await openSeeded(page, 'Evals', {
+    evals: many(60, i => ({ 32: { pull: 42 }, 59: { pull: 1234567890123456 } })[i] ?? {}),
+  });
+  await expect(passRate(panel).locator('.recharts-reference-line-line')).toHaveCount(2);
+  await expect(passRate(panel).getByText(/^PR \d+$/)).toHaveText(['PR 1234567890123456']);
+});
+
 test('pull request lines survive evaluations that share a timestamp', async ({ page }) => {
   const panel = await openSeeded(page, 'Evals', { evals: [{ ...demo, pull: 43 }, { ...demo, pull: 42 }, demo] });
   await expect(passRate(panel).locator('.recharts-reference-line-line')).toHaveCount(2);
