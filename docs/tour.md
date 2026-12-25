@@ -1,8 +1,14 @@
 # Casewright Studio screenshot tour
 
-Follow the bundled driver form through [setup](#start-a-test), [agent proposals](#review-agent-proposals), [review and export](#review-and-export), [review findings](#resolve-review-findings), [test runs](#run-the-test), [repeat runs](#evaluate-repeat-runs), [proof sharing](#share-proof) and [saved work](#revisit-saved-work). All examples use synthetic data.
+Follow the bundled driver form through [setup](#start-a-test), [agent proposals](#review-agent-proposals), [review and export](#review-and-export), [review findings](#resolve-review-findings), [test runs](#run-the-test), [repeat runs](#evaluate-repeat-runs), [proof sharing](#share-proof) and [saved work](#revisit-saved-work). All examples use synthetic data. The images show Dark IDE, the default theme. **Light theme** in the bar switches to Crisp Daylight.
 
 See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluation, locator repair and Proof Packs.
+
+## Find your way around
+
+![Studio with step 5 selected in Test steps and line 9 highlighted in the Playwright preview, while the Human approval gate still requires review](studio.png)
+
+The sidebar opens the inbox, agent history and saved work. **Scenario** and **Test steps** sit beside the **Playwright preview**. The **Human approval gate** and **Test runs** follow the code. Select a step to highlight the code it generates.
 
 ## Start a test
 
@@ -10,7 +16,7 @@ Choose one of these four starting points. Save any changes you want to keep befo
 
 ### Load example
 
-![Scenario and five steps for rejecting a blank license](screenshots/example.png)
+![Scenario and five steps for rejecting a blank license, each with its line in the spec](screenshots/example.png)
 
 **Load example** restores the sample test. It clicks **Add driver** with a blank license, checks the alert and verifies that the list stays empty.
 
@@ -28,29 +34,31 @@ Choose one of these four starting points. Save any changes you want to keep befo
 
 ### New test
 
-![Driver scenario with a requirement and zero steps](screenshots/new-test.png)
+![New scenario with the start URL and requirement filled in and zero steps](screenshots/new-test.png)
 
-**New test** clears the scenario. Enter a name and start URL, describe the expected result and choose **Add step**.
+**New test** clears the scenario and opens **Start URL, login and requirement**. Enter a name and start URL, describe the expected result and choose **Add step**.
 
 ### Review agent proposals
 
 ![Approval inbox with two pending MCP proposals and Open as draft and Discard buttons](screenshots/inbox.png)
 
-**Open as draft** lets you inspect an agent proposal before deciding whether to approve it.
+Open **Approval inbox** in the sidebar. **Open as draft** lets you inspect an agent proposal before deciding whether to approve it.
 
 ## Review and export
 
+Review the steps and code, choose **Approve test**, then export or run. Editing the plan requires approval again.
+
 ![Step 5 set to Has count with role listitem and value 0](screenshots/edit.png)
 
-**Edit a step.** Select step 5 to change its assertion. A count of zero catches a form that shows the right error but still adds a driver.
+**Edit a step.** Choose the description of step 5 to change its assertion. A count of zero catches a form that shows the right error but still adds a driver.
 
 ![Approval dialog with the review checkbox unchecked](screenshots/approval.png)
 
-**Approve test** asks you to confirm that you reviewed the steps, expected results and open questions. Approval is required before export or execution. Editing the plan resets it.
+**Approve test** in the **Human approval gate** asks you to confirm that you reviewed the steps, expected results and open questions. Check the box and choose **Approve version**.
 
-![Approved Playwright preview with Save to folder and Export test controls](screenshots/export.png)
+![Approved code above the Human approval gate, which now offers Save to folder, Save to knowledge base and Export test](screenshots/export.png)
 
-**Export test** downloads the approved TypeScript spec. **Save to folder** lets you review the destination before writing the file.
+After approval, the gate shows the export controls. **Export test** downloads the approved TypeScript spec. **Save to folder** lets you review the destination before writing the file.
 
 ### Resolve review findings
 
@@ -64,6 +72,8 @@ Sign off only if you accept that the test will no longer check whether the drive
 
 ## Run the test
 
+**Test runs** sits below the approval gate. Its run buttons stay disabled until you approve the test.
+
 ### Compare the demo builds
 
 ![Healthy build passed and faulty build failed at step 5](screenshots/demo.png)
@@ -74,9 +84,9 @@ Sign off only if you accept that the test will no longer check whether the drive
 
 ![Local run confirmation showing the exact loopback URL](screenshots/local-confirm.png)
 
-After [configuring a disposable local app](runner.md#local-application-runs), set its URL and approve the updated plan. **Run local app** asks you to confirm the destination because the test can change data.
+After [configuring a disposable local app](runner.md#local-application-runs), set its URL and approve the updated plan. **Run local app** under **Other runs and evidence** asks you to confirm the destination because the test can change data.
 
-![Passing Chromium run with a successful GET request to /demo](screenshots/local.png)
+![Test runs for a local app, with a passing Chromium result and a successful GET request to /demo](screenshots/local.png)
 
 **Test runs** shows the result and local requests. Here a separate loopback server served the sample form and all steps passed.
 
@@ -84,9 +94,11 @@ After [configuring a disposable local app](runner.md#local-application-runs), se
 
 ![Three healthy demo attempts with three passes, pass@k yes and Flaky no](screenshots/eval.png)
 
-At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
+Set **Attempts (k)** and **Evaluation target**, then choose **Evaluate**. At k = 3, **pass@k** confirms at least one pass and **Flaky** shows whether the attempts disagreed.
 
 ## Share proof
+
+Choose **Request proof** under **Other runs and evidence**, then **Run proof**.
 
 ![Proof Pack with a flagged screenshot, an unchecked review box and Copy PR summary disabled](screenshots/proof.png)
 
@@ -94,15 +106,15 @@ Inspect every flagged screenshot for sensitive content before checking **I revie
 
 ## Review trends in the Dashboard
 
-Approve the test and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the Studio header to review results in a separate, read-only window.
+Approve the test and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the bar to review results in a separate, read-only window. It opens on **Evals**, followed by **Activity**, **Runs** and **Connections**.
 
-![Evals for the blank license number plan showing pass@k, flaky rate and timeout counts across five evaluations](screenshots/dashboard-evals.png)
+![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 
-In **Evals**, select a plan. Here, four of five evaluations met **Pass@k**, but two were flaky. The failure bars show that every failed attempt timed out.
+In **Evals**, select a plan and read the verdict first. Here, four of five evaluations met **Pass@k**, but two were flaky. The failure bars show that every failed attempt timed out.
 
-![Activity showing daily runs, a timeout, Agent Repair decisions and recent Proof Pack verdicts](screenshots/dashboard-activity.png)
+![Activity showing three added and one discarded Agent Repair, and one passed and one cancelled Proof Pack](screenshots/dashboard-activity.png)
 
-Open **Runs** to compare runs per day. Open **Activity** to review Agent Repairs and check recent Proof Pack verdicts.
+Open **Activity** to review Agent Repairs and recent Proof Pack verdicts. Open **Runs** for execution history, including daily runs and the top failure causes.
 
 Choose **Workspace** for a fresh Studio view, or switch to the original window to continue with your unsaved changes.
 
@@ -110,11 +122,11 @@ Choose **Workspace** for a fresh Studio view, or switch to the original window t
 
 ![Local projects dialog previewing the first draft revision](screenshots/projects.png)
 
-**Save revision** keeps a project snapshot. In **Projects**, select a revision to preview it before opening it as a draft.
+**Save revision** in the bar keeps a project snapshot. Open **Projects** in the sidebar and select a revision to preview it before opening it as a draft.
 
 ![New knowledge base entry with a workflow summary](screenshots/save-workflow.png)
 
-**Save to knowledge base** stores an approved workflow. Choose a new entry or an existing workflow and review the optional summary before saving.
+**Save to knowledge base** in the approval gate stores an approved workflow. Choose a new entry or an existing workflow and review the optional summary before saving.
 
 ![Saved workflows sidebar showing a draft project and an approved knowledge base entry](screenshots/workflows.png)
 

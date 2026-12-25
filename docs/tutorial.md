@@ -6,9 +6,9 @@ Follow [Start locally](../README.md#start-locally) and keep Studio running on lo
 
 ## 1. Start a new test
 
-Use the [Studio screenshot](studio.png) to locate the step editor, Playwright preview and demo runner. Save any work you want to keep, then choose **New test** and **Continue**.
+Use the [Studio screenshot](studio.png) to locate **Test steps**, **Playwright preview**, the **Human approval gate** and **Test runs**. Save any work you want to keep, then choose **New test** and **Continue**.
 
-In **Scenario**, enter these values.
+In **Scenario**, enter these values. **Start URL, login and requirement** holds the last two fields and opens for a new test.
 
 - **Test name** — `Reject a blank license number`
 - **Start URL** — `/demo`
@@ -33,15 +33,15 @@ To practice editing, click the description of step 5, change **Value** to `1` an
 
 ## 3. Approve and export
 
-1. Review the destination, all five steps and the generated Playwright code. Check the exact alert text and the zero count against your requirement. Apply the same review to any imported or AI-generated steps. Treat them as untrusted drafts.
-2. Choose **Approve test**. Review any open questions, tick the confirmation checkbox and choose **Approve version**. Look for the **Approved** badge.
-3. Choose **Export test**. Your browser downloads `reject-a-blank-license-number.spec.ts`. **Save plan** downloads editable JSON instead.
+1. Review the destination, all five steps and the generated Playwright code. Select a step's line label, such as **Line 5 in spec**, to highlight its code. Check the exact alert text and the zero count against your requirement. Apply the same review to any imported or AI-generated steps. Treat them as untrusted drafts.
+2. In the **Human approval gate** below the code, choose **Approve test**. Review any open questions, tick the confirmation checkbox and choose **Approve version**. Look for the **Approved** badge.
+3. Choose **Export test**, which now appears in the gate. Your browser downloads `reject-a-blank-license-number.spec.ts`. **Save plan** downloads editable JSON instead.
 
 Editing returns the test to **Draft**. Review and approve the changed version before exporting or running it again.
 
 ## 4. Catch the bug
 
-Choose **Compare both builds** to run the approved test against both versions of the local demo. Read the healthy result first.
+Under **Test runs**, choose **Compare both builds** to run the approved test against both versions of the local demo. Read the healthy result first.
 
 - **Healthy build** should pass. The form shows the alert and adds nothing.
 - **Faulty build** should fail at step 5 with `Expected 0 matching elements, received 1.` The alert was correct, but the form also added a driver.
@@ -50,8 +50,8 @@ If the healthy build fails, check the reported step against the table and the fi
 
 ## 5. Save and review the workflow
 
-1. Choose **Save to knowledge base** and select **New entry**. Enter `Reject drivers with missing license numbers` in **Workflow summary**, review it and choose **Save workflow**.
-2. Under **Saved workflows**, select **Reject a blank license number** marked **Approved · Knowledge base v1**. Check **Expected outcome** for the alert and the zero count. The download link retrieves this version's spec.
+1. In the **Human approval gate**, choose **Save to knowledge base** and select **New entry**. Enter `Reject drivers with missing license numbers` in **Workflow summary**, review it and choose **Save workflow**.
+2. Under **Saved workflows** in the sidebar, select **Reject a blank license number** marked **Approved · Knowledge base v1**. Check **Expected outcome** for the alert and the zero count. The download link retrieves this version's spec.
 3. Close the dialog to keep your current test unchanged. If you want to revise the saved workflow, choose **Open as draft** instead. After editing and approving again, select the existing workflow when saving to add a version.
 
 The list shows the latest version of each workflow and the latest revision of each [local project](projects.md). Select a row to inspect its history. Browsing leaves the editor and approval unchanged.

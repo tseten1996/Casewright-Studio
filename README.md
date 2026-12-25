@@ -4,7 +4,9 @@ Turn a recorded browser workflow or a written requirement into a Playwright test
 
 **Alpha · Single-user desktop workflow · Optional AI · MIT**
 
-![Casewright Studio showing a test plan, the generated Playwright code and the sample test runner](docs/studio.png)
+![Studio with the final count check selected in Test steps and its line highlighted in the Playwright preview, above the Human approval gate and Test runs](docs/studio.png)
+
+Studio opens in Dark IDE. Choose **Light theme** in the bar to switch to Crisp Daylight. Studio and Dashboard remember the choice in the same browser and origin.
 
 [Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
 
@@ -24,7 +26,7 @@ npm run package:mac
 
 Double-click **Casewright Studio.app** in **dist**. You can move the whole app to Applications. The default local build is unsigned and specific to the build architecture. It includes Node, Chromium and the Playwright recorder. Launching it needs no terminal, separate browser or npm installation.
 
-Studio chooses a free port on `127.0.0.1` and opens a dedicated Chromium window. Closing the workspace stops its server and discards its temporary browser profile. Saved projects share the command-line version’s database. Raw recordings, including partial captures, stay in `~/.casewright/recordings/`. Delete them when finished. Finder launches use the default settings unless you configure the app environment separately.
+Studio chooses a free port on `127.0.0.1` and opens a dedicated Chromium window. Closing the workspace stops its server and discards its temporary browser profile, so the app returns to Dark IDE on the next launch. Saved projects share the command-line version’s database. Raw recordings, including partial captures, stay in `~/.casewright/recordings/`. Delete them when finished. Finder launches use the default settings unless you configure the app environment separately.
 
 ### Sign and notarize a release
 
@@ -77,7 +79,7 @@ For the automated package check, install `desktop-file-utils xdotool xvfb xauth`
 
 ## Check the packaged launch
 
-1. Quit any running copy. Open the app from Finder, File Explorer or the Linux Applications menu and check that the example appears without a terminal. **Healthy build** should be disabled and **Export test** hidden.
+1. Quit any running copy. Open the app from Finder, File Explorer or the Linux Applications menu and check that the example appears without a terminal. **Run** beside **Healthy build** should be disabled and **Export test** hidden.
 2. Choose **Record actions**, start at `/demo`, click **Add driver** and close the recorder. Confirm the recording opens as a draft and still requires approval.
 3. Load the example again, review it and approve the version. Check that **Healthy build** passes and **Export test** saves a spec in Downloads. Edit a step and confirm that running and exporting require fresh approval.
 4. For a socket check, use `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -ltnp` on Linux or `Get-NetTCPConnection -State Listen -OwningProcess (Get-Process node).Id` in PowerShell while Studio is open. The new Node listener must show only `127.0.0.1` with a dynamic port. Close the workspace and confirm that listener disappears.
@@ -101,8 +103,9 @@ Open [http://127.0.0.1:4317](http://127.0.0.1:4317) manually. Use the address pr
 ## Catch a bug in the sample form
 
 1. Click **Load example**. The rule says a blank license number must show a validation message and leave the driver list empty.
-2. Review the steps and Playwright preview. Click **Approve test**.
-3. Run **Healthy build**, then **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
+2. Review the steps and the code in **Playwright preview**. Select a step to highlight its code.
+3. Choose **Approve test** in the **Human approval gate**, confirm your review and choose **Approve version**. **Export test** then appears in the gate, and the runs below it become available. Editing the plan requires approval again.
+4. Under **Test runs**, choose **Run** beside **Healthy build**, then beside **Faulty build**. Both show the expected alert. Only the faulty form adds a driver, so the final count check fails there.
 
 Under **Test runs**, choose **Run browser** to switch from Chromium (the default) to Firefox or WebKit. For a source checkout, install the optional browsers with `npx playwright install firefox webkit`. Choose **Screen size** for desktop (1280 × 720, the default) or mobile (390 × 844). This changes the viewport only, without emulating touch or a mobile user agent. Each report names the browser and screen size used.
 
@@ -237,7 +240,7 @@ Saving is explicit. Unsaved changes stay in this tab. **Save plan** still downlo
 - **Undo or redo edits.** Use **Undo** (Ctrl/⌘+Z) and **Redo** (Ctrl/⌘+Shift+Z or Ctrl+Y) above the steps. Studio keeps the last 100 step and data row changes in this tab. Loading a plan clears the history. Undo and redo always return the plan to draft for approval.
 - **Pick a locator.** In the step editor, choose **Pick element** for `/demo` or a page on `CASEWRIGHT_APP_ORIGIN`. Click an element in the initial viewport to fill a unique locator. Studio opens a fresh Chromium preview for 90 seconds. It does not replay steps or send the click to the app. Review the locator and choose **Save changes** to return the plan to draft. **Cancel picking** keeps the current fields.
 
-If a workflow starts after sign-in, set **Login state path** to a name like `playwright/.auth/reviewer.json`. The exported spec uses this path as Playwright’s `storageState`. Studio runs always start without loading it. Changing or clearing the path resets approval. Never record sign-in, paste credentials or cookies, or commit a login state file.
+If a workflow starts after sign-in, open **Start URL, login and requirement** and set **Login state path** to a name like `playwright/.auth/reviewer.json`. The exported spec uses this path as Playwright’s `storageState`. Studio runs always start without loading it. Changing or clearing the path resets approval. Never record sign-in, paste credentials or cookies, or commit a login state file.
 
 When creating a project for a marked plan, Studio shows the change to `.gitignore`. Review and confirm any edit to an existing file. In an existing Playwright project, add `playwright/.auth/` yourself. Verify the file is ignored and untracked before signing in.
 

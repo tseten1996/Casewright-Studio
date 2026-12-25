@@ -17,7 +17,7 @@ Issue #110 covers the Studio workspace. The audit used Chromium, Playwright keyb
 | Test requests | Submitting returns focus to the request field. Each Delete request button identifies the request by number and text. Confirming deletion moves focus to the Saved requests summary. |
 | Sidebar | The Sidebar button reports its state with `aria-expanded`. Collapsing it leaves an icon strip whose buttons keep their accessible names, with the inbox count still visible. If a saved workflow had focus, focus moves to the Sidebar button. Active scenario moves focus to Test name. Knowledge base and Projects stay available as focus targets when a dialog closes. |
 | Scenario fields | Start URL, Login state path and Requirement share a native disclosure. Its summary gives their current state. It opens for a new test or an empty Start URL, and Studio never closes it. |
-| Theme | Light theme is a toggle button with `aria-pressed`. Dark IDE is the default whatever the system preference. The choice is kept in this browser, or until the page closes if storage is blocked. Text keeps at least 4.5:1 contrast, and field borders and focus outlines at least 3:1, in both themes. |
+| Theme | Light theme is a toggle button with `aria-pressed`. Dark IDE is the default whatever the system preference, and pressing the button switches to Crisp Daylight. Studio and Dashboard remember the choice in the same browser and origin, or until the page closes if storage is blocked. The desktop app starts with a fresh profile, so it returns to Dark IDE on the next launch. Text keeps at least 4.5:1 contrast, and field borders and focus outlines at least 3:1, in both themes. |
 | Narrow and short windows | Below 800px wide, the sidebar and panes stack in reading order. Below 800px wide or 600px high, the page scrolls instead of each pane. |
 | Dialogs and notifications | Native modal dialogs isolate the background. Tab and Shift+Tab wrap within the active dialog. Escape returns to the opener. Replaced or hidden controls use a related focus target. Notifications wait for the workspace to become active again. |
 
@@ -32,5 +32,5 @@ For a manual speech check, enable a screen reader and start Studio with the samp
 3. Move to a step's line button and listen for its line numbers and step. Review the preview, explicitly approve and export. Run the healthy build and listen for launch and completion.
 4. Save to knowledge base. Open the entry under Saved workflows, inspect the version and download link, then dismiss. Verify focus returns to the entry.
 5. Collapse Sidebar, then move through its buttons and listen for each name. Expand it again.
-6. Toggle Light theme and listen for its pressed state.
+6. Toggle Light theme in Studio and Dashboard and listen for its pressed state.
 7. Move a step and verify that approval is cleared and execution and export are unavailable.
