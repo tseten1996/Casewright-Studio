@@ -67,6 +67,42 @@ async function readDownload(page, trigger) {
   return { name: download.suggestedFilename(), data: JSON.parse(await readFile(await download.path(), 'utf8')) };
 }
 
+/** Saves an approved test through the local API, as Save revision does. */
+async function saveWorkflow(page, title) {
+  const post = async (path, data) => {
+    const response = await page.request.post(path, {
+      headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' }, data,
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const saved = { ...plan, title };
+  const { token } = await post('/api/approve', { plan: saved, reviewed: true });
+  return post('/api/projects/save', { plan: saved, notes: '', requirement: '', token });
+}
+
+async function connectModel(page) {
+  await page.route('**/api/info', async route => {
+    const info = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...info, provider: { enabled: true, model: 'mock-model', origin: 'http://localhost:11434' } } });
+  });
+}
+
+const drafted = { ...example, title: 'Drafted assistant' };
+
+/** Answers draft requests and records what each one sent. */
+async function mockDraft(page, reply = {}) {
+  const sent = [];
+  await page.route('**/api/blueprint/draft', route => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      blueprint: drafted, findings: [], digest: 'a'.repeat(64), markdown: '',
+      questions: ['Who approves a new driver?'], warnings: ['The roster tool is assumed.'], ...reply,
+    } });
+  });
+  return sent;
+}
+
 test('imports, edits, resolves, approves and exports with only the keyboard', async ({ page }) => {
   const press = async (locator, key = 'Enter') => {
     await locator.focus();
@@ -259,6 +295,150 @@ test('a token the server no longer knows returns the blueprint to Draft', async 
   await expect(button(page, 'Approve blueprint')).toBeFocused();
 });
 
+test('a saved workflow opens as the same draft each time and clears an earlier approval', async ({ page }) => {
+  await saveWorkflow(page, 'Blank license workflow');
+  await loadExample(page);
+  const versions = [];
+  for (let i = 0; i < 2; i++) {
+    await importBlueprint(page, example);
+    await approveBlueprint(page);
+    await button(page, 'From saved workflow').click();
+    const workflows = page.locator('#dialog').getByRole('combobox', { name: 'Approved workflow' });
+    const option = await workflows.locator('option', { hasText: 'Blank license workflow · Project v1' }).first().getAttribute('value');
+    await workflows.selectOption(option);
+    await page.locator('#submit').click();
+    await expect(page.locator('#blueprint-status')).toHaveText('Blank license workflow');
+    await expect(button(page, 'From saved workflow')).toBeFocused();
+    await expect(badge(page)).toHaveText('Draft');
+    await expect(button(page, 'Export blueprint')).toBeHidden();
+    await expect(button(page, 'Approve blueprint')).toBeDisabled();
+    await expect(page.locator('#blueprint-findings')).toContainText('component/no-agent');
+    await expect(page.locator('[data-edit^="check-"]')).toHaveCount(4);
+    versions.push(await page.locator('#blueprint-version').textContent());
+  }
+  expect(versions[0]).toMatch(/^Version [a-f0-9]{12}$/);
+  expect(versions[1]).toBe(versions[0]);
+});
+
+test('a workflow that changed after it was listed is rejected and keeps the open blueprint', async ({ page }) => {
+  const { id } = await saveWorkflow(page, 'Stale workflow');
+  await loadExample(page);
+  await approveBlueprint(page);
+  await button(page, 'From saved workflow').click();
+  const workflows = page.locator('#dialog').getByRole('combobox', { name: 'Approved workflow' });
+  await workflows.selectOption(await workflows.locator('option', { hasText: 'Stale workflow' }).first().getAttribute('value'));
+  const response = await page.request.post('/api/projects/save', {
+    headers: { Origin: new URL(page.url()).origin, 'X-Casewright': 'studio' },
+    data: { id, base: 1, plan: { ...plan, title: 'Stale workflow' }, notes: '', requirement: '' },
+  });
+  expect(response.ok()).toBe(true);
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toContainText('Workflow changed');
+  await expect(badge(page)).toHaveText('Approved');
+  await expect(page.locator('#blueprint-status')).toHaveText(example.title);
+});
+
+test('explains how to save a workflow or connect a model when neither exists', async ({ page }) => {
+  await page.route('**/api/save-choices', route => route.fulfill({ json: [] }));
+  await openView(page);
+  await button(page, 'From saved workflow').click();
+  await expect(page.locator('#content')).toContainText('Approve a test');
+  await page.locator('#submit').click();
+  await button(page, 'Draft with AI').click();
+  await expect(page.locator('#content')).toContainText('MODEL_BASE_URL');
+  await expect(page.locator('#dialog').getByRole('textbox')).toHaveCount(0);
+  await page.locator('#submit').click();
+  await expect(button(page, 'Draft with AI')).toBeFocused();
+});
+
+test('a description is sent only after its exact text, provider and model are reviewed', async ({ page }) => {
+  await connectModel(page);
+  const sent = await mockDraft(page);
+  await loadExample(page);
+  await approveBlueprint(page);
+  await button(page, 'Draft with AI').click();
+  await expect(field(page, 'Description')).toHaveAttribute('maxlength', '4000');
+  const description = 'Adds drivers.\n<b>A person</b> approves "each" one.';
+  await field(page, 'Description').fill('  ' + description + '\n');
+  await page.locator('#submit').click();
+  await expect(page.locator('#dialog-title')).toHaveText('Review model request');
+  expect(await page.getByRole('region', { name: 'Model request' }).textContent()).toBe(description);
+  await expect(page.locator('#content')).toContainText('http://localhost:11434');
+  await expect(page.locator('#content')).toContainText('mock-model');
+  expect(sent).toEqual([]);
+
+  // Cancelling sends nothing and keeps the text.
+  await page.locator('#cancel').click();
+  expect(sent).toEqual([]);
+  await expect(badge(page)).toHaveText('Approved');
+  await button(page, 'Draft with AI').click();
+  await expect(field(page, 'Description')).toHaveValue(description);
+  await page.locator('#submit').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#blueprint-status')).toHaveText('Drafted assistant · Unsaved changes');
+  expect(sent).toEqual([{ description, consent: true }]);
+  await expect(button(page, 'Draft with AI')).toBeFocused();
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(button(page, 'Export blueprint')).toBeHidden();
+
+  const notes = page.getByRole('region', { name: 'Model notes' });
+  await expect(notes).toContainText('Who approves a new driver?');
+  await expect(notes).toContainText('The roster tool is assumed.');
+  await expect(page.locator('#blueprint-preview')).not.toContainText('Who approves');
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id }) => id)).toEqual([]);
+  await page.unroute('**/api/blueprint/draft');
+  await button(page, 'Edit title and target').click();
+  await page.locator('#submit').click();
+  await approveBlueprint(page);
+  const { data } = await readDownload(page, () => button(page, 'Export blueprint').click());
+  expect(data).toEqual(drafted);
+
+  // Notes describe one draft, so another blueprint removes them.
+  await button(page, 'Load example').click();
+  await expect(notes).toBeHidden();
+});
+
+test('a rejected model draft changes nothing and is not retried', async ({ page }) => {
+  await connectModel(page);
+  let requests = 0;
+  await page.route('**/api/blueprint/draft', route => {
+    requests++;
+    return route.fulfill({ status: 400, json: { error: 'The model returned an invalid blueprint.' } });
+  });
+  await loadExample(page);
+  await approveBlueprint(page);
+  await button(page, 'Draft with AI').click();
+  await field(page, 'Description').fill('Adds drivers.');
+  await page.locator('#submit').click();
+  await page.locator('#submit').click();
+  await expect(page.locator('#error')).toHaveText('The model returned an invalid blueprint.');
+  await expect(page.locator('#submit')).toHaveText('Send and draft');
+  expect(requests).toBe(1);
+  await page.locator('#cancel').click();
+  await expect(badge(page)).toHaveText('Approved');
+  await expect(page.getByRole('region', { name: 'Model notes' })).toBeHidden();
+});
+
+test('unsaved edits need confirmation before a model draft replaces them', async ({ page }) => {
+  await connectModel(page);
+  const sent = await mockDraft(page);
+  await loadExample(page);
+  await button(page, 'Edit title and target').click();
+  await field(page, 'Title').fill('Mine');
+  await page.locator('#submit').click();
+  await button(page, 'Draft with AI').click();
+  await field(page, 'Description').fill('Adds drivers.');
+  await page.locator('#submit').click();
+  const discard = page.locator('#dialog').getByLabel('Discard my unsaved blueprint changes');
+  await expect(discard).toHaveJSProperty('required', true);
+  await page.locator('#submit').click();
+  expect(sent).toEqual([]);
+  await discard.check();
+  await page.locator('#submit').click();
+  await expect(page.locator('#blueprint-status')).toContainText('Drafted assistant');
+});
+
 test('unsaved edits need confirmation before they are replaced or the page closes', async ({ page }) => {
   await loadExample(page);
   const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -267,7 +447,8 @@ test('unsaved edits need confirmation before they are replaced or the page close
   await field(page, 'Title').fill('Mine');
   await page.locator('#submit').click();
   expect(await guarded()).toBe(true);
-  for (const name of ['New blueprint', 'Import blueprint', 'Load example']) {
+  await saveWorkflow(page, 'Guarded workflow');
+  for (const name of ['New blueprint', 'Import blueprint', 'From saved workflow', 'Load example']) {
     await button(page, name).click();
     await expect(page.locator('#dialog').getByLabel('Discard my unsaved blueprint changes')).toHaveJSProperty('required', true);
     await page.keyboard.press('Escape');

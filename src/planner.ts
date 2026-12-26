@@ -15,7 +15,7 @@ Assertions without value: visible, hidden, checked. Assertions requiring value: 
 Locator is {"by":"role","role":"button","name":"Save"} (empty name allowed for roles) or {"by":"label","name":"Name"} with by=label, text or testId. Names are exact. Allowed roles: ${roles.join(', ')}.
 No selectors, code, regex, markdown, URLs or extra keys.`;
 
-function configuration() {
+export function configuration() {
   const base = process.env.MODEL_BASE_URL?.trim();
   const model = process.env.MODEL_NAME?.trim();
   const key = process.env.MODEL_API_KEY?.trim();
@@ -48,7 +48,7 @@ function safeStep(raw: unknown) {
   return step;
 }
 
-function checkData(data: unknown) {
+export function checkData(data: unknown) {
   const json = JSON.stringify(data);
   if (
     configuredSecrets().some(key => json.includes(key)) ||
@@ -110,7 +110,7 @@ async function readContent(response: Response): Promise<string> {
   return choice.message.content;
 }
 
-function notes(value: unknown) {
+export function notes(value: unknown) {
   if (
     !Array.isArray(value) ||
     value.length > 8 ||
@@ -140,7 +140,7 @@ function parseDraft(content: string, url: string, prefix: Prompt['steps'], revis
   return { plan, questions: notes(draft.questions), warnings: notes(draft.warnings) };
 }
 
-async function requestModel(
+export async function requestModel(
   { endpoint, model, key }: ReturnType<typeof configuration>, instructions: string, prompt: object, onRequest?: () => void,
 ) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
@@ -165,7 +165,7 @@ async function requestModel(
   } catch {
     throw new Error(
       signal.aborted
-        ? 'The planner timed out after 45 seconds. Try a shorter recording.'
+        ? 'The planner timed out after 45 seconds. Try a shorter request.'
         : 'The planner did not return a complete response. Check the server settings and model compatibility.',
     );
   }

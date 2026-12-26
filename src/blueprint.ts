@@ -73,7 +73,7 @@ function problem(issue: z.core.$ZodIssue) {
 
 const urlCredentials = /:\/\/[^\s/?#]+@/;
 
-function checkSecrets(value: unknown, path: PropertyKey[] = []) {
+export function checkSecrets(value: unknown, path: PropertyKey[] = []) {
   if (typeof value === 'string') {
     const field = fieldName(path);
     // The shared checks expect a key next to its colon, so drop the closing quote of JSON-style keys.
