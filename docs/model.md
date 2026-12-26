@@ -74,7 +74,7 @@ Only the original target URL is used. A draft grants no approval and triggers no
 
 In the [Blueprint view](blueprint.md#draft-with-ai), **Draft with AI** asks the same configured model for one blueprint. `POST /api/blueprint/draft` requires `consent: true` and a `description`. Studio shows the exact description, the provider origin and the model name first.
 
-The request sends the trimmed description, a fixed instruction and the model identifier. It does not send the open test, the open blueprint, saved workflows, repository contents or files. Before sending, Studio rejects descriptions that contain configured keys, likely credentials, email addresses, card numbers, redaction markers or full URLs. This is a heuristic, so use synthetic data.
+The request sends the trimmed description, a fixed instruction and the model identifier. It does not send the open test, the open blueprint, saved workflows, repository contents or files. Before sending, Studio rejects descriptions that contain configured keys, likely credentials, email addresses, any number of 10 or more digits (including one grouped with spaces, dots, parentheses or dashes, such as a card number), redaction markers or full URLs. This is a heuristic, so use synthetic data.
 
 The reply must be a JSON object with only `blueprint`, `questions` and `warnings`. Studio discards the whole reply if it is larger than 128 KiB, contains a likely secret or full URL, has an unknown field such as `approved`, or fails [blueprint validation](blueprint.md#validation). It allows up to eight questions and eight warnings of 512 characters each.
 

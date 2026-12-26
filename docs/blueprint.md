@@ -27,7 +27,7 @@ Both options replace the open blueprint, clear its approval and open an unapprov
 - The workflow becomes one component named after the test.
 - Each assertion becomes one `behavior` seam. It gives the start URL, the actions before the check and the expected outcome.
 - Values typed or selected in fields, field value checks, parameter defaults, data rows and the login state path are left out. Locator names, expected text and counts, pressed keys and paths are kept, so review them.
-- Long names, expected text and lists of actions are shortened. Hidden formatting characters are removed.
+- Long names, expected text, URLs and lists of actions are shortened so that every check fits in the 256 KiB limit. Text outside basic Latin is shortened sooner because it takes more space. Hidden formatting characters are removed.
 - Nothing is invented. The `component/no-agent` finding stays until you add an agent. Findings for tools and write access appear as you add them.
 
 A workflow whose text looks like a credential in the blueprint checks is rejected.

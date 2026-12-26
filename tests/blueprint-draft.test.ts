@@ -91,6 +91,25 @@ test('the longest workflow and unusual text still convert to a valid blueprint',
   assert.match(seams[0].when, /^Earlier steps are omitted\. Click /);
 });
 
+// Every seam repeats its context, so these plans once exceeded the 256 KiB limit for a blueprint.
+const crowded = (text: string, url = '/demo') => {
+  const locator = { by: 'text', name: text, container: { role: 'row', hasText: text }, position: 'first' };
+  return validatePlan({ title: 'Crowded', url, steps: [
+    ...Array(5).fill({ action: 'click', locator }), ...Array(75).fill({ action: 'text', locator, value: text }),
+  ] });
+};
+
+test('a workflow with many long steps keeps every seam within the size limit', () => {
+  for (const [text, url] of [
+    ['界'.repeat(512), 'https://example.test/' + '界'.repeat(490)], ['"\\'.repeat(256), '/demo'], ['😀'.repeat(256), '/demo'],
+  ]) {
+    const blueprint = blueprintFromPlan(crowded(text, url));
+    assert.equal(blueprint.seams.length, 75);
+    // Leave room for the fields that an approval or export request adds.
+    assert.ok(Buffer.byteLength(JSON.stringify(blueprint)) < 240 * 1024);
+  }
+});
+
 async function studio(t: TestContext) {
   const server = makeServer(':memory:').listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -141,6 +160,18 @@ test('an approved saved version gives the same draft every time, and stale or un
   await call('/api/projects/save', { ...project, id, base: 1, plan: { ...plan, title: 'Edited' } });
   for (const version of [1, 2]) assert.equal((await from({ workflow: { ...saved, version } })).status, 409);
   assert.equal(network.mock.callCount(), 0);
+});
+
+test('a large approved workflow converts to the same digest twice', async t => {
+  const call = await studio(t);
+  const large = crowded('界'.repeat(160));
+  const { body: { token } } = await call('/api/approve', { plan: large, reviewed: true });
+  await call('/api/projects/save', { plan: large, notes: '', requirement: '', token });
+  const { body: [workflow] } = await call('/api/save-choices', {});
+  const first = await call('/api/blueprint/from-workflow', { workflow });
+  assert.equal(first.status, 200, first.body.error);
+  assert.equal(first.body.blueprint.seams.length, 75);
+  assert.equal((await call('/api/blueprint/from-workflow', { workflow })).body.digest, first.body.digest);
 });
 
 const reply = { blueprint: example, questions: ['Who approves a new driver?'], warnings: ['The roster tool is assumed.'] };
@@ -197,6 +228,8 @@ test('no model request occurs without consent, configuration or a valid descript
     'Use the key synthetic-placeholder.', 'Sign in with password: hunter2', '{"password": "hunter2"}', 'Send Bearer abcdef',
     'Use sk-' + 'a'.repeat(20), 'Connect to postgres://ada:pw@db.example.test', 'Ask ada@example.test for access', 'Name: [REDACTED]',
     'Open https://example.test/drivers',
+    'Checkout pays with 4242 4242 4242 4242 and shows a receipt.', 'Pay with card 4242-4242-4242-4242.',
+    'Pay with (4242424242424242).', 'Pay with\u00a04242\u00a04242\u200b4242\u20114242 today.', 'The number is 123-45-6789, then submit.',
   ]) {
     const { status, body } = await draft({ description: value });
     assert.equal(status, 400, String(value));
@@ -208,7 +241,8 @@ test('no model request occurs without consent, configuration or a valid descript
   assert.match(body.error, /MODEL_NAME/);
   assert.equal(stub.mock.callCount(), 0);
   process.env.MODEL_NAME = 'example:model';
-  assert.equal((await draft({ description: 'x'.repeat(4000) })).status, 200);
+  for (const value of ['x'.repeat(4000), 'Keeps 12 drivers, 30 days of history and 2026-12-25 as the start date.'])
+    assert.equal((await draft({ description: value })).status, 200);
 });
 
 test('blueprint and test drafts share one active model request', async t => {

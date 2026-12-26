@@ -17,11 +17,20 @@ const states: Partial<Record<Step['action'], string>> = {
 // Plans allow characters that a blueprint rejects because they can hide or reorder text.
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
 
-function quote(value: string, max: number) {
-  const text = plain(value);
-  // Do not cut a surrogate pair in half.
-  return '“' + (text.length > max ? text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : text) + '”';
+// Each seam repeats its context, so limit serialized bytes. A full plan of 80 checks must fit in one blueprint.
+const size = (text: string) => Buffer.byteLength(JSON.stringify(text));
+
+function shorten(text: string, max: number) {
+  if (size(text) <= max) return text;
+  let kept = '';
+  for (const character of text) {
+    if (size(kept + character + '…') > max) break;
+    kept += character;
+  }
+  return kept + '…';
 }
+
+const quote = (value: string, max: number) => '“' + shorten(plain(value), max) + '”';
 
 // A label such as “Password:” would read as a credential once more text follows its colon.
 const label = (name: string) => quote(name.replace(/[\s:=]+$/, ''), 160);
@@ -56,10 +65,10 @@ function describeSteps(steps: Step[]) {
   if (!steps.length) return 'The page opens.';
   const lines = steps.map(interaction);
   const full = lines.join(' ');
-  if (full.length <= 1000) return full;
+  if (size(full) <= 1000) return full;
   const omitted = 'Earlier steps are omitted. ';
   // The steps closest to the check explain it best.
-  while (omitted.length + lines.join(' ').length > 1000) lines.shift();
+  while (size(omitted + lines.join(' ')) > 1000) lines.shift();
   return omitted + lines.join(' ');
 }
 
@@ -77,7 +86,7 @@ export function blueprintFromPlan(plan: Plan): Blueprint {
     agents: [], servers: [], skills: [], guardrails: [],
     seams: checks.map((check, i) => ({
       id: 'check-' + (i + 1), covers: 'workflow', kind: 'behavior',
-      given: `The workflow starts at ${plan.url}${plan.loginStatePath ? ' with a saved login state' : ''}.`,
+      given: `The workflow starts at ${shorten(plan.url, 512)}${plan.loginStatePath ? ' with a saved login state' : ''}.`,
       when: describeSteps(plan.steps.slice(0, plan.steps.indexOf(check)).filter(step => !isAssertion(step))),
       then: outcome(check),
     })),
@@ -101,7 +110,10 @@ function checkDescription(input: unknown) {
   const description = input.trim();
   checkData({ description });
   checkSecrets({ description });
-  if (description.split(/\s+/).some(word => sensitive('', word)))
+  const normalized = description.normalize('NFKC');
+  // Card, account and phone numbers are often grouped, so look for them before splitting into words.
+  if (/(?:\d[\s.()\p{Pd}\p{Cf}]*){9}\d|\d{3}-\d{2}-\d{4}/u.test(normalized) ||
+      normalized.split(/\s+/).some(word => sensitive('', word)))
     throw new Error('Remove possible credentials or personal data from the description.');
   return description;
 }
