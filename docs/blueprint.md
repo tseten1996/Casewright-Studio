@@ -93,6 +93,32 @@ Findings follow the order of this table, then the order of the document. Each ha
 
 `blueprintMarkdown` returns a readable summary. Text from the blueprint is encoded so that HTML, links, mentions and code fences appear as plain characters.
 
+## Generated layout
+
+**Not yet available in Studio.** No Studio view, route or export creates these files, and Studio does not write or run them. `buildScaffold` in [`src/scaffold.ts`](../src/scaffold.ts) validates a blueprint and returns the files in memory with a SHA-256 digest of their paths and contents. The same blueprint always gives the same files in the same order.
+
+```text
+package.json
+README.md
+blueprint.json
+agents/<id>.md
+skills/<id>/SKILL.md
+lib/contracts.mjs
+servers/<id>/contract.json
+servers/<id>/handlers.mjs
+servers/<id>/server.mjs
+tests/contract.test.mjs
+tests/protocol.test.mjs
+```
+
+- **Code** is copied from fixed templates in [`src/scaffold-templates/`](../src/scaffold-templates/). Blueprint text goes only into the JSON and Markdown files.
+- **Servers** marked `scaffold` get an MCP server over stdio that lists the declared tools and requires every declared input. Servers marked `existing` get no code. The generated README lists them for manual setup.
+- **Handlers** report "not implemented" until the project owner adds a function for each tool.
+- **Write tools** are denied until the project owner supplies an `authorize` function that returns `true` for the call. Other guardrails are written into the agent files, and no generated code enforces them.
+- **Contract tests** check each contract against the blueprint and need no installed packages. **Protocol tests** start each server and check it with an MCP client.
+- **Seams** of both kinds become `test.todo` entries with their given, when and then text, because a generated check cannot show that the behavior exists.
+- **Dependencies** are not installed. The MCP packages are pinned to the versions that Studio uses.
+
 ## Approval and export
 
 The local server exports a blueprint only with a token issued for that exact version. Send each request as a JSON object with the document in `blueprint`.
