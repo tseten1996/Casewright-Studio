@@ -70,6 +70,16 @@ The provider receives one nonstreaming request with system and user messages and
 
 Only the original target URL is used. A draft grants no approval and triggers no browser action. The adapter has no repository, shell or browser tools. Limits are 4,000 requirement characters, 80 total steps, an assertion at the end, up to eight questions and eight warnings, 45 seconds and 128 KiB of provider response. Redirects and automatic retries are disabled. If a draft is rejected, check the endpoint prefix, model JSON support, credentials, expected outcome and step count. Provider errors are intentionally kept out of the browser.
 
+## Blueprint drafts
+
+In the [Blueprint view](blueprint.md#draft-with-ai), **Draft with AI** asks the same configured model for one blueprint. `POST /api/blueprint/draft` requires `consent: true` and a `description`. Studio shows the exact description, the provider origin and the model name first.
+
+The request sends the trimmed description, a fixed instruction and the model identifier. It does not send the open test, the open blueprint, saved workflows, repository contents or files. Before sending, Studio rejects descriptions that contain configured keys, likely credentials, email addresses, card numbers, redaction markers or full URLs. This is a heuristic, so use synthetic data.
+
+The reply must be a JSON object with only `blueprint`, `questions` and `warnings`. Studio discards the whole reply if it is larger than 128 KiB, contains a likely secret or full URL, has an unknown field such as `approved`, or fails [blueprint validation](blueprint.md#validation). It allows up to eight questions and eight warnings of 512 characters each.
+
+Test drafts, revisions, check ranking and blueprint drafts share one request at a time. A second request returns 409. The 45-second timeout applies, and nothing is retried automatically. A draft grants no approval and gives the model no tools.
+
 ## Ranking observed checks
 
 After a passing healthy demo run or comparison, choose **Rank checks with model** to preview the requirement and observed checks. **Send and rank** authorizes one request. Studio verifies the approved plan, token and exact suggestion list locally at `POST /api/rank`. Only the requirement and observed suggestions go into the provider’s user message.

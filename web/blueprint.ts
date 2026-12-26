@@ -1,7 +1,8 @@
 import type { Blueprint, BlueprintFinding } from '../src/blueprint.js';
 import type { BlueprintControls } from './app.js';
 
-type Review = { blueprint: Blueprint, findings: BlueprintFinding[], digest: string };
+type Review = { blueprint: Blueprint, findings: BlueprintFinding[], digest: string, questions?: string[], warnings?: string[] };
+type Choice = { source: string, id: string, version: number, title: string };
 type Item = { id: string, [key: string]: any };
 /** Finds an item's list in any copy of the blueprint. */
 type ListOf = (blueprint: Blueprint) => Item[];
@@ -152,6 +153,7 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
   // The server's reply for the current draft. Without one, nothing can be saved or approved.
   let review: Review, problem = '';
   let token = '', saved: string, version = 0;
+  let description = '';
   const dirty = () => Boolean(draft) && JSON.stringify(draft) !== saved;
 
   function warnBeforeLeaving(event: BeforeUnloadEvent) {
@@ -281,7 +283,22 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
     section.append(header, list);
     return { key, section, count, add, list, listOf };
   });
-  $('blueprint-summary').after(...sections.map(({ section }) => section));
+  const modelNotes = element('section'), notesHeading = element('h2', 'Model notes');
+  notesHeading.id = 'blueprint-notes';
+  modelNotes.setAttribute('aria-labelledby', notesHeading.id);
+  $('blueprint-summary').after(modelNotes, ...sections.map(({ section }) => section));
+
+  /** Shows what the model asked or assumed. These notes never become part of the blueprint. */
+  function renderNotes(questions: string[] = [], warnings: string[] = []) {
+    modelNotes.hidden = !questions.length && !warnings.length;
+    modelNotes.replaceChildren(notesHeading, element('p', 'Resolve these before approval. They are not part of the blueprint.'));
+    for (const [title, notes] of Object.entries({ Questions: questions, Warnings: warnings })) {
+      if (!notes.length) continue;
+      const list = element('ul', '', 'findings');
+      list.append(...notes.map(note => element('li', note)));
+      modelNotes.append(element('h3', title), list);
+    }
+  }
 
   function render() {
     $('blueprint-edit').hidden = !draft;
@@ -322,17 +339,20 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
     renderReview();
   }
 
-  /** Opens a complete blueprint as a clean draft, or leaves the current one alone if the server rejects it. */
-  async function open(read: () => unknown) {
+  const reviewed = (blueprint: unknown): Promise<Review> => api('/api/blueprint/review', { blueprint });
+
+  /** Opens a reviewed blueprint as a clean draft, or leaves the current one alone if the server rejects it. */
+  async function open(load: () => Promise<Review>, unsaved = false) {
     const current = version, inDialog = $('dialog').open;
-    const reply: Review = await api('/api/blueprint/review', { blueprint: await read() });
+    const reply = await load();
     // Never replace a draft that was edited, or is being edited, during the wait.
     if (current !== version || $('dialog').open !== inDialog) return;
     version++;
     review = reply;
     draft = reply.blueprint;
-    saved = JSON.stringify(draft);
+    saved = unsaved ? undefined : JSON.stringify(draft);
     token = problem = '';
+    renderNotes(reply.questions, reply.warnings);
     render();
     toast('Opened as a draft.');
   }
@@ -388,6 +408,7 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
   $('blueprint-new').onclick = () => {
     openFields('New blueprint', 'Create blueprint', about, {}, values => {
       saved = undefined;
+      renderNotes();
       void commit({
         format: 'casewright-blueprint/v1', title: values.title, target: values.target,
         components: [], agents: [], servers: [], skills: [], guardrails: [], seams: [],
@@ -416,11 +437,90 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
       } catch {
         throw new Error('Could not read blueprint JSON.');
       }
-      await open(() => data);
+      await open(() => reviewed(data));
     });
 
+  /** Shows a dialog while a request loads, then continues unless the person closed it. */
+  async function loadInto(title: string, request: () => Promise<any>, ready: (reply: any) => void) {
+    dialog(title, '<p role="status">Loading…</p>');
+    const status = $('content').firstElementChild;
+    const waiting = () => $('dialog').open && status.isConnected;
+    try {
+      const reply = await request();
+      if (waiting()) ready(reply);
+    } catch (error) {
+      if (waiting()) status.textContent = error.message;
+    }
+  }
+
+  function chooseWorkflow(choices: Choice[]) {
+    if (!choices.length) return dialog('No approved workflow',
+      '<p>Approve a test, then save a local revision or a knowledge base version of it.</p>');
+    dialog('Start from a saved workflow',
+      '<p>Studio creates one component and one seam for each check, without a model. ' +
+        'It leaves out field values and data rows. Add the agents and tools yourself.</p>' +
+        '<label>Approved workflow<select id="blueprint-workflow" required>' +
+        choices.map(({ title, source, version, id }, i) => '<option value="' + i + '">' + escapeHTML(title) + ' · ' +
+          (source === 'project' ? 'Project' : 'Knowledge base') + ' v' + version + ' · ' + escapeHTML(id.slice(0, 6)) + '</option>').join('') +
+        '</select></label>' + (dirty() ? discard : ''),
+      'Create draft', () => {
+        const { source, id, version } = choices[Number(($('blueprint-workflow') as HTMLSelectElement).value)];
+        return open(() => api('/api/blueprint/from-workflow', { workflow: { source, id, version } }));
+      });
+  }
+
+  type Provider = { enabled: boolean, model: string, origin: string };
+  function describe(provider: Provider) {
+    if (!provider.enabled) return dialog('Connect a model',
+      '<p>Model drafting is off. Set the provider and model in the server environment, then restart Studio.</p>' +
+        '<code>MODEL_BASE_URL\nMODEL_NAME</code>' +
+        '<p>See docs/model.md for examples, credentials and data handling. Every other starting point works without a model.</p>');
+    dialog('Draft with AI',
+      '<p>Describe the application, its users and what needs a person’s approval. Only use synthetic data. Nothing is sent until you review the request.</p>' +
+        '<label>Description<textarea id="blueprint-description" rows="8" maxlength="4000" required></textarea></label>',
+      'Review request', () => {
+        description = input.value.trim();
+        if (!description) throw new Error('Description must not be blank.');
+        confirmDraft(provider);
+        return false;
+      });
+    const input = $('blueprint-description') as HTMLTextAreaElement;
+    input.value = description;
+  }
+
+  function confirmDraft({ origin, model }: Provider) {
+    dialog('Review model request',
+      '<p>Send this description to <strong>' + escapeHTML(origin) + '</strong> using ' + escapeHTML(model) +
+        '? Studio adds only its fixed drafting instructions. Your provider may log or charge for this request.</p>' +
+        '<code id="blueprint-payload" tabindex="0" role="region" aria-label="Model request"></code>' +
+        '<p>The reply opens as a draft. Review it before approval.</p>' + (dirty() ? discard : ''),
+      'Send and draft', async () => {
+        $('submit').textContent = 'Drafting…';
+        try {
+          await open(() => api('/api/blueprint/draft', { description, consent: true }), true);
+        } finally {
+          $('submit').textContent = 'Send and draft';
+        }
+      });
+    $('blueprint-payload').textContent = description;
+  }
+
+  function addStart(text: string, name: string, start: () => unknown) {
+    const button = element('button');
+    button.innerHTML = icon(name);
+    button.append(text);
+    button.onclick = start;
+    return button;
+  }
+  $('blueprint-import').after(
+    addStart('From saved workflow', 'book', () =>
+      loadInto('Start from a saved workflow', () => api('/api/save-choices', {}), chooseWorkflow)),
+    addStart('Draft with AI', 'spark', () =>
+      loadInto('Draft with AI', () => api('/api/info'), info => describe(info.provider))),
+  );
+
   $('blueprint-example').onclick = () => {
-    const load = () => open(() => api('/blueprint-sample.json'));
+    const load = () => open(async () => reviewed(await api('/blueprint-sample.json')));
     if (dirty()) dialog('Load the example blueprint?', '<p>This replaces the current blueprint.</p>' + discard, 'Continue', load);
     else load().catch(error => toast(error.message));
   };
@@ -466,5 +566,6 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
     }
   };
 
+  renderNotes();
   render();
 }

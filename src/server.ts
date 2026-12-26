@@ -173,7 +173,18 @@ export function makeServer(
   // The latest comparison can produce a candidate for each build.
   const pendingBaselines = new Map();
   const approvals = new Map<string, Approval>();
-  const blueprintRequest = blueprintApi();
+  const blueprintRequest = blueprintApi({
+    approvedPlan: ref => (projects ??= openProjects(projectFile)).approvedPlan(ref),
+    async exclusive(request) {
+      if (planning) fail('Another model request is in progress.', 409);
+      planning = true;
+      try {
+        return await request();
+      } finally {
+        planning = false;
+      }
+    },
+  });
   const commits = new Map<string, Awaited<ReturnType<typeof reviewCommit>>>();
   const savedReviews = new Map<string, SaveReview>();
   const adapters = listAdapters();
@@ -398,7 +409,7 @@ export function makeServer(
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
-      if (path.startsWith('/api/blueprint/')) return send(blueprintRequest(path, data));
+      if (path.startsWith('/api/blueprint/')) return send(await blueprintRequest(path, data));
       if (path === '/api/agent-history') return send({ records: history().list() });
       if (path === '/api/agent-history/delete' || path === '/api/agent-history/decision') {
         if (typeof data.id !== 'string') fail('Choose a proposal.');

@@ -2,19 +2,41 @@
 
 A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
 
-This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio cannot scaffold a blueprint yet. See the [roadmap](roadmap.md).
+This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts), the [starting points](#starting-points) in [`src/blueprint-draft.ts`](../src/blueprint-draft.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio cannot scaffold a blueprint yet. See the [roadmap](roadmap.md).
 
 ## Use the Blueprint view
 
 Choose **Blueprint** in the sidebar. The open test keeps its steps, undo history and approval while the view is open, and agent proposals wait until you return. **Active scenario** returns to the test. Opening a saved test also returns to it. You cannot switch views during a run or recording.
 
-1. **Start.** Choose **New blueprint**, **Import blueprint** or **Load example**. An import opens only if it passes [validation](#validation).
+1. **Start.** Choose **New blueprint**, **Import blueprint**, **From saved workflow**, **Draft with AI** or **Load example**. Each one opens as a draft, and only if it passes [validation](#validation). See [Starting points](#starting-points).
 2. **Edit.** Add, edit or delete components, agents, servers and tools, skills, guardrails and seams. Changing an id updates every reference to it. Deleting an item removes it from every agent and deletes the seams that cover it. There is no undo.
 3. **Resolve.** **Mapping** shows each component with its agents and their tools, skills, guardrails and seams. **Findings** lists the [gaps](#coverage-findings) that block approval, or the first validation error.
 4. **Approve.** Read **Blueprint preview**, which shows the exact JSON for this version, then choose **Approve blueprint**. Any edit, import or deletion returns the blueprint to **Draft** at once.
 5. **Export.** Choose **Export blueprint** to download the approved JSON.
 
 **Save draft** downloads a valid blueprint as JSON, with or without findings. Neither file contains approval state, so a reopened file always starts as a draft. Studio does not keep blueprints between page loads. It warns before unsaved edits are replaced or the page closes.
+
+## Starting points
+
+Both options replace the open blueprint, clear its approval and open an unapproved draft. If a request fails, the open blueprint and its approval stay as they were.
+
+### From a saved workflow
+
+**From saved workflow** lists the current approved project revisions and knowledge base versions. The server looks up the version you choose again and rejects it if it has changed or is no longer approved. The conversion runs locally without a model, and the same version always gives the same [digest](#digest-and-markdown).
+
+- The workflow becomes one component named after the test.
+- Each assertion becomes one `behavior` seam. It gives the start URL, the actions before the check and the expected outcome.
+- Values typed or selected in fields, field value checks, parameter defaults, data rows and the login state path are left out. Locator names, expected text and counts, pressed keys and paths are kept, so review them.
+- Long names, expected text and lists of actions are shortened. Hidden formatting characters are removed.
+- Nothing is invented. The `component/no-agent` finding stays until you add an agent. Findings for tools and write access appear as you add them.
+
+A workflow whose text looks like a credential in the blueprint checks is rejected.
+
+### Draft with AI
+
+**Draft with AI** needs a [configured model](model.md#configure-the-server). Describe the application in up to 4,000 characters, then review the exact description, the provider origin and the model name. Nothing is sent until you choose **Send and draft**. See [Blueprint drafts](model.md#blueprint-drafts) for the data sent and the limits.
+
+The server validates the whole reply and discards it on any error. It does not repair or retry a reply. Questions and warnings from the model appear under **Model notes**. They are not part of the blueprint, its digest or its export, and they disappear when you open another blueprint or reload the page. A valid draft can still be wrong, so check every item before approval.
 
 ## Sections
 
@@ -77,11 +99,13 @@ The local server exports a blueprint only with a token issued for that exact ver
 
 | Route | Also requires | Returns |
 | --- | --- | --- |
+| `POST /api/blueprint/from-workflow` | `workflow` with the `source`, `id` and `version` from `POST /api/save-choices`, in place of `blueprint` | The same fields as a review |
+| `POST /api/blueprint/draft` | `consent: true` and `description`, in place of `blueprint` | The same fields as a review, with `questions` and `warnings` |
 | `POST /api/blueprint/review` | Nothing | `blueprint`, `findings`, `digest` and `markdown` |
 | `POST /api/blueprint/approve` | `reviewed: true` and the `digest` from the review | `token` |
 | `POST /api/blueprint/export` | `token` | `blueprint` and `markdown` |
 
-- **Review** grants no approval.
+- **Review** and both starting points grant no approval. A plan sent to `from-workflow` is ignored, and a stale or unapproved version returns 409.
 - **Approval** is for a person who has read the current version. It returns 409 if the blueprint changed after review or still has findings.
 - **Export** returns 403 if the token is missing, unknown or issued for another version. Any change to the [digest](#digest-and-markdown) requires approval again.
 - **Tokens** stay in memory. A restart clears them, and the server keeps only the 64 most recent. A test plan token cannot export a blueprint, and a blueprint token cannot authorize a plan.
