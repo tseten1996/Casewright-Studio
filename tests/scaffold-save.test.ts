@@ -196,3 +196,43 @@ test('a system without an atomic rename saves nothing', async t => {
     require('node:child_process').execFileSync = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };`), 4);
   assertUntouched(parent);
 });
+
+// Each case runs both before the rename helper starts and after it has finished.
+for (const moment of ['before', 'after']) {
+  const during = (change: string) => `
+    const processes = require('node:child_process');
+    const { execFileSync } = processes;
+    const change = name => { ${change} };
+    processes.execFileSync = (...args) => {
+      const temp = fs.readdirSync('.').find(name => name.endsWith('.tmp'));
+      if (${moment === 'before'}) change(temp);
+      execFileSync(...args);
+      if (${moment === 'after'}) change('new');
+    };`;
+
+  test(`a parent replaced just ${moment} the final rename is refused and the original is cleaned`, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, during(`
+      fs.renameSync(directory, directory + '-original');
+      fs.mkdirSync(path, { recursive: true });
+      fs.writeFileSync(path + '/theirs.txt', 'keep');`)), 3);
+    assert.deepEqual(listFiles(parent), [join(target.path, 'theirs.txt')]);
+    assertUntouched(parent + '-original');
+  });
+
+  test(`a scaffold swapped just ${moment} the final rename is refused and the replacement survives`, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, during(`
+      fs.renameSync(name, '../aside');
+      fs.mkdirSync(name);
+      fs.writeFileSync(name + '/theirs.txt', 'keep');`)), 3);
+    const theirs = listFiles(parent).filter(path => path.endsWith('theirs.txt'));
+    assert.equal(theirs.length, 1);
+    assert.equal(readFileSync(theirs[0], 'utf8'), 'keep');
+    assert.equal(readFileSync(join(parent, 'unrelated.txt'), 'utf8'), 'keep');
+    // The writer no longer controls the folder that was moved away.
+    assert.equal(listFiles(join(root, 'aside')).length, files.length);
+  });
+}

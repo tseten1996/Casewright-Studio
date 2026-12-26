@@ -10,6 +10,7 @@ function refuse(status) {
 
 const same = (a, b) => Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
 const here = () => statSync('.', { bigint: true });
+const id = folder => `${folder.dev}:${folder.ino}`;
 const entry = name => lstatSync(name, { bigint: true, throwIfNoEntry: false });
 
 /** Enters a child folder and proves that no link or replacement redirected the move. */
@@ -46,18 +47,22 @@ function writeFiles(root, files) {
 }
 
 // Node's rename can replace an empty folder, so call the exclusive rename that each system provides.
-const exclusiveRename = 'my ($call, $at, $flag, $from, $to) = @ARGV; ' +
-  'exit(syscall($call + 0, $at + 0, $from, $at + 0, $to, $flag + 0) == 0 ? 0 : 1);';
+// The helper takes time to start, so it checks the parent and the finished folder again just before the move.
+const exclusiveRename = `
+  my ($call, $at, $flag, $from, $to, $directory, $parent, $root) = @ARGV;
+  sub id { my @info = lstat($_[0]); return @info ? "$info[0]:$info[1]" : '' }
+  exit 3 if id('.') ne $parent || id($directory) ne $parent || id($from) ne $root;
+  exit(syscall($call + 0, $at + 0, $from, $at + 0, $to, $flag + 0) == 0 ? 0 : 1);`;
 // System call number, "current folder" value and the flag that forbids replacing.
 const systemCalls = {
   darwin: { x64: [488, -2, 4], arm64: [488, -2, 4] }, // renameatx_np, RENAME_EXCL
   linux: { x64: [316, -100, 1], arm64: [276, -100, 1] }, // renameat2, RENAME_NOREPLACE
 };
 
-function renameExclusively(from, to) {
+function renameExclusively(from, to, directory, parent, root) {
   const options = { stdio: /** @type {const} */ ('ignore'), timeout: 10_000, windowsHide: true };
   if (process.platform === 'win32') {
-    // Directory.Move fails if the destination exists.
+    // Directory.Move fails if the destination exists. Windows cannot move the parent while this process works in it.
     const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const command = `try { [IO.Directory]::Move('${from}', '${to}') } catch { exit 1 }`;
     execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', command], options);
@@ -65,16 +70,19 @@ function renameExclusively(from, to) {
   }
   const call = systemCalls[process.platform]?.[process.arch];
   if (!call) refuse(4);
-  execFileSync('/usr/bin/perl', ['-e', exclusiveRename, '--', ...call.map(String), from, to], options);
+  execFileSync('/usr/bin/perl', ['-e', exclusiveRename, '--', ...call.map(String), from, to, directory, id(parent), id(root)], options);
 }
 
 /** Moves the finished folder into place without replacing anything. There is no fallback to a plain rename. */
-function publish(temp, name) {
+function publish(temp, name, directory, parent, root) {
   try {
-    renameExclusively(temp, name);
-  } catch {
+    renameExclusively(temp, name, directory, parent, root);
+  } catch (error) {
+    if (error.status === 3) refuse(3);
     refuse(entry(name) ? 2 : 4);
   }
+  // A successful exit does not prove that the reviewed path holds the checked files.
+  if (realpathSync('.') !== directory || !same(entry(directory), parent) || !same(entry(join(directory, name)), root)) refuse(3);
 }
 
 process.once('message', ({ directory, name, dev, ino, files }) => {
@@ -91,14 +99,16 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
     writeFiles(root, files);
     climb(parent);
     if (realpathSync('.') !== directory || !same(entry(temp), root)) refuse(3);
-    publish(temp, name);
+    publish(temp, name, directory, parent, root);
     process.exit(0);
   } catch (error) {
     try {
       climb(parent);
-      if (same(entry(temp), root)) rmSync(temp, { recursive: true, force: true });
+      // Remove the folder by identity, whether or not it was already renamed.
+      const created = [temp, name].find(path => same(entry(path), root));
+      if (created) rmSync(created, { recursive: true, force: true });
     } catch {
-      // The temporary folder was moved, so nothing here is safe to remove.
+      // The parent was lost, so nothing here is safe to remove.
     }
     process.exit(error.status ?? 1);
   }
