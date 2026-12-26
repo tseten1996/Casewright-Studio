@@ -48,7 +48,7 @@ The Playwright workflow is the verification half of the [local workbench](roadma
 
 **Agentic blueprint**
 
-Choose **Blueprint** in the sidebar to describe an agentic application before any code exists. It has its own approval gate and leaves the open test unchanged. Approve the current version to show **Export blueprint**. See [Use the Blueprint view](blueprint.md#use-the-blueprint-view).
+Choose **Blueprint** in the sidebar to describe an agentic application before any code exists. It has its own approval gate and leaves the open test unchanged. Approve the current version to show **Export blueprint** and **Preview scaffold**. Read the generated files, choose **Run contract checks**, then **Save scaffold** once they pass. Studio shows the full destination and every file before it creates the new folder. It never overwrites a folder, installs packages or runs the saved project. See [Use the Blueprint view](blueprint.md#use-the-blueprint-view).
 
 **Monitor (read-only)**
 
@@ -58,7 +58,7 @@ After approving the test, open **Other runs and evidence**, set **Attempts (k)**
 
 > **Safety model**
 >
-> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
+> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution, including scaffold checks and saves. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
 
 | Environment variable | Where to configure it |
 | --- | --- |

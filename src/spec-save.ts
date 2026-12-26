@@ -14,7 +14,7 @@ export type Destination = {
   existing?: FileSnapshot, conflicts?: boolean[], ignore?: { existing?: FileSnapshot, after: string },
 };
 
-async function checkedDirectory(folder: string) {
+export async function checkedDirectory(folder: string) {
   if (typeof folder !== 'string' || !folder.isWellFormed() || !isAbsolute(folder) ||
       /[\p{Cc}\p{Cf}]/u.test(folder) || folder.split(/[\\/]/).includes('..'))
     throw new Error('Enter an absolute folder path without .. or control characters.');

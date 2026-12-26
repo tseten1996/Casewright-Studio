@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import fs from 'node:fs/promises';
 import { request, type ServerResponse } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
@@ -243,6 +245,116 @@ async function lockStatus(call: Call, token: string, expected: 403 | 409) {
   }
 }
 
+async function pass(call: Call, token: string) {
+  const confirmation = await confirmed(call, token);
+  const { status, body } = await call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true });
+  assert.equal(status, 200);
+  assert.equal(body.passed, true);
+}
+
+function saveFolder(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'casewright-save-api-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, 'parent');
+  mkdirSync(folder);
+  return { root, folder };
+}
+
+const name = 'driver-entry-assistant';
+const unchecked = { status: 403, body: { error: 'Run and pass the contract checks for these files first.' } };
+const unreviewed = { status: 403, body: { error: 'Review and confirm the destination again.' } };
+
+test('a checked scaffold is saved once to the reviewed folder with the previewed bytes', async t => {
+  const { folder } = saveFolder(t);
+  const call = await studio(t);
+  const token = await approved(call);
+  await pass(call, token);
+  const request = { blueprint: example, token };
+  assert.deepEqual(await call('/api/blueprint/folders', { ...request, folder }), {
+    status: 200, body: { directory: folder, parent: join(folder, '..'), children: [] },
+  });
+  const review = await call('/api/blueprint/save-path', { ...request, manifest: scaffold.digest, folder });
+  const { confirmation, ...shown } = review.body;
+  const path = join(folder, name);
+  assert.deepEqual(shown, { path, files: scaffold.files.map(file => file.path) });
+  assert.deepEqual(readdirSync(folder), []);
+
+  const save = { ...request, confirmation, confirm: true };
+  // Files, names and paths from the browser are ignored.
+  const saved = await call('/api/blueprint/save', { ...save, files: [{ path: 'x', content: 'x' }], name: 'x', path: '/x', folder: '/x' });
+  assert.deepEqual(saved, { status: 200, body: { path } });
+  assert.deepEqual(readdirSync(folder), [name]);
+  for (const file of scaffold.files) assert.deepEqual(readFileSync(join(path, file.path)), Buffer.from(file.content), file.path);
+  assert.deepEqual(await call('/api/blueprint/save', save), unreviewed);
+  assert.equal((await call('/api/blueprint/save-path', { ...request, manifest: scaffold.digest, folder })).status, 409);
+});
+
+test('no scaffold is saved without the approval, a pass and a fresh destination review', async t => {
+  const { folder } = saveFolder(t);
+  const call = await studio(t);
+  const token = await approved(call), other = await approved(call);
+  const review = (data: object) => call('/api/blueprint/save-path',
+    { blueprint: example, token, manifest: scaffold.digest, folder, ...data });
+  const save = (data: object) => call('/api/blueprint/save', { blueprint: example, token, confirm: true, ...data });
+  for (const path of ['folders', 'save-path', 'save'])
+    assert.deepEqual(await call('/api/blueprint/' + path, { blueprint: example, token, folder }), unchecked);
+
+  await pass(call, token);
+  for (const path of ['folders', 'save-path', 'save']) for (const data of [{ token: undefined }, { blueprint: edited }]) {
+    const refused = await call('/api/blueprint/' + path, { blueprint: example, token, folder, ...data });
+    assert.deepEqual(refused, { status: 403, body: { error: 'Review and approve this version first.' } });
+  }
+  for (const manifest of [undefined, 'f'.repeat(64), [scaffold.digest]]) assert.equal((await review({ manifest })).status, 403);
+  assert.deepEqual(await save({}), unreviewed);
+
+  const replaced = (await review({})).body.confirmation, { confirmation } = (await review({})).body;
+  for (const data of [{ confirmation: undefined }, { confirmation: replaced }, { confirmation: [confirmation] },
+    { confirmation, confirm: 'true' }]) assert.deepEqual(await save(data), unreviewed);
+  assert.equal((await save({ confirmation, blueprint: edited })).status, 403);
+  assert.deepEqual(await save({ confirmation, token: other }), unchecked);
+  await pass(call, other);
+  assert.deepEqual(await save({ confirmation, token: other }), unreviewed);
+  // A check confirmation cannot authorize a save.
+  assert.deepEqual(await save({ confirmation: await confirmed(call, token) }), unreviewed);
+
+  // Starting another check withdraws the pass, even with a reviewed destination.
+  const restore = stallWorkers(t);
+  const run = call('/api/blueprint/check', { blueprint: example, token, confirmation: await confirmed(call, token), confirm: true });
+  await lockStatus(call, token, 409);
+  assert.deepEqual(await save({ confirmation }), unchecked);
+  await call('/api/cancel', { token });
+  await run;
+  restore();
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('a save refuses unsafe folders and a destination that changed after review', async t => {
+  const { root, folder } = saveFolder(t);
+  const call = await studio(t);
+  const token = await approved(call);
+  await pass(call, token);
+  const review = (data: object = {}) => call('/api/blueprint/save-path',
+    { blueprint: example, token, manifest: scaffold.digest, folder, ...data });
+  const save = (confirmation: string) => call('/api/blueprint/save', { blueprint: example, token, confirmation, confirm: true });
+  symlinkSync(folder, join(root, 'link'));
+  for (const unsafe of [undefined, 'relative', folder + '/../parent', join(root, 'link'), join(root, 'missing')])
+    assert.equal((await review({ folder: unsafe })).status, 400, unsafe);
+
+  const occupied = (await review()).body.confirmation;
+  mkdirSync(join(folder, name));
+  assert.equal((await save(occupied)).status, 409);
+  assert.deepEqual(readdirSync(join(folder, name)), []);
+  rmSync(join(folder, name), { recursive: true });
+  // The failed attempt used its confirmation.
+  assert.deepEqual(await save(occupied), unreviewed);
+
+  const moved = (await review()).body.confirmation;
+  renameSync(folder, join(root, 'original'));
+  mkdirSync(folder);
+  assert.equal((await save(moved)).status, 409);
+  assert.deepEqual([readdirSync(folder), readdirSync(join(root, 'original'))], [[], []]);
+});
+
 test('one check runs at a time and only its own token cancels it', async t => {
   const call = await studio(t);
   const token = await approved(call), other = await approved(call);
@@ -277,9 +389,11 @@ test('blueprint routes keep the existing request boundary', async t => {
   const call = await studio(t);
   const token = await approved(call);
   const digest = blueprintDigest(example);
-  const data = { blueprint: example, digest, reviewed: true, token };
+  await pass(call, token);
+  const { folder } = saveFolder(t);
+  const data = { blueprint: example, digest, reviewed: true, token, folder, manifest: scaffold.digest };
   const { host } = new URL(trusted);
-  for (const action of ['review', 'approve', 'export', 'scaffold']) {
+  for (const action of ['review', 'approve', 'export', 'scaffold', 'folders', 'save-path']) {
     const path = '/api/blueprint/' + action;
     for (const headers of [
       { host: 'other.example.test' }, { origin: 'https://evil.test' }, { origin: undefined },

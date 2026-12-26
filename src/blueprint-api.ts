@@ -4,6 +4,8 @@ import { blueprintFromPlan, draftBlueprint } from './blueprint-draft.js';
 import type { openProjects } from './projects.js';
 import { buildScaffold } from './scaffold.js';
 import { listChecks, runChecks } from './scaffold-checks.js';
+import { reviewDestination, saveScaffold, type ScaffoldDestination } from './scaffold-save.js';
+import { listFolders } from './spec-save.js';
 
 const fail = (message: string, status = 400): never => {
   throw Object.assign(new Error(message), { status });
@@ -26,7 +28,13 @@ type Approval = {
   check?: { confirmation: string, binding: string },
   /** The version that last passed its contract checks. */
   receipt?: string,
+  /** The next save a person confirmed, the version it covers and the reviewed folder. */
+  save?: { confirmation: string, binding: string, target: ScaffoldDestination },
 };
+
+const saveRoutes = ['/api/blueprint/folders', '/api/blueprint/save-path', '/api/blueprint/save'];
+const approvedRoutes = ['/api/blueprint/export', '/api/blueprint/scaffold', '/api/blueprint/check-confirm', '/api/blueprint/check',
+  ...saveRoutes];
 
 /** Holds Studio's run lock until the work ends. The signal aborts when the run with this token is cancelled. */
 type Run = <T>(token: string, work: (signal: AbortSignal) => Promise<T>) => Promise<T>;
@@ -59,13 +67,12 @@ export function blueprintApi({ approvedPlan, exclusive }: Options) {
       approvals.set(token, { digest });
       return { token };
     }
-    if (!['/api/blueprint/export', '/api/blueprint/scaffold', '/api/blueprint/check-confirm', '/api/blueprint/check'].includes(path))
-      fail('Unknown action.', 404);
+    if (!approvedRoutes.includes(path)) fail('Unknown action.', 404);
     const token = data.token as string, approval = approvals.get(token);
     if (approval?.digest !== digest) fail('Review and approve this version first.', 403);
     if (path === '/api/blueprint/export') return { blueprint, markdown: blueprintMarkdown(blueprint) };
 
-    // Always rebuild the files here, so nothing the browser sends can reach the worker.
+    // Always rebuild the files here, so nothing the browser sends can reach the worker or the disk.
     const { files, digest: manifest } = buildScaffold(blueprint);
     const checks = listChecks(blueprint);
     const binding = createHash('sha256').update(JSON.stringify([digest, manifest, checks])).digest('hex');
@@ -74,6 +81,23 @@ export function blueprintApi({ approvedPlan, exclusive }: Options) {
       if (data.manifest !== manifest) fail('Review and confirm these files again.', 403);
       approval.check = { confirmation: randomUUID(), binding };
       return { confirmation: approval.check.confirmation };
+    }
+    if (saveRoutes.includes(path) && approval.receipt !== binding)
+      fail('Run and pass the contract checks for these files first.', 403);
+    if (path === '/api/blueprint/folders') return listFolders(data.folder as string | undefined);
+    if (path === '/api/blueprint/save-path') {
+      if (data.manifest !== manifest) fail('Review and confirm these files again.', 403);
+      const target = await reviewDestination(data.folder, blueprint.title);
+      approval.save = { confirmation: randomUUID(), binding, target };
+      return { confirmation: approval.save.confirmation, path: target.path, files: files.map(file => file.path) };
+    }
+    if (path === '/api/blueprint/save') {
+      const { save } = approval;
+      if (data.confirm !== true || !save || save.confirmation !== data.confirmation || save.binding !== binding)
+        fail('Review and confirm the destination again.', 403);
+      delete approval.save;
+      await saveScaffold(save.target, files);
+      return { path: save.target.path };
     }
     return run(token, async signal => {
       const { check } = approval;
