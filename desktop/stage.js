@@ -9,7 +9,7 @@ export function install(cwd) {
 
 export function stageStudio(resources) {
   cpSync('desktop/main.js', join(resources, 'main.js'));
-  for (const path of ['package.json', 'package-lock.json', 'LICENSE', 'src', 'web', 'examples/sample.json']) {
+  for (const path of ['package.json', 'package-lock.json', 'LICENSE', 'src', 'web', 'examples/sample.json', 'examples/blueprint.json']) {
     cpSync(['src', 'web'].includes(path) ? join('dist/build', path) : path, join(resources, path), { recursive: true });
   }
   install(resources);

@@ -148,3 +148,20 @@ test('blueprint routes keep the existing request boundary', async t => {
     assert.equal((await call(path, data, { host, origin: trusted })).status, 200);
   }
 });
+
+test('the view module and example are served on exact paths under the default policy', async t => {
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  for (const [path, type] of [['/blueprint.js', 'text/javascript'], ['/blueprint-sample.json', 'application/json']]) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get('content-type')?.split(';')[0], type);
+    assert.equal(response.headers.get('content-security-policy'),
+      "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'");
+    const body = await response.text();
+    if (path === '/blueprint-sample.json') assert.deepEqual(JSON.parse(body), example);
+    assert.equal((await fetch(base + path + '?x=1')).status, 404);
+  }
+});

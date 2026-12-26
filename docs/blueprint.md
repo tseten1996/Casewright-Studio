@@ -1,8 +1,20 @@
-# Agentic Blueprint format
-
-**Not yet available in the Studio interface.** This page describes the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts) and the local server's approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). The interface cannot open, edit or approve a blueprint yet, and Studio cannot scaffold one. See the [roadmap](roadmap.md).
+# Agentic Blueprint
 
 A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
+
+This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio cannot scaffold a blueprint yet. See the [roadmap](roadmap.md).
+
+## Use the Blueprint view
+
+Choose **Blueprint** in the sidebar. The open test keeps its steps, undo history and approval while the view is open, and agent proposals wait until you return. **Active scenario** returns to the test. Opening a saved test also returns to it. You cannot switch views during a run or recording.
+
+1. **Start.** Choose **New blueprint**, **Import blueprint** or **Load example**. An import opens only if it passes [validation](#validation).
+2. **Edit.** Add, edit or delete components, agents, servers and tools, skills, guardrails and seams. Changing an id updates every reference to it. Deleting an item removes it from every agent and deletes the seams that cover it. There is no undo.
+3. **Resolve.** **Mapping** shows each component with its agents and their tools, skills, guardrails and seams. **Findings** lists the [gaps](#coverage-findings) that block approval, or the first validation error.
+4. **Approve.** Read **Blueprint preview**, which shows the exact JSON for this version, then choose **Approve blueprint**. Any edit, import or deletion returns the blueprint to **Draft** at once.
+5. **Export.** Choose **Export blueprint** to download the approved JSON.
+
+**Save draft** downloads a valid blueprint as JSON, with or without findings. Neither file contains approval state, so a reopened file always starts as a draft. Studio does not keep blueprints between page loads. It warns before unsaved edits are replaced or the page closes.
 
 ## Sections
 

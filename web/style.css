@@ -139,7 +139,8 @@ button,
   font-size: var(--text-13);
   white-space: nowrap;
 }
-#project-status {
+#project-status,
+#blueprint-status {
   display: flex;
   min-width: 0;
   color: var(--ink);
@@ -374,6 +375,18 @@ main {
 .pane > * + * {
   border-top: 1px solid var(--line);
 }
+/* The gate stays in view below the mapping and preview, however long they are. */
+@media (width >= 800px) {
+  .blueprint {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .blueprint > :first-child {
+    grid-row: 1 / span 2;
+  }
+  .blueprint > :last-child {
+    border-top: 1px solid var(--line);
+  }
+}
 /* Each pane scrolls on its own unless the window is too short or narrow to hold them. */
 @media (width >= 800px) and (height >= 600px) {
   body {
@@ -386,7 +399,7 @@ main {
     grid-template-rows: minmax(0, 1fr);
     min-height: 0;
   }
-  main {
+  main:not(.blueprint) {
     grid-template-rows: minmax(0, 1fr);
   }
   .rail,
@@ -454,7 +467,8 @@ small {
 .narrow {
   margin-top: var(--space-3);
 }
-#total {
+#total,
+.count {
   font: var(--text-12)/1.5 var(--mono);
   display: inline-block;
   background: var(--line);
@@ -509,6 +523,7 @@ ol {
 }
 #steps .idx,
 #total,
+.count,
 .num,
 #filename,
 .desc small {
@@ -596,17 +611,19 @@ ol {
 .output {
   padding-bottom: 0;
 }
-#gate {
+.gate {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2) var(--space-4);
-  margin-inline: calc(-1 * var(--space-4));
   padding: var(--space-3) var(--space-4);
   background: var(--accent-soft);
 }
-#gate p {
+.output > .gate {
+  margin-inline: calc(-1 * var(--space-4));
+}
+.gate p {
   margin: 0;
   color: var(--ink);
 }
@@ -927,7 +944,8 @@ dialog textarea {
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
-  .rail-nav[role='group'] {
+  .rail-nav[role='group'],
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -945,7 +963,7 @@ dialog textarea {
     clip-path: none;
   }
   #rail-toggle[aria-expanded='false'] ~ .rail-nav {
-    flex: 1;
+    flex: 2;
     padding: var(--space-1);
   }
   #rail-toggle[aria-expanded='false'] ~ .rail-nav[role='group'] {
@@ -1277,6 +1295,70 @@ dialog:not([open])::backdrop,
   }
 }
 
+.blueprint-list,
+#blueprint-mapping ul {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+}
+.blueprint-list li {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  border-top: 1px solid var(--line);
+  padding-block: var(--space-1);
+}
+.blueprint-list .blueprint-list {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: var(--space-4);
+}
+.blueprint-list .desc {
+  flex-basis: 0;
+}
+.blueprint-list .desc small {
+  font-family: inherit;
+  color: var(--ink-2);
+}
+#blueprint-mapping > ul > li {
+  border-top: 1px solid var(--line);
+  padding-block: var(--space-3);
+  overflow-wrap: anywhere;
+}
+#blueprint-mapping li small {
+  display: block;
+  font-family: var(--mono);
+}
+#blueprint-mapping li li {
+  margin-top: var(--space-2);
+  padding-left: var(--space-4);
+}
+#blueprint-mapping dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-12);
+}
+#blueprint-mapping dt {
+  color: var(--muted);
+}
+#blueprint-mapping dd {
+  margin: 0;
+  font-family: var(--mono);
+}
+/* Up to 100 choices each, so keep the rows close. */
+.references .inline {
+  align-items: center;
+  min-height: var(--size-sm);
+  margin: 0;
+}
+#blueprint-preview {
+  margin-top: var(--space-2);
+}
+
 .guard {
   width: 100%;
   table-layout: fixed;
@@ -1337,13 +1419,24 @@ dialog:not([open])::backdrop,
     min-height: var(--size-sm);
   }
 }
-/* Give the width to the buttons, so all five reach 44px beside the toggle at 320px. */
+/* Give the width to the buttons, so all six reach 44px beside the toggle. */
 @media (pointer: coarse) and (width < 800px) {
   .rail > #rail-toggle[aria-expanded='false'] {
     padding-inline: var(--space-2);
   }
   #rail-toggle[aria-expanded='false'] ~ .rail-nav {
     padding-inline: 0;
+  }
+}
+/* Six touch targets and the toggle do not fit in one row, so the tools move to a second one. */
+@media (pointer: coarse) and (width < 375px) {
+  .rail:has(#rail-toggle[aria-expanded='false']) {
+    flex-wrap: wrap;
+  }
+  #rail-toggle[aria-expanded='false'] ~ .rail-nav[role='group'] {
+    flex-basis: 100%;
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
 }
 /* Four touch targets would squeeze the description, so they share the second row with the line label. */

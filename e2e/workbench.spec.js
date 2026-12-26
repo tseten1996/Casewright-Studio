@@ -311,7 +311,7 @@ test.describe('touch', () => {
     for (const width of [320, 375, 799, 800, 900, 1024, 1440]) {
       await layout(page, width, 'false');
       const buttons = await page.locator('.rail-nav button').all();
-      expect(buttons).toHaveLength(5);
+      expect(buttons).toHaveLength(6);
       for (const target of [railToggle(page), ...buttons]) {
         const { left, right, top, bottom } = await box(target);
         expect(Math.min(right - left, bottom - top), String(width)).toBeGreaterThanOrEqual(44);
@@ -343,7 +343,7 @@ test('text, controls and focus keep their contrast in both themes', async ({ pag
 });
 
 test.describe('rail', () => {
-  const names = [/^Active scenario/, /^Approval inbox \d+$/, 'Agent history', 'Knowledge base', 'Projects'];
+  const names = [/^Active scenario/, 'Blueprint', /^Approval inbox \d+$/, 'Agent history', 'Knowledge base', 'Projects'];
 
   test('collapses to named icons from the keyboard and keeps the inbox count', async ({ page }) => {
     await open(page);
@@ -388,7 +388,7 @@ test.describe('rail', () => {
   test('separates the scenario from the tools that open dialogs', async ({ page }) => {
     await open(page);
     const rail = page.locator('.rail');
-    await expect(rail.locator('.rail-nav button')).toHaveCount(5);
+    await expect(rail.locator('.rail-nav button')).toHaveCount(6);
     const tools = rail.getByRole('group', { name: 'Tools' });
     await expect(tools.getByRole('button')).toHaveCount(4);
     for (const tool of await tools.getByRole('button').all()) await expect(tool).toHaveAttribute('aria-haspopup', 'dialog');
