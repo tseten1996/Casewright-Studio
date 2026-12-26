@@ -2,7 +2,7 @@
 
 A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
 
-This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts), the [starting points](#starting-points) in [`src/blueprint-draft.ts`](../src/blueprint-draft.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio can preview the starter files for an approved blueprint and [check their contracts](#contract-checks). It cannot save them yet. See the [roadmap](roadmap.md).
+This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts), the [starting points](#starting-points) in [`src/blueprint-draft.ts`](../src/blueprint-draft.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio can also preview the starter files for an approved blueprint, [check their contracts](#contract-checks) and [save them to a new folder](#save-the-scaffold).
 
 ## Use the Blueprint view
 
@@ -14,6 +14,7 @@ Choose **Blueprint** in the sidebar. The open test keeps its steps, undo history
 4. **Approve.** Read **Blueprint preview**, which shows the exact JSON for this version, then choose **Approve blueprint**. Any edit, import or deletion returns the blueprint to **Draft** at once.
 5. **Export.** Choose **Export blueprint** to download the approved JSON.
 6. **Check the scaffold.** Choose **Preview scaffold** to read every generated file, then **Run contract checks**. See [Contract checks](#contract-checks). An edit closes the preview and cancels a running check.
+7. **Save the scaffold.** After the checks pass, choose **Save scaffold**, pick a parent folder, then review the new folder and its files. See [Save the scaffold](#save-the-scaffold).
 
 **Save draft** downloads a valid blueprint as JSON, with or without findings. Neither file contains approval state, so a reopened file always starts as a draft. Studio does not keep blueprints between page loads. It warns before unsaved edits are replaced or the page closes.
 
@@ -96,7 +97,7 @@ Findings follow the order of this table, then the order of the document. Each ha
 
 ## Generated layout
 
-Studio previews these files for an approved blueprint. It cannot save or export them yet. `buildScaffold` in [`src/scaffold.ts`](../src/scaffold.ts) validates a blueprint and returns the files in memory with a SHA-256 digest of their paths and contents. The same blueprint always gives the same files in the same order.
+Studio previews these files for an approved blueprint and [saves them](#save-the-scaffold) after they pass their checks. `buildScaffold` in [`src/scaffold.ts`](../src/scaffold.ts) validates a blueprint and returns the files in memory with a SHA-256 digest of their paths and contents. The same blueprint always gives the same files in the same order.
 
 ```text
 package.json
@@ -142,6 +143,20 @@ A blueprint with no `scaffold` servers has no contract or protocol checks. Its r
 
 A pass is recorded with the current approval, in memory. An edit or restart makes it unusable, and starting another run clears it. A run that is cancelled before Studio has removed the folder records no pass.
 
+## Save the scaffold
+
+**Save scaffold** writes the checked files to one new folder. It needs the current approval, a pass for the same files and a review of the destination.
+
+1. Choose **Save scaffold**, then browse to an existing parent folder or enter its full path. Links and `..` are refused.
+2. Choose **Review destination**. Studio shows the full path of the new folder, which is named from the blueprint title, and every file it will hold. To use another name, edit the title, then approve and check that version.
+3. Confirm the review and choose **Save scaffold**. Studio creates the folder and shows the commands that install its packages and run its tests. It does not run them.
+
+- **New folders only.** Studio refuses a destination that already exists, including an empty folder or a link. It cannot merge with or update an earlier scaffold.
+- **Exact files.** The server rebuilds the files and ignores names, paths and contents sent by the browser.
+- **Parent folder.** A separate process with an empty environment starts inside the parent folder and compares its identity with the reviewed one. A parent that was moved or replaced is refused. The writer is in [`src/scaffold-writer.cjs`](../src/scaffold-writer.cjs).
+- **All or nothing.** Files go to a private temporary folder beside the destination, which is renamed at the end. A failed save removes only what that request created. If Studio is force-quit during a save, a `.casewright-<id>.tmp` folder can remain, and you can delete it.
+- **Private by default.** On macOS and Linux only your user can read the new folder.
+
 ## Approval and export
 
 The local server exports a blueprint only with a token issued for that exact version. Send each request as a JSON object with the document in `blueprint`.
@@ -156,11 +171,15 @@ The local server exports a blueprint only with a token issued for that exact ver
 | `POST /api/blueprint/scaffold` | `token` | `files`, their `digest`, the `checks` by group, and `checked`, which is true after a pass |
 | `POST /api/blueprint/check-confirm` | `token` and the scaffold `digest` as `manifest` | `confirmation` |
 | `POST /api/blueprint/check` | `token`, `confirmation` and `confirm: true` | `passed`, and the `contract`, `protocol` and `behavior` results |
+| `POST /api/blueprint/folders` | `token` after a pass, and an optional `folder` | `directory`, its `parent` and its `children` |
+| `POST /api/blueprint/save-path` | `token` after a pass, the scaffold `digest` as `manifest`, and the parent `folder` | `confirmation`, the new folder's `path` and the paths of its `files` |
+| `POST /api/blueprint/save` | `token` after a pass, `confirmation` and `confirm: true` | `path` |
 
 - **Review** and both starting points grant no approval. A plan sent to `from-workflow` is ignored, and a stale or unapproved version returns 409.
 - **Approval** is for a person who has read the current version. It returns 409 if the blueprint changed after review or still has findings.
 - **Export** returns 403 if the token is missing, unknown or issued for another version. Any change to the [digest](#digest-and-markdown) requires approval again.
 - **Contract checks** return 403 without the current approval or a matching confirmation. A confirmation works once and covers one blueprint, one set of files and one list of checks. A new confirmation replaces the last one.
+- **Saves** return 403 without the current approval, a pass for the same files or a matching confirmation. A confirmation works once and covers one approval, one set of files, one folder name and one parent folder. An existing or changed destination returns 409.
 - **One run at a time.** Checks share the run lock with test runs, so a second run returns 409. `POST /api/cancel` with the same `token` stops a check, and so does closing the page.
 - **Tokens** stay in memory. A restart clears them, and the server keeps only the 64 most recent. A test plan token cannot export a blueprint, and a blueprint token cannot authorize a plan.
 - **Approval state in the document** is rejected as an unknown field.
