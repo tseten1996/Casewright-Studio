@@ -210,6 +210,22 @@ export function makeServer(
   }
   let running = false;
   let active: { controller: AbortController, token: string };
+  /** Runs a blueprint check under the shared run lock. /api/cancel with its token, or closing the page, aborts it. */
+  async function runBlueprint<T>(res: http.ServerResponse, token: string, work: (signal: AbortSignal) => Promise<T>) {
+    if (running) fail('A test is already running.', 409);
+    running = true;
+    const controller = new AbortController();
+    active = { controller, token };
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    try {
+      return await work(controller.signal);
+    } finally {
+      res.off('close', cancel);
+      active = undefined;
+      running = false;
+    }
+  }
   const selection = picker();
   let recording: { controller: AbortController, id: string };
   let planning = false;
@@ -409,7 +425,7 @@ export function makeServer(
       )
         fail('Only requests from this workspace are accepted.', 403);
       const data = await readBody(req);
-      if (path.startsWith('/api/blueprint/')) return send(await blueprintRequest(path, data));
+      if (path.startsWith('/api/blueprint/')) return send(await blueprintRequest(path, data, (token, work) => runBlueprint(res, token, work)));
       if (path === '/api/agent-history') return send({ records: history().list() });
       if (path === '/api/agent-history/delete' || path === '/api/agent-history/decision') {
         if (typeof data.id !== 'string') fail('Choose a proposal.');

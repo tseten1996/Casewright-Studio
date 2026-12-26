@@ -1355,8 +1355,41 @@ dialog:not([open])::backdrop,
   min-height: var(--size-sm);
   margin: 0;
 }
-#blueprint-preview {
+#blueprint-preview,
+#scaffold-file {
   margin-top: var(--space-2);
+}
+/* A large blueprint generates more than 200 files. */
+#scaffold-files {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  border-block: 1px solid var(--line);
+  list-style: none;
+}
+#scaffold-files button {
+  justify-content: flex-start;
+  width: 100%;
+  padding-inline: var(--space-2);
+  border-radius: 0;
+  font: var(--text-12) var(--mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#scaffold-files button:focus-visible {
+  outline-offset: -2px;
+}
+#scaffold-files [aria-current] {
+  background: var(--line);
+  color: var(--ink);
+  font-weight: 700;
+}
+#scaffold-check {
+  margin-top: var(--space-3);
+}
+#scaffold-results h3 {
+  margin-top: var(--space-4);
 }
 
 .guard {

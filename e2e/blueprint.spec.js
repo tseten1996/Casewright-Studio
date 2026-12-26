@@ -284,6 +284,162 @@ test('importing clears approval, and a rejected file changes nothing', async ({ 
   await expect(button(page, 'Export blueprint')).toBeHidden();
 });
 
+const status = page => page.getByRole('status', { name: 'Contract check results' });
+const outcomes = (page, name) => page.getByRole('list', { name, exact: true }).getByRole('listitem');
+
+async function previewScaffold(page) {
+  await loadExample(page);
+  await approveBlueprint(page);
+  await button(page, 'Preview scaffold').click();
+  await expect(page.getByRole('heading', { name: 'Scaffold preview' })).toBeFocused();
+}
+
+test('previews every generated file and runs its contract checks with only the keyboard', async ({ page }) => {
+  const press = async (locator, key = 'Enter') => {
+    await locator.focus();
+    await page.keyboard.press(key);
+  };
+  const started = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/blueprint/check')) started.push([new URL(request.url()).pathname, request.postDataJSON()]);
+  });
+  await loadExample(page);
+  await expect(button(page, 'Preview scaffold')).toBeHidden();
+  await approveBlueprint(page);
+  await expect(page.locator('#blueprint-scaffold')).toBeHidden();
+  const [response] = await Promise.all([
+    page.waitForResponse('**/api/blueprint/scaffold'), press(button(page, 'Preview scaffold')),
+  ]);
+  const { files, digest } = await response.json();
+  await expect(page.getByRole('heading', { name: 'Scaffold preview' })).toBeFocused();
+
+  const list = page.getByRole('list', { name: 'Scaffold files' }).getByRole('button');
+  await expect(list).toHaveText(files.map(({ path }) => path));
+  await expect(list.first()).toHaveAttribute('aria-current', 'true');
+  for (const { path, content } of files) {
+    await press(button(page, path));
+    await expect(button(page, path)).toBeFocused();
+    await expect(page.locator('#scaffold-files [aria-current]')).toHaveText(path);
+    expect(await page.getByRole('region', { name: path, exact: true }).textContent()).toBe(content);
+  }
+  await expect(outcomes(page, 'Contract checks')).toHaveText([/Not run$/, /Not run$/]);
+
+  await press(button(page, 'Run contract checks'));
+  await expect(page.locator('#dialog')).toContainText(files.length + ' previewed files');
+  await expect(page.locator('#dialog')).toContainText(digest.slice(0, 12));
+  await press(page.locator('#submit'));
+  await expect(page.locator('#dialog')).toBeVisible();
+  expect(started).toEqual([]);
+  await press(page.getByRole('checkbox', { name: 'I reviewed these files and authorize this run.' }), 'Space');
+  await press(page.locator('#submit'));
+
+  await expect(status(page)).toHaveText('2 contract checks passed. 1 protocol check not run. 5 behavior tests to implement.');
+  await expect(outcomes(page, 'Contract checks')).toHaveText([/^driver-tools.*Passed$/, /^driver-tools.*Passed$/]);
+  await expect(outcomes(page, 'Protocol checks')).toHaveText([/^driver-tools.*Not run$/]);
+  await expect(outcomes(page, 'Behavior tests')).toHaveText(example.seams.map(({ id }) => new RegExp('^' + id + '.*To implement$')));
+  await expect(button(page, 'Run contract checks')).toBeFocused();
+  expect(started.map(([path]) => path)).toEqual(['/api/blueprint/check-confirm', '/api/blueprint/check']);
+  // The browser names a version and never sends a file, a path or a command.
+  expect(Object.keys(started[0][1])).toEqual(['blueprint', 'token', 'manifest']);
+  expect(Object.keys(started[1][1])).toEqual(['blueprint', 'token', 'confirmation', 'confirm']);
+});
+
+/** Holds a check until the page cancels it, then answers both requests as the server does. */
+async function holdCheck(page) {
+  const { promise: held, resolve: release } = Promise.withResolvers();
+  const cancelled = [];
+  await page.route('**/api/blueprint/check', async route => {
+    await held;
+    await route.fulfill({ status: 400, json: { error: 'Contract checks cancelled.' } });
+  });
+  await page.route('**/api/cancel', async route => {
+    cancelled.push(route.request().postDataJSON());
+    await route.fulfill({ json: { cancelled: true } });
+    release(undefined);
+  });
+  return cancelled;
+}
+
+async function startChecks(page) {
+  await button(page, 'Run contract checks').click();
+  await page.locator('#dialog').getByRole('checkbox').check();
+  const [request] = await Promise.all([page.waitForRequest('**/api/blueprint/check'), page.locator('#submit').click()]);
+  return request.postDataJSON().token;
+}
+
+test('a running check can be cancelled and leaves no result', async ({ page }) => {
+  await previewScaffold(page);
+  const cancelled = await holdCheck(page);
+  const token = await startChecks(page);
+  await expect(status(page)).toHaveText('Running contract checks…');
+  await expect(button(page, 'Cancel checks')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText('Contract checks cancelled.');
+  await expect(status(page)).not.toHaveClass(/ok|fail/);
+  await expect(button(page, 'Run contract checks')).toBeFocused();
+  await expect(outcomes(page, 'Contract checks')).toHaveText([/Not run$/, /Not run$/]);
+  expect(cancelled).toEqual([{ token }]);
+});
+
+test('an edit closes the scaffold preview and cancels its running check', async ({ page }) => {
+  await previewScaffold(page);
+  const cancelled = await holdCheck(page);
+  const token = await startChecks(page);
+  await button(page, 'Edit title and target').click();
+  await field(page, 'Title').fill('Changed');
+  await page.locator('#submit').click();
+  await expect(page.locator('#blueprint-scaffold')).toBeHidden();
+  await expect(button(page, 'Preview scaffold')).toBeHidden();
+  await expect.poll(() => cancelled).toEqual([{ token }]);
+
+  await approveBlueprint(page);
+  await button(page, 'Preview scaffold').click();
+  await expect(button(page, 'Run contract checks')).toBeEnabled();
+  await expect(status(page)).toHaveText('');
+});
+
+test('failed checks and a run without a result are never shown as passed', async ({ page }) => {
+  await previewScaffold(page);
+  let reply;
+  await page.route('**/api/blueprint/check', route => route.fulfill(reply));
+  reply = { json: {
+    passed: false,
+    contract: [{ id: 'driver-tools/matches-blueprint', outcome: 'failed' }, { id: 'driver-tools/rejects-invalid-calls', outcome: 'passed' }],
+    protocol: [{ id: 'driver-tools/protocol', outcome: 'not-run' }],
+    behavior: example.seams.map(({ id }) => ({ id, outcome: 'todo' })),
+  } };
+  await startChecks(page);
+  await expect(status(page)).toHaveText('1 of 2 contract checks failed. 1 protocol check not run. 5 behavior tests to implement.');
+  await expect(outcomes(page, 'Contract checks')).toHaveText([/Failed$/, /Passed$/]);
+
+  reply = { status: 400, json: { error: 'The contract checks timed out.' } };
+  await startChecks(page);
+  await expect(status(page)).toHaveText('The contract checks timed out.');
+  await expect(page.locator('#blueprint-scaffold')).not.toContainText('Passed');
+});
+
+test('a blueprint without generated servers is never shown as passing contract checks', async ({ page }) => {
+  await openView(page);
+  await importBlueprint(page, { ...example, servers: example.servers.map(server => ({ ...server, kind: 'existing' })) });
+  await approveBlueprint(page);
+  await button(page, 'Preview scaffold').click();
+  await startChecks(page);
+  await expect(status(page)).toHaveText('No contract checks to run. 5 behavior tests to implement.');
+  await expect(status(page)).not.toHaveClass(/ok|fail/);
+  await expect(page.locator('#blueprint-scaffold')).not.toContainText('Passed');
+});
+
+test('a scaffold preview with an unknown token returns the blueprint to Draft', async ({ page }) => {
+  await loadExample(page);
+  await approveBlueprint(page);
+  await page.route('**/api/blueprint/scaffold', route =>
+    route.fulfill({ status: 403, json: { error: 'Review and approve this version first.' } }));
+  await button(page, 'Preview scaffold').click();
+  await expect(page.locator('#toast')).toContainText('approve this version first');
+  await expect(badge(page)).toHaveText('Draft');
+  await expect(button(page, 'Approve blueprint')).toBeFocused();
+});
+
 test('a token the server no longer knows returns the blueprint to Draft', async ({ page }) => {
   await loadExample(page);
   await approveBlueprint(page);
@@ -597,6 +753,10 @@ test('hostile labels render as text', async ({ page }) => {
   await importBlueprint(page, hostile);
   for (const id of ['blueprint-status', 'blueprint-mapping', 'blueprint-preview'])
     await expect(page.locator('#' + id)).toContainText(markup);
+  await approveBlueprint(page);
+  await button(page, 'Preview scaffold').click();
+  await button(page, 'blueprint.json').click();
+  await expect(page.locator('#scaffold-file')).toContainText(markup);
   await page.locator('[data-edit="driver-form"]').click();
   await expect(field(page, 'Name')).toHaveValue(markup);
   await page.locator('#cancel').click();
@@ -619,6 +779,10 @@ for (const width of [1440, 390, 320]) for (const theme of ['dark', 'light']) {
     await approveBlueprint(page);
     await expectAccessible();
     if (width === 1440) await expect(button(page, 'Export blueprint')).toBeInViewport({ ratio: 1 });
+    await button(page, 'Preview scaffold').click();
+    await startChecks(page);
+    await expect(status(page)).toContainText('2 contract checks passed.');
+    await expectAccessible();
     await page.locator('[data-edit="intake-agent"]').click();
     await expectAccessible();
     await page.keyboard.press('Escape');
@@ -638,6 +802,10 @@ test.describe('touch', () => {
         const { width, height } = control.getBoundingClientRect();
         return Math.min(width, height) < 43.5;
       }).map(control => control.id || control.textContent));
+    expect(await small()).toEqual([]);
+    await approveBlueprint(page);
+    await button(page, 'Preview scaffold').click();
+    await expect(page.locator('#blueprint-scaffold')).toBeVisible();
     expect(await small()).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await page.locator('[data-edit="intake-agent"]').click();

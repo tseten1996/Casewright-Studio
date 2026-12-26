@@ -2,7 +2,7 @@
 
 A blueprint is one JSON document that maps the parts of an application to the agents, tools, skills and guardrails around them, and to the seams that verify them. The [bundled example](../examples/blueprint.json) describes a synthetic assistant for the sample driver form.
 
-This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts), the [starting points](#starting-points) in [`src/blueprint-draft.ts`](../src/blueprint-draft.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio cannot scaffold a blueprint yet. See the [roadmap](roadmap.md).
+This page covers the Studio view, the file format, the checks in [`src/blueprint.ts`](../src/blueprint.ts), the [starting points](#starting-points) in [`src/blueprint-draft.ts`](../src/blueprint-draft.ts) and the approval rules in [`src/blueprint-api.ts`](../src/blueprint-api.ts). Studio can preview the starter files for an approved blueprint and [check their contracts](#contract-checks). It cannot save them yet. See the [roadmap](roadmap.md).
 
 ## Use the Blueprint view
 
@@ -13,6 +13,7 @@ Choose **Blueprint** in the sidebar. The open test keeps its steps, undo history
 3. **Resolve.** **Mapping** shows each component with its agents and their tools, skills, guardrails and seams. **Findings** lists the [gaps](#coverage-findings) that block approval, or the first validation error.
 4. **Approve.** Read **Blueprint preview**, which shows the exact JSON for this version, then choose **Approve blueprint**. Any edit, import or deletion returns the blueprint to **Draft** at once.
 5. **Export.** Choose **Export blueprint** to download the approved JSON.
+6. **Check the scaffold.** Choose **Preview scaffold** to read every generated file, then **Run contract checks**. See [Contract checks](#contract-checks). An edit closes the preview and cancels a running check.
 
 **Save draft** downloads a valid blueprint as JSON, with or without findings. Neither file contains approval state, so a reopened file always starts as a draft. Studio does not keep blueprints between page loads. It warns before unsaved edits are replaced or the page closes.
 
@@ -95,7 +96,7 @@ Findings follow the order of this table, then the order of the document. Each ha
 
 ## Generated layout
 
-**Not yet available in Studio.** No Studio view, route or export creates these files, and Studio does not write or run them. `buildScaffold` in [`src/scaffold.ts`](../src/scaffold.ts) validates a blueprint and returns the files in memory with a SHA-256 digest of their paths and contents. The same blueprint always gives the same files in the same order.
+Studio previews these files for an approved blueprint. It cannot save or export them yet. `buildScaffold` in [`src/scaffold.ts`](../src/scaffold.ts) validates a blueprint and returns the files in memory with a SHA-256 digest of their paths and contents. The same blueprint always gives the same files in the same order.
 
 ```text
 package.json
@@ -119,6 +120,28 @@ tests/protocol.test.mjs
 - **Seams** of both kinds become `test.todo` entries with their given, when and then text, because a generated check cannot show that the behavior exists.
 - **Dependencies** are not installed. The MCP packages are pinned to the versions that Studio uses.
 
+## Contract checks
+
+**Run contract checks** runs the generated contract tests on the exact files in the preview. It needs the current approval and a separate confirmation. The server rebuilds the files for every request and ignores files, paths and commands sent by the browser. The run logic is in [`src/scaffold-checks.ts`](../src/scaffold-checks.ts).
+
+| Group | Result | Meaning |
+| --- | --- | --- |
+| Contract checks | **Passed** or **Failed** | Each generated contract matches the blueprint. Unknown tools, invalid inputs and unauthorized writes are rejected before a handler runs |
+| Protocol checks | **Not run** | Starting a server needs installed packages, which Studio does not install. Run `npm test` in a project that has them |
+| Behavior tests | **To implement** | One for each seam. A generated check cannot show that the behavior exists |
+
+A pass covers the generated contracts only. It does not mean that a handler, a behavior or the finished application works.
+
+- **Staging.** Studio writes the generated files and one fixed worker to a private temporary folder, and removes the folder after a pass, failure, cancellation or timeout.
+- **Process.** The worker is a separate Node process started without a shell. It receives none of Studio's environment variables, except `SystemRoot` on Windows. It is stopped after 15 seconds.
+- **Permissions.** Node's [permission model](https://nodejs.org/api/permissions.html) limits the worker to reading the staging folder. File writes, child processes, worker threads and native addons are denied.
+- **Results.** Studio accepts one report that lists every expected check once with a known outcome. Anything else, including a crash, is an error and not a pass. Raw output is never returned.
+- **Limits.** The permission model does not restrict network access in Node 22, and Node does not present it as a sandbox for malicious code. The main protection is that Studio runs only fixed templates. Blueprint text reaches the run as JSON data and never as code. Studio does not run handlers that a person has edited or a scaffold from another folder.
+
+A blueprint with no `scaffold` servers has no contract or protocol checks. Its run passes once every seam is reported as **To implement**, and Studio shows **No contract checks to run** instead of a passed result.
+
+A pass is recorded with the current approval, in memory. An edit or restart makes it unusable, and starting another run clears it. A run that is cancelled before Studio has removed the folder records no pass.
+
 ## Approval and export
 
 The local server exports a blueprint only with a token issued for that exact version. Send each request as a JSON object with the document in `blueprint`.
@@ -130,10 +153,15 @@ The local server exports a blueprint only with a token issued for that exact ver
 | `POST /api/blueprint/review` | Nothing | `blueprint`, `findings`, `digest` and `markdown` |
 | `POST /api/blueprint/approve` | `reviewed: true` and the `digest` from the review | `token` |
 | `POST /api/blueprint/export` | `token` | `blueprint` and `markdown` |
+| `POST /api/blueprint/scaffold` | `token` | `files`, their `digest`, the `checks` by group, and `checked`, which is true after a pass |
+| `POST /api/blueprint/check-confirm` | `token` and the scaffold `digest` as `manifest` | `confirmation` |
+| `POST /api/blueprint/check` | `token`, `confirmation` and `confirm: true` | `passed`, and the `contract`, `protocol` and `behavior` results |
 
 - **Review** and both starting points grant no approval. A plan sent to `from-workflow` is ignored, and a stale or unapproved version returns 409.
 - **Approval** is for a person who has read the current version. It returns 409 if the blueprint changed after review or still has findings.
 - **Export** returns 403 if the token is missing, unknown or issued for another version. Any change to the [digest](#digest-and-markdown) requires approval again.
+- **Contract checks** return 403 without the current approval or a matching confirmation. A confirmation works once and covers one blueprint, one set of files and one list of checks. A new confirmation replaces the last one.
+- **One run at a time.** Checks share the run lock with test runs, so a second run returns 409. `POST /api/cancel` with the same `token` stops a check, and so does closing the page.
 - **Tokens** stay in memory. A restart clears them, and the server keeps only the 64 most recent. A test plan token cannot export a blueprint, and a blueprint token cannot authorize a plan.
 - **Approval state in the document** is rejected as an unknown field.
 
