@@ -1,8 +1,9 @@
+const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { lstatSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-// Exit codes: 1 failed, 2 the destination exists, 3 a folder changed.
+// Exit codes: 1 failed, 2 the destination exists, 3 a folder changed, 4 no safe rename.
 function refuse(status) {
   throw Object.assign(new Error('Unsafe or changed destination'), { status });
 }
@@ -44,18 +45,35 @@ function writeFiles(root, files) {
   }
 }
 
-/** Moves the finished folder into place without replacing anything. */
+// Node's rename can replace an empty folder, so call the exclusive rename that each system provides.
+const exclusiveRename = 'my ($call, $at, $flag, $from, $to) = @ARGV; ' +
+  'exit(syscall($call + 0, $at + 0, $from, $at + 0, $to, $flag + 0) == 0 ? 0 : 1);';
+// System call number, "current folder" value and the flag that forbids replacing.
+const systemCalls = {
+  darwin: { x64: [488, -2, 4], arm64: [488, -2, 4] }, // renameatx_np, RENAME_EXCL
+  linux: { x64: [316, -100, 1], arm64: [276, -100, 1] }, // renameat2, RENAME_NOREPLACE
+};
+
+function renameExclusively(from, to) {
+  const options = { stdio: /** @type {const} */ ('ignore'), timeout: 10_000, windowsHide: true };
+  if (process.platform === 'win32') {
+    // Directory.Move fails if the destination exists.
+    const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const command = `try { [IO.Directory]::Move('${from}', '${to}') } catch { exit 1 }`;
+    execFileSync(shell, ['-NoProfile', '-NonInteractive', '-Command', command], options);
+    return;
+  }
+  const call = systemCalls[process.platform]?.[process.arch];
+  if (!call) refuse(4);
+  execFileSync('/usr/bin/perl', ['-e', exclusiveRename, '--', ...call.map(String), from, to], options);
+}
+
+/** Moves the finished folder into place without replacing anything. There is no fallback to a plain rename. */
 function publish(temp, name) {
-  if (entry(name)) refuse(2);
-  // Windows refuses to rename over a folder. Elsewhere rename replaces an empty one, so claim the name first.
-  if (process.platform === 'win32') return renameSync(temp, name);
-  mkdirSync(name, { mode: 0o700 });
-  const claimed = entry(name);
   try {
-    renameSync(temp, name);
-  } catch (error) {
-    if (same(entry(name), claimed)) rmdirSync(name);
-    throw error;
+    renameExclusively(temp, name);
+  } catch {
+    refuse(entry(name) ? 2 : 4);
   }
 }
 
@@ -82,6 +100,6 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
     } catch {
       // The temporary folder was moved, so nothing here is safe to remove.
     }
-    process.exit(error.status ?? (['EEXIST', 'ENOTEMPTY'].includes(error.code) ? 2 : 1));
+    process.exit(error.status ?? 1);
   }
 });

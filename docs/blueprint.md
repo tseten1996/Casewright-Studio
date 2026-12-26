@@ -155,6 +155,7 @@ A pass is recorded with the current approval, in memory. An edit or restart make
 - **Exact files.** The server rebuilds the files and ignores names, paths and contents sent by the browser.
 - **Parent folder.** A separate process with an empty environment starts inside the parent folder and compares its identity with the reviewed one. A parent that was moved or replaced is refused. The writer is in [`src/scaffold-writer.cjs`](../src/scaffold-writer.cjs).
 - **All or nothing.** Files go to a private temporary folder beside the destination, which is renamed at the end. A failed save removes only what that request created. If Studio is force-quit during a save, a `.casewright-<id>.tmp` folder can remain, and you can delete it.
+- **Atomic publish.** The final rename fails if anything exists at the destination, even if it appeared a moment earlier. Node has no such rename, so the writer uses the system's own through `/usr/bin/perl` on macOS and Linux (x64 and arm64), and Windows PowerShell on Windows. If the system or disk does not support it, Studio saves nothing.
 - **Private by default.** On macOS and Linux only your user can read the new folder.
 
 ## Approval and export

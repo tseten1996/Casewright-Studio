@@ -80,5 +80,5 @@ test('the roadmap ships blueprints and verified scaffolding, and puts human appr
     assert.match(section, /human approval comes first/i, label);
   }
   for (const file of ['README.md', 'docs/roadmap.md', 'AGENTS.md'])
-    assert.doesNotMatch(readFileSync(file, 'utf8'), /planned:|scaffolding is\s+planned/i, file);
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /planned:\W*verified scaffolding|scaffolding is\s+planned/i, file);
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -167,26 +167,32 @@ test('a folder linked in place of a new one during the write receives nothing', 
   assertUntouched(parent);
 });
 
-test('a destination created just before the final rename survives', async t => {
+test('a destination created just before the final rename keeps its identity', async t => {
   const { root, parent } = temporary(t);
   const target = await reviewDestination(parent, 'New');
-  // An empty folder is the case that rename alone would replace.
-  const status = await interfere(root, target, `
-    const { mkdirSync } = fs;
-    fs.mkdirSync = (name, ...rest) => {
-      if (name === 'new') mkdirSync(path);
-      return mkdirSync(name, ...rest);
-    };`);
-  assert.equal(status, 2);
-  assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt']);
-  assert.deepEqual(readdirSync(target.path), []);
+  // An empty folder is the case that a plain rename would replace.
+  for (const create of ['mkdirSync(path)', "writeFileSync(path, 'mine')"]) {
+    const status = await interfere(root, target, `
+      const processes = require('node:child_process');
+      const { execFileSync } = processes;
+      processes.execFileSync = (...args) => {
+        fs.${create};
+        fs.writeFileSync(${JSON.stringify(join(root, 'inode'))}, String(fs.lstatSync(path, { bigint: true }).ino));
+        return execFileSync(...args);
+      };`);
+    assert.equal(status, 2, create);
+    assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt']);
+    assert.equal(String(statSync(target.path, { bigint: true }).ino), readFileSync(join(root, 'inode'), 'utf8'));
+    if (statSync(target.path).isDirectory()) assert.deepEqual(readdirSync(target.path), []);
+    else assert.equal(readFileSync(target.path, 'utf8'), 'mine');
+    rmSync(target.path, { recursive: true });
+  }
 });
 
-test('a failed final rename removes both folders the request created', async t => {
+test('a system without an atomic rename saves nothing', async t => {
   const { root, parent } = temporary(t);
   const target = await reviewDestination(parent, 'New');
   assert.equal(await interfere(root, target, `
-    fs.renameSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };`), 1);
-  assert.equal(existsSync(target.path), false);
+    require('node:child_process').execFileSync = () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };`), 4);
   assertUntouched(parent);
 });
