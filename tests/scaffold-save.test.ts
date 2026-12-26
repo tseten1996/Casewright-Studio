@@ -221,18 +221,69 @@ for (const moment of ['before', 'after']) {
     assertUntouched(parent + '-original');
   });
 
-  test(`a scaffold swapped just ${moment} the final rename is refused and the replacement survives`, async t => {
+  test(`a scaffold swapped just ${moment} the final rename is refused and the replacement stays in place`, async t => {
     const { root, parent } = temporary(t);
     const target = await reviewDestination(parent, 'New');
     assert.equal(await interfere(root, target, during(`
       fs.renameSync(name, '../aside');
       fs.mkdirSync(name);
-      fs.writeFileSync(name + '/theirs.txt', 'keep');`)), 3);
-    const theirs = listFiles(parent).filter(path => path.endsWith('theirs.txt'));
-    assert.equal(theirs.length, 1);
-    assert.equal(readFileSync(theirs[0], 'utf8'), 'keep');
+      fs.writeFileSync(name + '/theirs.txt', 'keep');
+      fs.writeFileSync('../swapped', name);`)), 3);
+    const swapped = readFileSync(join(root, 'swapped'), 'utf8');
+    if (moment === 'before') assert.match(swapped, /^\.casewright-.+\.tmp$/);
+    else assert.equal(swapped, 'new');
+    // Before the rename, the replacement must stay under its own name and the reviewed name must stay free.
+    assert.deepEqual(readdirSync(parent).sort(), [swapped, 'unrelated.txt'].sort());
+    assert.deepEqual(readdirSync(join(parent, swapped)), ['theirs.txt']);
+    assert.equal(readFileSync(join(parent, swapped, 'theirs.txt'), 'utf8'), 'keep');
     assert.equal(readFileSync(join(parent, 'unrelated.txt'), 'utf8'), 'keep');
     // The writer no longer controls the folder that was moved away.
     assert.equal(listFiles(join(root, 'aside')).length, files.length);
   });
 }
+
+/** Changes the published folder, then replaces the parent so that the writer has to roll back. */
+const afterPublishing = (change: string) => `
+  const processes = require('node:child_process');
+  const { execFileSync } = processes;
+  processes.execFileSync = (...args) => {
+    execFileSync(...args);
+    ${change}
+    fs.renameSync(directory, directory + '-original');
+    fs.mkdirSync(directory);
+  };`;
+
+test('a rollback after the final rename keeps added and changed files', async t => {
+  const { root, parent } = temporary(t);
+  const target = await reviewDestination(parent, 'New');
+  assert.equal(await interfere(root, target, afterPublishing(`
+    fs.writeFileSync('new/unrelated.txt', 'added');
+    fs.writeFileSync('new/lib/unrelated.txt', 'added below');
+    fs.mkdirSync('new/theirs');
+    fs.writeFileSync('new/package.json', 'edited');
+    fs.renameSync('new/README.md', '../moved');
+    fs.writeFileSync('new/README.md', 'replaced');`)), 3);
+  assert.deepEqual(readdirSync(parent), []);
+  const saved = join(parent + '-original', 'new');
+  const kept = {
+    'README.md': 'replaced', 'lib/unrelated.txt': 'added below', 'package.json': 'edited', 'unrelated.txt': 'added',
+  };
+  // Everything that the request wrote and nobody changed is gone, including its empty folders.
+  assert.deepEqual(readdirSync(saved).sort(), ['README.md', 'lib', 'package.json', 'theirs', 'unrelated.txt']);
+  assert.deepEqual(listFiles(saved), Object.keys(kept).map(path => join(saved, path)).sort());
+  for (const [path, content] of Object.entries(kept)) assert.equal(readFileSync(join(saved, path), 'utf8'), content, path);
+  assert.equal(readFileSync(join(parent + '-original', 'unrelated.txt'), 'utf8'), 'keep');
+});
+
+test('a rollback after the final rename does not follow a link out of the folder', async t => {
+  const { root, parent } = temporary(t);
+  const target = await reviewDestination(parent, 'New');
+  // The link leads to the very files that the request wrote, so only the path tells them apart.
+  assert.equal(await interfere(root, target, afterPublishing(`
+    fs.renameSync('new/lib', '../outside');
+    fs.symlinkSync('../../outside', 'new/lib');`)), 3);
+  const lib = files.filter(({ path }) => path.startsWith('lib/'));
+  assert.ok(lib.length);
+  assert.deepEqual(listFiles(join(root, 'outside')), lib.map(({ path }) => join(root, 'outside', path.slice(4))).sort());
+  assert.deepEqual(readdirSync(join(parent + '-original', 'new')), ['lib']);
+});
