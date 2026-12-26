@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { blueprintDigest, blueprintMarkdown } from '../src/blueprint.js';
+import { blueprintDigest, blueprintMarkdown, validateBlueprint } from '../src/blueprint.js';
+import { buildScaffold } from '../src/scaffold.js';
+import { listChecks } from '../src/scaffold-checks.js';
 import { makeServer } from '../src/server.js';
 import example from '../examples/blueprint.json' with { type: 'json' };
 import plan from '../examples/sample.json' with { type: 'json' };
@@ -20,10 +25,11 @@ async function studio(t: TestContext) {
   const host = '127.0.0.1:' + port;
 
   // fetch cannot set Host, so send requests directly.
-  async function call(path: string, data: object, headers: Record<string, string | undefined> = {}, method = 'POST') {
+  async function call(path: string, data: object, headers: Record<string, string | undefined> = {}, method = 'POST',
+    signal?: AbortSignal) {
     const all = { host, origin: 'http://' + host, 'x-casewright': 'studio', 'content-type': 'application/json', ...headers };
     const sent = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined));
-    const req = request({ host: '127.0.0.1', port, path, method, headers: sent });
+    const req = request({ host: '127.0.0.1', port, path, method, headers: sent, signal });
     req.end(method === 'GET' ? undefined : JSON.stringify(data));
     const [res] = await once(req, 'response');
     let text = '';
@@ -128,13 +134,138 @@ test('plan and blueprint tokens are not interchangeable', async t => {
   });
 });
 
+const scaffold = buildScaffold(example);
+const checks = listChecks(validateBlueprint(example));
+const refusal = { status: 403, body: { error: 'Review and confirm these files again.' } };
+
+async function confirmed(call: Call, token: string): Promise<string> {
+  const { status, body } = await call('/api/blueprint/check-confirm', { blueprint: example, token, manifest: scaffold.digest });
+  assert.equal(status, 200);
+  assert.deepEqual(Object.keys(body), ['confirmation']);
+  return body.confirmation;
+}
+
+/** Shows whether the current approval holds a pass receipt. */
+async function checked(call: Call, token: string): Promise<boolean> {
+  return (await call('/api/blueprint/scaffold', { blueprint: example, token })).body.checked;
+}
+
+test('the scaffold preview requires the current approval and ignores files from the browser', async t => {
+  const call = await studio(t);
+  const token = await approved(call);
+  const preview = (data: object) => call('/api/blueprint/scaffold', { blueprint: example, token, ...data });
+  assert.deepEqual(await preview({ files: [{ path: '../escape', content: 'x' }], command: 'x' }), {
+    status: 200, body: { ...scaffold, checks, checked: false },
+  });
+  for (const data of [{ token: undefined }, { token: 'unknown' }, { blueprint: edited }]) {
+    const refused = await preview(data);
+    assert.equal(refused.status, 403);
+    assert.deepEqual(Object.keys(refused.body), ['error']);
+  }
+});
+
+test('contract checks run once for each confirmation and leave a receipt on the approval', async t => {
+  const call = await studio(t);
+  const token = await approved(call);
+  const confirmation = await confirmed(call, token);
+  const data = { blueprint: example, token, confirmation, confirm: true };
+  assert.equal(await checked(call, token), false);
+  assert.deepEqual(await call('/api/blueprint/check', data), { status: 200, body: {
+    passed: true,
+    contract: checks.contract.map(id => ({ id, outcome: 'passed' })),
+    protocol: checks.protocol.map(id => ({ id, outcome: 'not-run' })),
+    behavior: checks.behavior.map(id => ({ id, outcome: 'todo' })),
+  } });
+  assert.equal(await checked(call, token), true);
+  assert.deepEqual(await call('/api/blueprint/check', data), refusal);
+
+  // The receipt belongs to one approval, so a new one starts without it.
+  assert.equal(await checked(call, await approved(call)), false);
+});
+
+test('no check starts without the approval, the previewed files and a fresh confirmation', async t => {
+  const parent = mkdtempSync(join(tmpdir(), 'casewright-gate-test-'));
+  const previous = process.env.TMPDIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(parent, { recursive: true, force: true });
+  });
+  const call = await studio(t);
+  process.env.TMPDIR = parent;
+  const token = await approved(call), other = await approved(call);
+  for (const data of [{}, { manifest: 'f'.repeat(64) }, { manifest: [scaffold.digest] }])
+    assert.deepEqual(await call('/api/blueprint/check-confirm', { blueprint: example, token, ...data }), refusal);
+  for (const data of [{ token: 'unknown' }, { token, blueprint: edited }])
+    assert.equal((await call('/api/blueprint/check-confirm', { blueprint: example, manifest: scaffold.digest, ...data })).status, 403);
+
+  const check = (data: object) => call('/api/blueprint/check', { blueprint: example, token, confirm: true, ...data });
+  assert.deepEqual(await check({}), refusal);
+  const replaced = await confirmed(call, token);
+  const confirmation = await confirmed(call, token);
+  for (const data of [
+    { confirmation: undefined }, { confirmation: replaced }, { confirmation: [confirmation] }, { confirmation, confirm: 'true' },
+    { confirmation, token: other }, { confirmation, token: undefined }, { confirmation, blueprint: edited },
+  ]) assert.equal((await check(data)).status, 403, JSON.stringify(data));
+  assert.equal(await checked(call, token), false);
+  const restarted = await studio(t);
+  assert.equal((await restarted('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true })).status, 403);
+  // Only a started check creates a staging folder.
+  assert.deepEqual(readdirSync(parent).filter(name => name.startsWith('casewright-scaffold-')), []);
+});
+
+/** Starts workers that never report, so a run lasts until it is cancelled. Returns a function that restores Node. */
+function stallWorkers(t: TestContext) {
+  const { execPath } = process;
+  const bin = mkdtempSync(join(tmpdir(), 'casewright-slow-'));
+  const restore = () => { process.execPath = execPath; };
+  t.after(() => {
+    restore();
+    rmSync(bin, { recursive: true, force: true });
+  });
+  process.execPath = join(bin, 'node');
+  writeFileSync(process.execPath, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+  return restore;
+}
+
+test('one check runs at a time and only its own token cancels it', async t => {
+  const call = await studio(t);
+  const token = await approved(call), other = await approved(call);
+  await call('/api/blueprint/check', { blueprint: example, token, confirmation: await confirmed(call, token), confirm: true });
+  assert.equal(await checked(call, token), true);
+
+  const confirmation = await confirmed(call, token), waiting = await confirmed(call, other);
+  const plans = await call('/api/approve', { plan, reviewed: true });
+  const restore = stallWorkers(t);
+  const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true });
+  // An invalid confirmation is refused with 403 until the run takes the lock.
+  while ((await call('/api/blueprint/check', { blueprint: example, token: other, confirm: true })).status !== 409);
+  const cancelled = await call('/api/cancel', { token: other });
+  assert.equal(cancelled.status, 409);
+  const [busy, demo] = await Promise.all([
+    call('/api/blueprint/check', { blueprint: example, token: other, confirmation: waiting, confirm: true }),
+    call('/api/run', { plan, token: plans.body.token }),
+  ]);
+  for (const { status, body } of [busy, demo]) {
+    assert.equal(status, 409);
+    assert.equal(body.error, 'A test is already running.');
+  }
+  assert.deepEqual(await call('/api/cancel', { token }), { status: 200, body: { cancelled: true } });
+  assert.deepEqual(await run, { status: 400, body: { error: 'Contract checks cancelled.' } });
+  restore();
+  // A run that did not finish replaces the earlier pass.
+  assert.equal(await checked(call, token), false);
+  // A refused run keeps its confirmation, and the lock is free again.
+  assert.equal((await call('/api/blueprint/check', { blueprint: example, token: other, confirmation: waiting, confirm: true })).status, 200);
+});
+
 test('blueprint routes keep the existing request boundary', async t => {
   const call = await studio(t);
   const token = await approved(call);
   const digest = blueprintDigest(example);
   const data = { blueprint: example, digest, reviewed: true, token };
   const { host } = new URL(trusted);
-  for (const action of ['review', 'approve', 'export']) {
+  for (const action of ['review', 'approve', 'export', 'scaffold']) {
     const path = '/api/blueprint/' + action;
     for (const headers of [
       { host: 'other.example.test' }, { origin: 'https://evil.test' }, { origin: undefined },
@@ -164,4 +295,19 @@ test('the view module and example are served on exact paths under the default po
     if (path === '/blueprint-sample.json') assert.deepEqual(JSON.parse(body), example);
     assert.equal((await fetch(base + path + '?x=1')).status, 404);
   }
+});
+
+test('closing the page stops the check and frees the run lock', async t => {
+  const call = await studio(t);
+  const token = await approved(call);
+  const confirmation = await confirmed(call, token);
+  stallWorkers(t);
+  const page = new AbortController();
+  const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true }, {}, 'POST', page.signal);
+  const attempt = () => call('/api/blueprint/check', { blueprint: example, token, confirm: true });
+  while ((await attempt()).status !== 409);
+  page.abort();
+  await assert.rejects(run);
+  while ((await attempt()).status !== 403);
+  assert.equal(await checked(call, token), false);
 });
