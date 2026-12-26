@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import example from '../examples/blueprint.json' with { type: 'json' };
+import { validateBlueprint } from '../src/blueprint.js';
+import { buildScaffold } from '../src/scaffold.js';
+import { listChecks, runChecks } from '../src/scaffold-checks.js';
+
+const blueprint = validateBlueprint(example);
+const checks = listChecks(blueprint);
+const { files } = buildScaffold(blueprint);
+const entry = 'tests/contract.test.mjs';
+const live = () => new AbortController().signal;
+
+/** Points the staging folder at an empty parent, so that leftovers are visible. */
+function temporary(t: TestContext) {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'casewright-checks-test-')));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = parent;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(parent, { recursive: true, force: true });
+  });
+  return parent;
+}
+
+/** Replaces the generated test with a controlled fixture. */
+const fixture = (source: string) => files.map(file => file.path === entry ? { ...file, content: source } : file);
+const report = JSON.stringify([
+  ...checks.contract.map(id => ({ id, outcome: 'passed' })), ...checks.behavior.map(id => ({ id, outcome: 'todo' })),
+]);
+
+test('lists contract, protocol and behavior checks separately', () => {
+  assert.deepEqual(checks, {
+    contract: ['driver-tools/matches-blueprint', 'driver-tools/rejects-invalid-calls'],
+    protocol: ['driver-tools/protocol'],
+    behavior: example.seams.map(({ id }) => id),
+  });
+});
+
+test('runs the generated contract tests and removes the staging folder', async t => {
+  const parent = temporary(t);
+  const result = await runChecks(files, checks, live());
+  assert.deepEqual(result, {
+    passed: true,
+    contract: checks.contract.map(id => ({ id, outcome: 'passed' })),
+    protocol: checks.protocol.map(id => ({ id, outcome: 'not-run' })),
+    behavior: checks.behavior.map(id => ({ id, outcome: 'todo' })),
+  });
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test('seam text and ids that imitate a contract check stay behaviors', async () => {
+  const draft = structuredClone(blueprint);
+  draft.servers[0].id = 'seam';
+  draft.seams[0].id = 'matches-blueprint';
+  draft.seams[0].given = 'seam: the contract matches the blueprint';
+  const listed = listChecks(draft);
+  const { passed, behavior } = await runChecks(buildScaffold(draft).files, listed, live());
+  assert.equal(passed, true);
+  assert.deepEqual(behavior[0], { id: 'matches-blueprint', outcome: 'todo' });
+});
+
+test('a failed contract check is reported without its raw output', async t => {
+  const parent = temporary(t);
+  const drifted = files.map(file => file.path === 'servers/driver-tools/contract.json'
+    ? { ...file, content: file.content.replace('"write"', '"read"') } : file);
+  const result = await runChecks(drifted, checks, live());
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.contract, [
+    { id: 'driver-tools/matches-blueprint', outcome: 'failed' },
+    { id: 'driver-tools/rejects-invalid-calls', outcome: 'passed' },
+  ]);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test('reads outside staging, writes, child processes, workers and addons are denied', async t => {
+  const parent = temporary(t);
+  const outside = join(parent, 'outside.txt');
+  writeFileSync(outside, 'private');
+  process.env.CASEWRIGHT_FIXTURE_SECRET = 'synthetic-secret';
+  t.after(() => delete process.env.CASEWRIGHT_FIXTURE_SECRET);
+  // Each check passes only when its operation is denied, so an allowed one fails the run.
+  const probe = `
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import test from 'node:test';
+import { Worker } from 'node:worker_threads';
+const denied = { code: 'ERR_ACCESS_DENIED' };
+test('driver-tools: the contract matches the blueprint', () => {
+  assert.ok(readFileSync(new URL('../package.json', import.meta.url)).length);
+  assert.throws(() => readFileSync(${JSON.stringify(outside)}), denied);
+  assert.throws(() => readFileSync(${JSON.stringify(new URL(import.meta.url).pathname)}), denied);
+  assert.throws(() => writeFileSync(new URL('written.txt', import.meta.url), ''), denied);
+  assert.throws(() => writeFileSync(${JSON.stringify(outside)}, ''), denied);
+});
+test('driver-tools: unknown tools, invalid inputs and unauthorized writes never reach a handler', () => {
+  assert.throws(() => execFileSync(process.execPath, ['-v']), denied);
+  assert.throws(() => new Worker('0', { eval: true }), denied);
+  assert.throws(() => process.dlopen({ exports: {} }, 'x.node'), { code: 'ERR_DLOPEN_DISABLED' });
+  // The system and Node add these names themselves.
+  const added = ['NODE_CHANNEL_FD', 'NODE_CHANNEL_SERIALIZATION_MODE', 'NODE_TEST_WORKER_ID', 'SystemRoot', '__CF_USER_TEXT_ENCODING'];
+  assert.deepEqual(Object.keys(process.env).filter(name => !added.includes(name)), []);
+});
+${checks.behavior.map(id => `test.todo('${id} (x): y');`).join('\n')}`;
+  assert.equal((await runChecks(fixture(probe), checks, live())).passed, true);
+  assert.deepEqual(readdirSync(parent), ['outside.txt']);
+});
+
+const stopped = /^Error: The contract checks stopped without a valid result\.$/;
+for (const [name, source] of Object.entries({
+  'a crash': 'process.exit(1);',
+  'a crash after a valid report': `process.send(${report}, () => process.exit(1)); await new Promise(() => setInterval(() => {}, 1000));`,
+  'an early exit': 'process.exit(0);',
+  'a disconnect': 'process.disconnect();',
+  'a syntax error': '{',
+  'a missing check': `import test from 'node:test'; test('driver-tools: the contract matches the blueprint', () => {});`,
+  'an extra check': files.find(({ path }) => path === entry)!.content + `test('extra: the contract matches the blueprint', () => {});`,
+  'a skipped check': files.find(({ path }) => path === entry)!.content.replace('the contract matches the blueprint`, ', '$&{ skip: true }, '),
+  'a behavior reported as passed': files.find(({ path }) => path === entry)!.content.replace('test.todo(', 'test('),
+  'a second report': files.find(({ path }) => path === entry)!.content + `process.send(${report});`,
+  'a text message': `process.send('passed', () => process.exit(0)); await new Promise(() => setInterval(() => {}, 1000));`,
+  'an unknown outcome': `process.send(${report.replace('"todo"', '"passed"')}, () => process.exit(0)); await new Promise(() => setInterval(() => {}, 1000));`,
+  'a repeated check': `process.send(${report.replace(checks.contract[1], checks.contract[0])}, () => process.exit(0)); await new Promise(() => setInterval(() => {}, 1000));`,
+  'null entries': `process.send(${JSON.stringify(JSON.parse(report).map(() => null))}, () => process.exit(0)); await new Promise(() => setInterval(() => {}, 1000));`,
+})) {
+  test(name + ' cannot pass', async t => {
+    const parent = temporary(t);
+    await assert.rejects(runChecks(fixture(source), checks, live()), stopped);
+    assert.deepEqual(readdirSync(parent), []);
+  });
+}
+
+test('a deadline stops a worker that never yields', async t => {
+  const parent = temporary(t);
+  await assert.rejects(runChecks(fixture('for (;;);'), checks, live(), 500), /^Error: The contract checks timed out\.$/);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test('cancellation stops the worker and removes the staging folder', async t => {
+  const parent = temporary(t);
+  const controller = new AbortController();
+  const run = runChecks(fixture('for (;;);'), checks, controller.signal);
+  setTimeout(() => controller.abort(), 300);
+  await assert.rejects(run, /^Error: Contract checks cancelled\.$/);
+  assert.deepEqual(readdirSync(parent), []);
+
+  await assert.rejects(runChecks(files, checks, controller.signal), /cancelled/);
+  assert.ok(existsSync(parent));
+  assert.deepEqual(readdirSync(parent), []);
+});

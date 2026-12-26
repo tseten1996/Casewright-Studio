@@ -1,0 +1,91 @@
+import { fork } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { Blueprint } from './blueprint.js';
+import type { ScaffoldFile } from './scaffold.js';
+
+/** Check ids by what Studio can say about them. Protocol checks need installed packages, so Studio never runs them. */
+export type Checks = { contract: string[], protocol: string[], behavior: string[] };
+type Outcome = 'passed' | 'failed' | 'not-run' | 'todo';
+export type CheckResult = { passed: boolean } & Record<keyof Checks, { id: string, outcome: Outcome }[]>;
+
+// Only contract and protocol ids contain a slash, so a seam id can never match one.
+export function listChecks({ servers, seams }: Blueprint): Checks {
+  const generated = servers.filter(({ kind }) => kind === 'scaffold').map(({ id }) => id);
+  return {
+    contract: generated.flatMap(id => [id + '/matches-blueprint', id + '/rejects-invalid-calls']),
+    protocol: generated.map(id => id + '/protocol'),
+    behavior: seams.map(({ id }) => id),
+  };
+}
+
+/** Accepts a report only if it holds every expected check once, with an outcome that kind of check can have. */
+function readReport(message: unknown, { contract, protocol, behavior }: Checks): CheckResult | undefined {
+  const expected = new Map<unknown, Outcome[]>();
+  for (const id of contract) expected.set(id, ['passed', 'failed']);
+  for (const id of behavior) expected.set(id, ['todo']);
+  if (!Array.isArray(message) || message.length !== expected.size) return;
+  const failed = new Set<unknown>();
+  for (const entry of message) {
+    if (!expected.get(entry?.id)?.includes(entry.outcome)) return;
+    expected.delete(entry.id);
+    if (entry.outcome === 'failed') failed.add(entry.id);
+  }
+  return {
+    passed: !failed.size,
+    contract: contract.map(id => ({ id, outcome: failed.has(id) ? 'failed' : 'passed' })),
+    protocol: protocol.map(id => ({ id, outcome: 'not-run' })),
+    behavior: behavior.map(id => ({ id, outcome: 'todo' })),
+  };
+}
+
+/** Runs the contract tests of a generated scaffold in a temporary folder. Rejects unless the worker sends one valid report. */
+export async function runChecks(files: ScaffoldFile[], checks: Checks, signal: AbortSignal, timeout = 15_000): Promise<CheckResult> {
+  // The permission model compares real paths, and the temporary folder is a link on macOS.
+  const staging = await mkdtemp(join(await realpath(tmpdir()), 'casewright-scaffold-'));
+  try {
+    const worker = join(staging, 'worker.mjs');
+    await copyFile(new URL('./scaffold-check-worker.mjs', import.meta.url), worker);
+    for (const { path, content } of files) {
+      const file = join(staging, 'scaffold', path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+    return await runWorker(worker, staging, checks, signal, timeout);
+  } finally {
+    await rm(staging, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+function runWorker(worker: string, staging: string, checks: Checks, signal: AbortSignal, timeout: number) {
+  return new Promise<CheckResult>((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('Contract checks cancelled.'));
+    // Windows cannot start Node without SystemRoot. Pass nothing else from Studio's environment.
+    const { SystemRoot } = process.env;
+    const child = fork(worker, [], {
+      cwd: staging, env: SystemRoot ? { SystemRoot } : {},
+      execArgv: ['--permission', '--allow-fs-read=' + staging],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const messages: unknown[] = [];
+    let stopped: string;
+    // The worker holds nothing to clean up, so stop it at once.
+    function stop(reason: string) {
+      stopped ??= reason;
+      child.kill('SIGKILL');
+    }
+    const cancel = () => stop('Contract checks cancelled.');
+    const limit = setTimeout(() => stop('The contract checks timed out.'), timeout);
+    signal.addEventListener('abort', cancel, { once: true });
+    child.on('error', () => stop('Could not start the contract checks.'));
+    child.on('message', message => messages.push(message));
+    child.once('close', code => {
+      clearTimeout(limit);
+      signal.removeEventListener('abort', cancel);
+      const result = code === 0 && messages.length === 1 ? readReport(messages[0], checks) : undefined;
+      if (stopped || !result) reject(new Error(stopped ?? 'The contract checks stopped without a valid result.'));
+      else resolve(result);
+    });
+  });
+}
