@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
@@ -89,7 +90,7 @@ test('the example always produces the same files in the same order', () => {
     'tests/protocol.test.mjs',
   ]);
   // A template, SDK pin or TypeScript change can alter this. Review the generated files before updating it.
-  assert.equal(digest, '494cafb630ecf9e89e104900403848a1d0e1c5b79b701d3e18f890f10c2fc033');
+  assert.equal(digest, '8f05cd7d581e9a935a1c26a57934aaeb0ccc3a67d2c13c68bc654c97b0e85f7b');
 
   const reordered = Object.fromEntries(Object.entries(example).reverse());
   assert.deepEqual(buildScaffold(reordered), { files, digest });
@@ -236,18 +237,38 @@ test('an implemented handler returns its result and keeps its error private', as
   const path = join(dir, 'servers/driver-tools/handlers.mjs');
   const implemented = readFileSync(path, 'utf8').replace('const handlers = {};', `const handlers = {
   'check-license': async input => ({ present: input['license-number'] !== '' }),
-  'add-driver': async () => { throw new Error('private'); },
+  'add-driver': async input => { throw new Error('private ' + input['license-number']); },
 };`).replace('authorize = undefined', 'authorize = () => true');
   writeFileSync(path, implemented);
   const client = new Client({ name: 'test', version: '1.0' });
   t.after(() => client.close());
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [join(dir, 'servers/driver-tools/server.mjs')], stderr: 'ignore',
-  }));
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [join(dir, 'servers/driver-tools/server.mjs')], stderr: 'pipe',
+  });
+  let log = '';
+  transport.stderr!.on('data', chunk => { log += chunk; });
+  const logged = once(transport.stderr!, 'end');
+  await client.connect(transport);
+
   const read = await client.callTool({ name: 'check-license', arguments: license });
   assert.deepEqual(read, { ...read, content: [{ type: 'text', text: '{"present":true}' }] });
   assert.ok(!read.isError);
   const write = await client.callTool({ name: 'add-driver', arguments: license });
   assert.equal(write.isError, true);
   assert.deepEqual(write.content, [{ type: 'text', text: 'The tool failed.' }]);
+  await client.close();
+  await logged;
+  assert.equal(log, 'Tool "add-driver" failed.\n');
+});
+
+test('the generated protocol test fails when the server skips the contract checks', t => {
+  const dir = materialize(t, 'dist/build', example);
+  const path = join(dir, 'servers/driver-tools/server.mjs');
+  const source = readFileSync(path, 'utf8');
+  const bypassed = source.replace(/await callTool\(.*\)/, 'await handle(params.name, params.arguments)');
+  assert.notEqual(bypassed, source);
+  writeFileSync(path, bypassed);
+  const { status, output } = runTests(dir, 'tests/protocol.test.mjs');
+  assert.notEqual(status, 0, output);
+  assert.match(output, /is not implemented/);
 });

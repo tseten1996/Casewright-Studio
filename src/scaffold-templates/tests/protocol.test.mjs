@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const { servers } = JSON.parse(readFileSync(new URL('../blueprint.json', import.meta.url), 'utf8'));
+const samples = { string: 'sample', number: 1, boolean: true };
 
 for (const { id, kind, tools } of servers) {
   if (kind !== 'scaffold') continue;
@@ -18,10 +19,16 @@ for (const { id, kind, tools } of servers) {
 
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(tool => tool.name), tools.map(tool => tool.id));
+    // Match each message so that an unimplemented handler cannot pass for a rejected call.
+    const assertRejected = async (name, input, text) => {
+      const { isError, content } = await client.callTool({ name, arguments: input });
+      assert.deepEqual({ isError, content }, { isError: true, content: [{ type: 'text', text }] });
+    };
     // Ids cannot contain spaces, so these names are never declared and no handler runs.
-    for (const name of ['unknown tool', ...tools.map(tool => tool.id)]) {
-      const { isError } = await client.callTool({ name, arguments: { 'unknown input': 1 } });
-      assert.equal(isError, true, name);
+    await assertRejected('unknown tool', {}, 'Unknown tool.');
+    for (const tool of tools) {
+      const input = Object.fromEntries(tool.inputs.map(({ id, type }) => [id, samples[type]]));
+      await assertRejected(tool.id, { ...input, 'unknown input': 1 }, 'Tool input has an undeclared field.');
     }
   });
 }

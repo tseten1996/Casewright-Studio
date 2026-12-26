@@ -27,8 +27,8 @@ serveStdio(() => {
       return { content: [{ type: 'text', text: JSON.stringify(result ?? null) }] };
     } catch (error) {
       if (error instanceof ContractError) return failure(error.message);
-      // Other errors can hold private data, so they go to stderr and not to the client.
-      console.error(error);
+      // Other errors can hold private data, and MCP hosts can keep stderr, so report only the tool id.
+      console.error(`Tool "${params.name}" failed.`);
       return failure('The tool failed.');
     }
   });
