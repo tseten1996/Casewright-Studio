@@ -20,6 +20,8 @@ export function listChecks({ servers, seams }: Blueprint): Checks {
   };
 }
 
+const cancelled = 'Contract checks cancelled.';
+
 /** Accepts a report only if it holds every expected check once, with an outcome that kind of check can have. */
 function readReport(message: unknown, { contract, protocol, behavior }: Checks): CheckResult | undefined {
   const expected = new Map<unknown, Outcome[]>();
@@ -33,6 +35,7 @@ function readReport(message: unknown, { contract, protocol, behavior }: Checks):
     if (entry.outcome === 'failed') failed.add(entry.id);
   }
   return {
+    // A blueprint without generated servers has no contracts to break, so a complete report passes.
     passed: !failed.size,
     contract: contract.map(id => ({ id, outcome: failed.has(id) ? 'failed' : 'passed' })),
     protocol: protocol.map(id => ({ id, outcome: 'not-run' })),
@@ -44,6 +47,7 @@ function readReport(message: unknown, { contract, protocol, behavior }: Checks):
 export async function runChecks(files: ScaffoldFile[], checks: Checks, signal: AbortSignal, timeout = 15_000): Promise<CheckResult> {
   // The permission model compares real paths, and the temporary folder is a link on macOS.
   const staging = await mkdtemp(join(await realpath(tmpdir()), 'casewright-scaffold-'));
+  let result: CheckResult;
   try {
     const worker = join(staging, 'worker.mjs');
     await copyFile(new URL('./scaffold-check-worker.mjs', import.meta.url), worker);
@@ -52,15 +56,18 @@ export async function runChecks(files: ScaffoldFile[], checks: Checks, signal: A
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, content);
     }
-    return await runWorker(worker, staging, checks, signal, timeout);
+    result = await runWorker(worker, staging, checks, signal, timeout);
   } finally {
     await rm(staging, { recursive: true, force: true, maxRetries: 3 });
   }
+  // The run can still be cancelled while the folder is removed, after the worker has reported.
+  if (signal.aborted) throw new Error(cancelled);
+  return result;
 }
 
 function runWorker(worker: string, staging: string, checks: Checks, signal: AbortSignal, timeout: number) {
   return new Promise<CheckResult>((resolve, reject) => {
-    if (signal.aborted) return reject(new Error('Contract checks cancelled.'));
+    if (signal.aborted) return reject(new Error(cancelled));
     // Windows cannot start Node without SystemRoot. Pass nothing else from Studio's environment.
     const { SystemRoot } = process.env;
     const child = fork(worker, [], {
@@ -75,7 +82,7 @@ function runWorker(worker: string, staging: string, checks: Checks, signal: Abor
       stopped ??= reason;
       child.kill('SIGKILL');
     }
-    const cancel = () => stop('Contract checks cancelled.');
+    const cancel = () => stop(cancelled);
     const limit = setTimeout(() => stop('The contract checks timed out.'), timeout);
     signal.addEventListener('abort', cancel, { once: true });
     child.on('error', () => stop('Could not start the contract checks.'));

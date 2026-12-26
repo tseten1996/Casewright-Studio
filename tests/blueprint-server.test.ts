@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import fs from 'node:fs/promises';
+import { request, type ServerResponse } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { blueprintDigest, blueprintMarkdown, validateBlueprint } from '../src/blueprint.js';
 import { buildScaffold } from '../src/scaffold.js';
@@ -228,6 +232,17 @@ function stallWorkers(t: TestContext) {
   return restore;
 }
 
+/** Attempts an unconfirmed check, which returns 409 while a run holds the lock and 403 once it is free. */
+async function lockStatus(call: Call, token: string, expected: 403 | 409) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const last = await call('/api/blueprint/check', { blueprint: example, token, confirm: true });
+    if (last.status === expected) return;
+    if (Date.now() > deadline) assert.fail(`Expected ${expected}. Last response: ${JSON.stringify(last)}`);
+    await delay(5);
+  }
+}
+
 test('one check runs at a time and only its own token cancels it', async t => {
   const call = await studio(t);
   const token = await approved(call), other = await approved(call);
@@ -238,8 +253,7 @@ test('one check runs at a time and only its own token cancels it', async t => {
   const plans = await call('/api/approve', { plan, reviewed: true });
   const restore = stallWorkers(t);
   const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true });
-  // An invalid confirmation is refused with 403 until the run takes the lock.
-  while ((await call('/api/blueprint/check', { blueprint: example, token: other, confirm: true })).status !== 409);
+  await lockStatus(call, other, 409);
   const cancelled = await call('/api/cancel', { token: other });
   assert.equal(cancelled.status, 409);
   const [busy, demo] = await Promise.all([
@@ -304,10 +318,66 @@ test('closing the page stops the check and frees the run lock', async t => {
   stallWorkers(t);
   const page = new AbortController();
   const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true }, {}, 'POST', page.signal);
-  const attempt = () => call('/api/blueprint/check', { blueprint: example, token, confirm: true });
-  while ((await attempt()).status !== 409);
+  await lockStatus(call, token, 409);
   page.abort();
   await assert.rejects(run);
-  while ((await attempt()).status !== 403);
+  await lockStatus(call, token, 403);
+  assert.equal(await checked(call, token), false);
+});
+
+/** Holds the removal of staging folders, which happens after a worker has already passed. */
+function holdCleanup(t: TestContext) {
+  const started = Promise.withResolvers<void>(), released = Promise.withResolvers<void>();
+  const { rm } = fs;
+  const mock = t.mock.method(fs, 'rm', async (...args: Parameters<typeof rm>) => {
+    if (String(args[0]).includes('casewright-scaffold-')) {
+      started.resolve();
+      await released.promise;
+    }
+    return rm(...args);
+  });
+  // Named imports of a built-in module follow its default export only after this call.
+  syncBuiltinESMExports();
+  t.after(() => {
+    released.resolve();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return { started: started.promise, release: released.resolve };
+}
+
+test('cancelling during cleanup leaves no receipt and frees the run lock', { timeout: 20_000 }, async t => {
+  const call = await studio(t);
+  const token = await approved(call);
+  const confirmation = await confirmed(call, token);
+  const cleanup = holdCleanup(t);
+  const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true });
+  await cleanup.started;
+  assert.deepEqual(await call('/api/cancel', { token }), { status: 200, body: { cancelled: true } });
+  cleanup.release();
+  assert.deepEqual(await run, { status: 400, body: { error: 'Contract checks cancelled.' } });
+  assert.equal(await checked(call, token), false);
+  await lockStatus(call, token, 403);
+});
+
+test('closing the page during cleanup leaves no receipt and frees the run lock', { timeout: 20_000 }, async t => {
+  const call = await studio(t);
+  const token = await approved(call);
+  const confirmation = await confirmed(call, token);
+  const cleanup = holdCleanup(t);
+  const responses: ServerResponse[] = [];
+  const track = (message: unknown) => responses.push((message as { response: ServerResponse }).response);
+  subscribe('http.server.request.start', track);
+  t.after(() => unsubscribe('http.server.request.start', track));
+  const page = new AbortController();
+  const run = call('/api/blueprint/check', { blueprint: example, token, confirmation, confirm: true }, {}, 'POST', page.signal);
+  await cleanup.started;
+  // Release only after the server has seen the disconnect.
+  const closed = once(responses[0], 'close');
+  page.abort();
+  await assert.rejects(run);
+  await closed;
+  cleanup.release();
+  await lockStatus(call, token, 403);
   assert.equal(await checked(call, token), false);
 });

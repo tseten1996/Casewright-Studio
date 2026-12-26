@@ -171,7 +171,7 @@ function contractSummary(contract: CheckResult['contract']) {
 }
 
 const summarize = ({ contract, protocol, behavior }: CheckResult) => contractSummary(contract) + ' ' +
-  plural(protocol.length, 'protocol check') + ' not run. ' + plural(behavior.length, 'behavior test') + ' to implement.';
+  (protocol.length ? plural(protocol.length, 'protocol check') + ' not run. ' : '') + plural(behavior.length, 'behavior test') + ' to implement.';
 
 const discard = '<label class="inline"><input type="checkbox" required> Discard my unsaved blueprint changes</label>';
 
@@ -676,7 +676,8 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
     try {
       result = await api('/api/blueprint/check', { blueprint: draft, token, confirmation, confirm: true });
       message = summarize(result);
-      state = result.passed ? 'ok' : 'fail';
+      if (!result.passed) state = 'fail';
+      else state = result.contract.length ? 'ok' : '';
     } catch (error) {
       message = error.message;
       state = run.cancelled ? '' : 'fail';

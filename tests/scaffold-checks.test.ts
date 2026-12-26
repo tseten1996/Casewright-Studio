@@ -12,6 +12,7 @@ const blueprint = validateBlueprint(example);
 const checks = listChecks(blueprint);
 const { files } = buildScaffold(blueprint);
 const entry = 'tests/contract.test.mjs';
+const stopped = /^Error: The contract checks stopped without a valid result\.$/;
 const live = () => new AbortController().signal;
 
 /** Points the staging folder at an empty parent, so that leftovers are visible. */
@@ -64,6 +65,17 @@ test('seam text and ids that imitate a contract check stay behaviors', async () 
   assert.deepEqual(behavior[0], { id: 'matches-blueprint', outcome: 'todo' });
 });
 
+test('a blueprint without generated servers passes with no contract checks once every seam is reported', async () => {
+  const draft = structuredClone(blueprint);
+  for (const server of draft.servers) server.kind = 'existing';
+  const listed = listChecks(draft), generated = buildScaffold(draft).files;
+  assert.deepEqual(await runChecks(generated, listed, live()), {
+    passed: true, contract: [], protocol: [], behavior: draft.seams.map(({ id }) => ({ id, outcome: 'todo' })),
+  });
+  const silent = generated.map(file => file.path === entry ? { ...file, content: '' } : file);
+  await assert.rejects(runChecks(silent, listed, live()), stopped);
+});
+
 test('a failed contract check is reported without its raw output', async t => {
   const parent = temporary(t);
   const drifted = files.map(file => file.path === 'servers/driver-tools/contract.json'
@@ -111,7 +123,6 @@ ${checks.behavior.map(id => `test.todo('${id} (x): y');`).join('\n')}`;
   assert.deepEqual(readdirSync(parent), ['outside.txt']);
 });
 
-const stopped = /^Error: The contract checks stopped without a valid result\.$/;
 for (const [name, source] of Object.entries({
   'a crash': 'process.exit(1);',
   'a crash after a valid report': `process.send(${report}, () => process.exit(1)); await new Promise(() => setInterval(() => {}, 1000));`,

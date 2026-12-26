@@ -418,6 +418,17 @@ test('failed checks and a run without a result are never shown as passed', async
   await expect(page.locator('#blueprint-scaffold')).not.toContainText('Passed');
 });
 
+test('a blueprint without generated servers is never shown as passing contract checks', async ({ page }) => {
+  await openView(page);
+  await importBlueprint(page, { ...example, servers: example.servers.map(server => ({ ...server, kind: 'existing' })) });
+  await approveBlueprint(page);
+  await button(page, 'Preview scaffold').click();
+  await startChecks(page);
+  await expect(status(page)).toHaveText('No contract checks to run. 5 behavior tests to implement.');
+  await expect(status(page)).not.toHaveClass(/ok|fail/);
+  await expect(page.locator('#blueprint-scaffold')).not.toContainText('Passed');
+});
+
 test('a scaffold preview with an unknown token returns the blueprint to Draft', async ({ page }) => {
   await loadExample(page);
   await approveBlueprint(page);

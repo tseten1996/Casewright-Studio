@@ -138,7 +138,9 @@ A pass covers the generated contracts only. It does not mean that a handler, a b
 - **Results.** Studio accepts one report that lists every expected check once with a known outcome. Anything else, including a crash, is an error and not a pass. Raw output is never returned.
 - **Limits.** The permission model does not restrict network access in Node 22, and Node does not present it as a sandbox for malicious code. The main protection is that Studio runs only fixed templates. Blueprint text reaches the run as JSON data and never as code. Studio does not run handlers that a person has edited or a scaffold from another folder.
 
-A pass is recorded with the current approval, in memory. An edit or restart makes it unusable, and starting another run clears it.
+A blueprint with no `scaffold` servers has no contract or protocol checks. Its run passes once every seam is reported as **To implement**, and Studio shows **No contract checks to run** instead of a passed result.
+
+A pass is recorded with the current approval, in memory. An edit or restart makes it unusable, and starting another run clears it. A run that is cancelled before Studio has removed the folder records no pass.
 
 ## Approval and export
 
