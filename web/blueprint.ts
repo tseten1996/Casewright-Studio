@@ -1,4 +1,6 @@
 import type { Blueprint, BlueprintFinding } from '../src/blueprint.js';
+import type { ScaffoldFile } from '../src/scaffold.js';
+import type { Checks, CheckResult } from '../src/scaffold-checks.js';
 import type { BlueprintControls } from './app.js';
 
 type Review = { blueprint: Blueprint, findings: BlueprintFinding[], digest: string, questions?: string[], warnings?: string[] };
@@ -146,6 +148,31 @@ function control(field: Field, value: any, blueprint?: Blueprint): { node: HTMLE
   } };
 }
 
+const checkGroups = { contract: 'Contract checks', protocol: 'Protocol checks', behavior: 'Behavior tests' };
+const checkTitles: Record<string, string> = {
+  'matches-blueprint': 'The contract matches the blueprint',
+  'rejects-invalid-calls': 'Unknown tools, invalid inputs and unauthorized writes are rejected',
+  protocol: 'The server lists its tools and rejects invalid calls',
+};
+const outcomes = { passed: 'Passed', failed: 'Failed', 'not-run': 'Not run', todo: 'To implement' };
+
+const notRun = ({ contract, protocol, behavior }: Checks): CheckResult => ({
+  passed: false,
+  contract: contract.map(id => ({ id, outcome: 'not-run' })),
+  protocol: protocol.map(id => ({ id, outcome: 'not-run' })),
+  behavior: behavior.map(id => ({ id, outcome: 'todo' })),
+});
+
+function contractSummary(contract: CheckResult['contract']) {
+  if (!contract.length) return 'No contract checks to run.';
+  const failed = contract.filter(({ outcome }) => outcome === 'failed').length;
+  if (failed) return failed + ' of ' + plural(contract.length, 'contract check') + ' failed.';
+  return plural(contract.length, 'contract check') + ' passed.';
+}
+
+const summarize = ({ contract, protocol, behavior }: CheckResult) => contractSummary(contract) + ' ' +
+  plural(protocol.length, 'protocol check') + ' not run. ' + plural(behavior.length, 'behavior test') + ' to implement.';
+
 const discard = '<label class="inline"><input type="checkbox" required> Discard my unsaved blueprint changes</label>';
 
 export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, icon, download, returnTo }: BlueprintControls) {
@@ -154,6 +181,8 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
   let review: Review, problem = '';
   let token = '', saved: string, version = 0;
   let description = '';
+  // The previewed files and the approval they came from.
+  let scaffold: { token: string, digest: string, files: ScaffoldFile[], checks: Checks, running?: boolean, cancelled?: boolean };
   const dirty = () => Boolean(draft) && JSON.stringify(draft) !== saved;
 
   function warnBeforeLeaving(event: BeforeUnloadEvent) {
@@ -186,6 +215,8 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
     $('blueprint-approve').hidden = Boolean(token);
     $('blueprint-approve').disabled = !review || review.findings.length > 0;
     $('blueprint-export').hidden = !token;
+    $('scaffold-open').hidden = !token;
+    if (scaffold && scaffold.token !== token) closeScaffold();
     $('blueprint-gate-state').textContent = gateState();
   }
 
@@ -548,6 +579,15 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
       });
   };
 
+  /** Handles a refused request. A restarted server forgets its approvals, so offer approval again. */
+  function withdraw(error: Error, current: number) {
+    toast(error.message);
+    if (current !== version) return;
+    token = '';
+    sync();
+    if (document.activeElement === document.body) $('blueprint-approve').focus();
+  }
+
   $('blueprint-export').onclick = async () => {
     const current = version;
     try {
@@ -557,13 +597,110 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
       saved = JSON.stringify(draft);
       sync();
     } catch (error) {
-      toast(error.message);
-      if (current !== version) return;
-      // A restarted server forgets its approvals, so offer approval again.
-      token = '';
-      sync();
-      if (document.activeElement === document.body) $('blueprint-approve').focus();
+      withdraw(error, current);
     }
+  };
+
+  $('scaffold-open').onclick = async () => {
+    const current = version;
+    try {
+      if (!scaffold) {
+        const { files, digest, checks } = await api('/api/blueprint/scaffold', { blueprint: draft, token });
+        if (current !== version || scaffold) return;
+        scaffold = { token, files, digest, checks };
+        renderScaffold();
+      }
+      $('scaffold-heading').focus();
+    } catch (error) {
+      withdraw(error, current);
+    }
+  };
+
+  function renderScaffold() {
+    const { files, digest, checks } = scaffold;
+    const buttons = files.map(file => {
+      const button = element('button', file.path, 'plain');
+      button.onclick = () => show(file, button);
+      return button;
+    });
+    function show({ path, content }: ScaffoldFile, button: HTMLElement) {
+      for (const other of buttons) other.removeAttribute('aria-current');
+      button.setAttribute('aria-current', 'true');
+      $('scaffold-file').textContent = content;
+      $('scaffold-file').setAttribute('aria-label', path);
+      $('scaffold-file').scrollTop = 0;
+    }
+    $('scaffold-files').replaceChildren(...buttons.map(button => {
+      const row = element('li');
+      row.append(button);
+      return row;
+    }));
+    show(files[0], buttons[0]);
+    $('scaffold-version').replaceChildren('Files ', measured(digest.slice(0, 12)));
+    renderChecks(notRun(checks));
+    $('blueprint-scaffold').hidden = false;
+  }
+
+  function closeScaffold() {
+    // The run can end first, and its result belongs to a version that is no longer open.
+    if (scaffold.running) api('/api/cancel', { token: scaffold.token }).catch(() => {});
+    scaffold = undefined;
+    $('blueprint-scaffold').hidden = true;
+  }
+
+  function renderChecks(result: CheckResult, message = '', state = '') {
+    $('scaffold-check').textContent = scaffold.running ? 'Cancel checks' : 'Run contract checks';
+    $('scaffold-status').className = message && 'result ' + state;
+    setText('scaffold-status', message);
+    $('scaffold-results').replaceChildren(...Object.entries(checkGroups).flatMap(([group, title]) => {
+      const checks = result[group as keyof Checks];
+      if (!checks.length) return [];
+      const heading = element('h3', title), list = element('ul', '', 'findings');
+      list.setAttribute('aria-label', title);
+      list.append(...checks.map(({ id, outcome }) => {
+        const row = element('li'), [name, check] = id.split('/');
+        row.append(element('strong', name), ' · ' + (check ? checkTitles[check] + ' · ' : '') + outcomes[outcome]);
+        return row;
+      }));
+      const note = group === 'protocol' ? [element('p', 'Studio does not run these because they need installed packages.')] : [];
+      return [heading, ...note, list];
+    }));
+  }
+
+  async function runChecks(confirmation: string) {
+    const run = scaffold;
+    run.running = true;
+    run.cancelled = false;
+    renderChecks(notRun(run.checks), 'Running contract checks…');
+    let result = notRun(run.checks), message: string, state: string;
+    try {
+      result = await api('/api/blueprint/check', { blueprint: draft, token, confirmation, confirm: true });
+      message = summarize(result);
+      state = result.passed ? 'ok' : 'fail';
+    } catch (error) {
+      message = error.message;
+      state = run.cancelled ? '' : 'fail';
+    }
+    run.running = false;
+    if (run === scaffold) renderChecks(result, message, state);
+  }
+
+  $('scaffold-check').onclick = () => {
+    const { running, digest, files, checks } = scaffold;
+    if (running) {
+      scaffold.cancelled = true;
+      return api('/api/cancel', { token }).catch(error => toast(error.message));
+    }
+    dialog('Run contract checks?',
+      '<p>Run the ' + files.length + ' previewed files in a temporary folder on this computer. Studio removes the folder afterwards.</p>' +
+        '<p>Files version <code>' + escapeHTML(digest.slice(0, 12)) + '</code></p>' +
+        '<p>This runs ' + plural(checks.contract.length, 'contract check') + '. It does not run protocol checks or test behavior.</p>' +
+        '<p>Node limits the run to reading that folder. It does not block network access.</p>' +
+        '<label class="inline"><input type="checkbox" required> I reviewed these files and authorize this run.</label>',
+      'Run checks', async () => {
+        const { confirmation } = await api('/api/blueprint/check-confirm', { blueprint: draft, token, manifest: digest });
+        void runChecks(confirmation);
+      });
   };
 
   renderNotes();

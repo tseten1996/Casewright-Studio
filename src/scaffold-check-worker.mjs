@@ -15,15 +15,19 @@ function checkId(name) {
   return title ? id + '/' + titles[title] : id;
 }
 
+function outcomeOf({ type, data: { todo, skip } }) {
+  if (todo !== undefined) return 'todo';
+  if (skip !== undefined) return 'skipped';
+  return type === 'test:pass' ? 'passed' : 'failed';
+}
+
 const report = [];
 // Without isolation the tests run in this process, which cannot start another one.
 const events = run({
   files: [fileURLToPath(new URL('scaffold/tests/contract.test.mjs', import.meta.url))], isolation: 'none',
 });
-for await (const { type, data } of events) {
-  if (type !== 'test:pass' && type !== 'test:fail') continue;
-  const { name, todo, skip } = data;
-  const outcome = todo !== undefined ? 'todo' : skip !== undefined ? 'skipped' : type === 'test:pass' ? 'passed' : 'failed';
-  report.push({ id: checkId(name), outcome });
+for await (const event of events) {
+  if (event.type === 'test:pass' || event.type === 'test:fail')
+    report.push({ id: checkId(event.data.name), outcome: outcomeOf(event) });
 }
 process.send(report, () => process.disconnect());

@@ -284,6 +284,18 @@
             <div id="blueprint-validation" class="sr-only" role="status" aria-label="Blueprint validation"></div>
             <pre id="blueprint-preview" role="region" tabindex="0" aria-label="Blueprint JSON"></pre>
           </section>
+          <section id="blueprint-scaffold" aria-labelledby="scaffold-heading" hidden>
+            <div class="row between">
+              <h2 id="scaffold-heading" tabindex="-1">Scaffold preview</h2>
+              <small id="scaffold-version"></small>
+            </div>
+            <p>Studio generated these files from the approved version. It has not saved them.</p>
+            <ul id="scaffold-files" aria-label="Scaffold files"></ul>
+            <pre id="scaffold-file" role="region" tabindex="0"></pre>
+            <button id="scaffold-check"></button>
+            <div id="scaffold-status" role="status" aria-label="Contract check results"></div>
+            <div id="scaffold-results"></div>
+          </section>
         </div>
         <div class="pane">
           <section class="gate" aria-labelledby="blueprint-gate-heading">
@@ -293,6 +305,7 @@
             </div>
             <div class="row review">
               <button class="plain" id="blueprint-save" data-icon="file" disabled>Save draft</button
+              ><button class="plain" id="scaffold-open" hidden>Preview scaffold</button
               ><button class="primary" id="blueprint-approve" data-icon="check" aria-describedby="blueprint-gate-state" disabled>Approve blueprint</button
               ><button class="primary" id="blueprint-export" data-icon="download" hidden>Export blueprint</button>
             </div>
