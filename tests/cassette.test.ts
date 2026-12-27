@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { recordCassette, replayCassette } from '../src/cassette.js';
 
 const offline = async (): Promise<never> => { throw new Error('Replay must not call the live tool.'); };
@@ -67,4 +70,59 @@ test('strict replay rejects extra and missing calls', async () => {
   const partial = replayCassette(await recordSession());
   await partial.call('llm', 'mock', { prompt: 'Find order 7' }, offline);
   assert.throws(() => partial.finish(), { message: 'Cassette has 1 unplayed call.' });
+});
+
+test('scrubs secrets and personal data before a cassette reaches disk', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'casewright-cassette-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const secrets = ['configured-value-91'];
+  const request = {
+    apiKey: 'short', headers: { Authorization: 'Bearer abc123.def456', Cookie: 'sid=1' }, pin: 4821,
+    credentials: { user: 'synthetic-user', codes: ['synthetic-code'] },
+    text: 'Use sk-synthetic0123456789 and Bearer synthetic.token.123 for jane.doe@example.com',
+  };
+  const recorder = recordCassette({ secrets });
+  await recorder.call('tool', 'lookup jane.doe@example.com', request, async () => ({
+    content: [{ type: 'text', text: '{"password":"hunter2","owner":"jane.doe@example.com","ssn":"123-45-6789"}' }],
+    'jane.doe@example.com': 'configured-value-91', card: 'Paid with 4111 1111 1111 1111',
+    usage: { totalTokens: 12 }, nothing: null,
+  }));
+  await assert.rejects(recorder.call('llm', 'mock', {}, async () => {
+    throw new Error('No account for jane.doe@example.com with Bearer synthetic.token.123');
+  }));
+  const file = join(folder, 'cassette.json');
+  await writeFile(file, JSON.stringify(recorder.cassette()));
+  const saved = await readFile(file, 'utf8');
+  for (const secret of ['short', 'abc123', 'sid=1', '4821', 'synthetic', 'jane', 'example.com', 'hunter2',
+    '123-45-6789', '4111', ...secrets])
+    assert.ok(!saved.includes(secret), secret);
+
+  // The same private arguments still match, because replay scrubs them before comparing.
+  const replay = replayCassette(JSON.parse(saved), { secrets });
+  const response = await replay.call<any>('tool', 'lookup jane.doe@example.com', request, offline);
+  assert.deepEqual(response.usage, { totalTokens: 12 });
+  assert.equal(response.nothing, null);
+  await assert.rejects(replay.call('llm', 'mock', {}, offline), { message: 'No account for [REDACTED] with [REDACTED]' });
+  replay.finish();
+});
+
+test('keeps ordinary values that only resemble private data', async () => {
+  const response = { text: 'Basic plan, zod@4.6.7, @playwright/test, 1735300000000', at: '2026-01-02T03:04:05Z' };
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => response);
+  assert.deepEqual(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline), response);
+});
+
+test('mismatch errors do not repeat private data', async () => {
+  const replay = replayCassette(recordCassette().cassette());
+  await assert.rejects(replay.call('tool', 'mail jane.doe@example.com', {}, offline),
+    { message: 'Cassette mismatch at call 1: expected no further calls, received tool mail [REDACTED].' });
+});
+
+test('flags recorded media for review because it cannot be scrubbed', async () => {
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => ({ text: 'ok' }));
+  assert.equal(recorder.reviewRequired(), false);
+  await recorder.call('tool', 'screenshot', {}, async () => ({ type: 'image', mimeType: 'image/png', data: 'AAAA' }));
+  assert.equal(recorder.reviewRequired(), true);
 });

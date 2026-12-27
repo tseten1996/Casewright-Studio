@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { scrubHar, type ScrubOptions } from './scrubber.js';
+import { configuredSecrets, sensitiveSegment } from './sensitive.js';
 
 export type CassetteEntry = { kind: 'llm' | 'tool'; name: string; request: unknown } &
   ({ response: unknown } | { error: string });
@@ -10,30 +12,71 @@ export interface CassetteSession {
   call<T>(kind: CassetteEntry['kind'], name: string, request: unknown, live: () => Promise<T>): Promise<T>;
 }
 
-function toJson(value: unknown): unknown {
-  const text = JSON.stringify(value);
-  if (text === undefined) throw new Error('Cassette values must be JSON.');
-  return JSON.parse(text);
+const marker = '[REDACTED]';
+// The artifact scrubber handles credentials. Cassettes also remove emails, US social security
+// numbers and payment cards found anywhere in the text. Bounded repeats keep long input linear.
+const personalData = new RegExp([
+  String.raw`[\p{L}\p{N}.!#$%&'*+/=?^_{|}~-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}{2,63}`,
+  String.raw`\b\d{3}-\d{2}-\d{4}\b`,
+  String.raw`\b[2-6]\d{3}([ -]?)\d{4}\1\d{4}\1\d{4}\b`,
+  String.raw`\b3[47]\d{2}[ -]?\d{6}[ -]?\d{5}\b`,
+].join('|'), 'gu');
+
+function redactPersonal(value: unknown, hidden = false): unknown {
+  if (typeof value === 'string') return hidden ? marker : value.replace(personalData, marker);
+  if (typeof value === 'number') return hidden ? marker : value;
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => redactPersonal(item, hidden));
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => {
+    // Model usage such as totalTokens is a count, not a credential.
+    const count = typeof child === 'number' && /tokens$/i.test(key);
+    return [key.replace(personalData, marker), redactPersonal(child, hidden || (!count && sensitiveSegment(key)))];
+  }));
 }
 
-export function recordCassette(): CassetteSession & { cassette(): Cassette } {
+function scrub<T>(input: T, { secrets = [] }: ScrubOptions) {
+  const text = JSON.stringify(input);
+  if (text === undefined) throw new Error('Cassette values must be JSON.');
+  const options = { secrets: [...configuredSecrets(), ...secrets] };
+  let value: unknown = JSON.parse(text);
+  let reviewRequired = false;
+  // One redaction can expose another, so repeat until nothing changes. Replay relies on this:
+  // scrubbing a recorded value again must leave it as it is.
+  for (let previous: unknown; !isDeepStrictEqual(value, previous);) {
+    previous = value;
+    const { har, report } = scrubHar({ body: value }, options);
+    reviewRequired ||= report.reviewRequired;
+    value = redactPersonal((har as { body: unknown }).body);
+  }
+  return { value: value as T, reviewRequired };
+}
+
+export function recordCassette(options: ScrubOptions = {}): CassetteSession & { cassette(): Cassette; reviewRequired(): boolean } {
   const entries: Array<Partial<CassetteEntry>> = [];
+  let reviewRequired = false;
+  function clean<T>(input: T): T {
+    const result = scrub(input, options);
+    reviewRequired ||= result.reviewRequired;
+    return result.value;
+  }
   return {
     replaying: false,
     async call(kind, name, request, live) {
       // Reserve the slot before awaiting so concurrent calls keep the order they started in.
-      const entry: Record<string, unknown> = { kind, name, request: toJson(request) };
+      const entry: Record<string, unknown> = { kind, name: clean(name), request: clean(request) };
       entries.push(entry);
       let response: Awaited<ReturnType<typeof live>>;
       try {
         response = await live();
       } catch (error) {
-        entry.error = error instanceof Error ? error.message : String(error);
+        entry.error = clean(error instanceof Error ? error.message : String(error));
         throw error;
       }
-      entry.response = toJson(response);
+      entry.response = clean(response);
       return response;
     },
+    // Images and video cannot be scrubbed, so a person must check them before sharing the file.
+    reviewRequired: () => reviewRequired,
     cassette(): Cassette {
       if (entries.some(entry => !('response' in entry || 'error' in entry)))
         throw new Error('Cassette has an unfinished call.');
@@ -42,7 +85,7 @@ export function recordCassette(): CassetteSession & { cassette(): Cassette } {
   };
 }
 
-export function replayCassette(input: Cassette): CassetteSession & { finish(): void } {
+export function replayCassette(input: Cassette, options: ScrubOptions = {}): CassetteSession & { finish(): void } {
   const { entries } = structuredClone(input);
   let played = 0;
   let mismatch: Error | undefined;
@@ -51,7 +94,7 @@ export function replayCassette(input: Cassette): CassetteSession & { finish(): v
     async call<T>(kind, name, request) {
       if (mismatch) throw mismatch;
       const entry = entries[played];
-      const actual = { kind, name, request: toJson(request) };
+      const actual = { kind, name: scrub(name, options).value, request: scrub(request, options).value };
       if (!entry || !isDeepStrictEqual({ kind: entry.kind, name: entry.name, request: entry.request }, actual)) {
         const expected = entry ? entry.kind + ' ' + entry.name : 'no further calls';
         mismatch = new Error(`Cassette mismatch at call ${played + 1}: expected ${expected}, received ${kind} ${actual.name}` +
