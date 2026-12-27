@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { blueprintDigest } from '../src/blueprint.js';
 import { indexWorkspace } from '../src/graph-indexer.js';
-import { analyzeImpact, formatImpactMarkdown, readChange } from '../src/impact-analysis.js';
+import { analyzeImpact, formatImpactMarkdown } from '../src/impact-analysis.js';
 import type { GraphConfidence, GraphEntity } from '../src/memory-store.js';
 import type { Plan } from '../src/plan.js';
 import { openProjects } from '../src/projects.js';
@@ -56,7 +56,7 @@ function workspace(t: TestContext) {
     }
     assert.deepEqual((await indexWorkspace(root, store.graph)).rejected, []);
   }
-  return { store, db, database, save, run, link, index, analyze: async (change: object) => analyzeImpact(readChange(change), store, now) };
+  return { store, db, database, save, run, link, index, analyze: (change: object) => analyzeImpact(change, store, now) };
 }
 
 const diff = (path: string) => `diff --git a/${path} b/${path}
@@ -322,6 +322,13 @@ test('invalid changes are rejected without quoting them', async t => {
   ];
   for (const change of invalid)
     await assert.rejects(analyze(change), error => error instanceof Error && !/private/.test(error.message), JSON.stringify(change).slice(0, 200));
+});
+
+test('the analyzer itself rejects a change that was not validated first', async t => {
+  const { store, run } = await covered(t);
+  run(orders, '2026-06-10T08:00:00.000Z');
+  for (const change of [{ files: [], changedAt }, { files: [file.key], changedAt: 'yesterday' }, { files: ['../private'], changedAt }])
+    await assert.rejects(analyzeImpact(change, store, now), /^Error: Send /);
 });
 
 test('Markdown names every gap and escapes untrusted text', async t => {

@@ -127,7 +127,9 @@ function describeScenario(head: WorkflowHead, confidence: GraphConfidence, runs:
 }
 
 /** Report which saved scenarios a change can affect, and every part of the change they do not prove. */
-export async function analyzeImpact({ files, changedAt }: ReturnType<typeof readChange>, { graph, metrics }: Store, now = new Date()): Promise<ImpactReport> {
+export async function analyzeImpact(change: unknown, { graph, metrics }: Store, now = new Date()): Promise<ImpactReport> {
+  // An empty or invalid change has no gaps to find, so it must never reach the checks below.
+  const { files, changedAt } = readChange(change);
   const heads = new Map(Array.from(graph.workflows(), head => [`${head.source}/${head.id}`, head]));
   const blueprints = graph.indexedFiles().filter(({ blueprint }) => blueprint);
   const dependents = new Map<string, GraphDependent>();
