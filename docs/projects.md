@@ -70,6 +70,32 @@ Files whose hash is unchanged are read but not analyzed again. A changed file up
 
 The indexer skips hidden files and folders, `node_modules`, `dist`, `build` and `coverage`. It does not read `.gitignore`, and it does not follow package imports, `tsconfig.json` path aliases, `export *` names or OpenAPI `$ref` path items. It reports and leaves out symbolic links, files over 2 MiB, OpenAPI files whose paths and servers combine to more than 10,000, malformed files and files with names that may contain a secret. The next run tries those files again. A reported path that may contain a secret is replaced with `[path withheld]`. The database stores names, relative import paths and hashes, never whole files.
 
+## Change impact
+
+`POST /api/impact` reports which saved scenarios a code change can affect and what they do not prove. It accepts requests from the Studio page only, and no screen uses it yet. It only reads the graph and run history, and never creates or updates the database. Without a database, or with one from before the graph existed, no file has coverage. It never runs a test, contacts GitHub or posts a comment. Send one of these, up to 256 KiB:
+
+| Field | Value |
+| --- | --- |
+| `diff` | The output of `git diff` between two commits, or of a pull request, with its `a/` and `b/` prefixes. Merge diffs are rejected. |
+| `files` | Changed files as paths relative to the repository. Use this when the diff is too large. |
+| `changedAt` | Optional ISO time of the change. Without it, no change is reported as safe. |
+
+A change can name up to 1,000 different files. Both names of a renamed file count.
+
+The response has a `report` and the same content as `markdown` to review and copy:
+
+- `dependencies` separates what depends on the change through verified links only from what a guess reaches. A workflow can change after its links were indexed, so a scenario is verified only when its current version still names the indexed blueprint that connects it to the change. Every other link from a scenario counts as inferred.
+- `scenarios` describes each affected workflow, and `regressionSuite` orders them. Failing ones come first, then verified before inferred, then those with stale evidence.
+- `unverifiedFiles` lists changed files that no saved scenario reaches, or that only inferred links reach. A file missing from the graph is listed too.
+- `unverifiedEntities` does the same for the changed files' exported symbols, agents and MCP tools, and for the endpoints and routes that depend on those files. A diff does not say which exports changed, so all exports of a changed file are checked.
+- `staleEvidence` lists scenarios whose latest local run started before the change or more than 7 days ago, that never ran locally, or whose workflow was deleted. Demo runs do not count. Runs do not record their data row, so a workflow with data rows is always listed. So are scenarios that are not browser tests.
+
+`safe` is true only when `changedAt` is given, nothing is listed as unverified or stale, no affected scenario is failing and no affected plan has a blocking lint finding. Risk is then `low`. It is `high` when a scenario is failing or part of the change has no scenario, and `medium` otherwise.
+
+The report is only as current as the graph, and it does not read your files. Index the folder after the change, or a new export or tool in a file the graph already knows is missing from the report. The indexer does not link scenarios to exported symbols, and its links from scenarios to endpoints are inferred, so today most code changes are reported as not safe.
+
+Studio keeps only the latest report, in memory, until it closes.
+
 ## Read memory from an MCP client
 
 Three read-only tools let a local [MCP client](../README.md#read-workflows-and-propose-drafts-from-an-mcp-client) read test memory while Studio is stopped. They read the same local database over standard input and output, open no port and make no HTTP request. They never create, update or migrate the database.

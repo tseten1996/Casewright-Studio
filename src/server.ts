@@ -13,6 +13,7 @@ import { picker } from './picker.js';
 import { commitSaved, reviewCommit } from './spec-commit.js';
 import { createTwoFilesPatch } from 'diff';
 import { githubHistory } from './github.js';
+import { analyzeImpact, formatImpactMarkdown, readChange, readStorage, type ImpactReport } from './impact-analysis.js';
 import { compareBuilds, suggestedChecks } from './harness.js';
 import project from './playwright-project.cjs';
 import { destination, listFolders, saveSpec } from './spec-save.js';
@@ -230,6 +231,7 @@ export function makeServer(
   let recording: { controller: AbortController, id: string };
   let planning = false;
   const inbox = createInbox();
+  let latestImpact: ImpactReport | undefined;
 
   function recordInboxRun(approval: Approval, result: RunSummary & { cancelled?: boolean }, browserId: string) {
     if (!approval.inboxId || result.cancelled) return;
@@ -400,6 +402,7 @@ export function makeServer(
         }
         if (isDashboardApi(path)) return send(await dashboardRead(req, self, {
           integration, trustedOrigin, projectFile, proofs, projects: () => projects ??= openProjects(projectFile),
+          latestImpact,
         }));
         const asset = files.get(path);
         if (!asset) fail('Page not found.', 404);
@@ -644,6 +647,14 @@ export function makeServer(
         }
       }
       if (path === '/api/lint') return send({ findings: lintPlan(data.plan) });
+      if (path === '/api/impact') {
+        const change = readChange(data);
+        const analyze = (store: Parameters<typeof analyzeImpact>[1]) => analyzeImpact(change, store);
+        // Opening the workspace would create or migrate its database.
+        const report = await (projects ? analyze(projects) : readStorage(analyze, projectFile));
+        latestImpact = report;
+        return send({ report, markdown: formatImpactMarkdown(report) });
+      }
       if (path === '/api/import') {
         if (typeof data.source !== 'string') fail('Choose a TypeScript recording.');
         const lint = lintSpec(data.source);

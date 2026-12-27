@@ -1,11 +1,13 @@
 import type { IncomingMessage } from 'node:http';
 import { connectionStatuses, type ConnectionContext } from './connections.js';
+import type { ImpactReport } from './impact-analysis.js';
 import type { proofStore } from './proof-store.js';
 import type { openProjects } from './projects.js';
 
 type DashboardContext = ConnectionContext & {
   proofs: ReturnType<typeof proofStore>;
   projects: () => ReturnType<typeof openProjects>;
+  latestImpact?: ImpactReport;
 };
 
 const routes = new Map<string, (context: DashboardContext) => unknown>([
@@ -34,6 +36,16 @@ const routes = new Map<string, (context: DashboardContext) => unknown>([
       proofs: { total: recent.length, byVerdict, recent },
     };
   }],
+  // Counts only, because the full report names files and workflows.
+  ['/api/dashboard/impact', ({ latestImpact }) => ({
+    impact: latestImpact ? {
+      created: latestImpact.created, safe: latestImpact.safe, risk: latestImpact.risk,
+      files: latestImpact.files.length, scenarios: latestImpact.scenarios.length,
+      unverifiedFiles: latestImpact.unverifiedFiles.length,
+      unverifiedEntities: latestImpact.unverifiedEntities.length,
+      staleEvidence: latestImpact.staleEvidence.length,
+    } : null,
+  })],
   ['/api/dashboard/connections', async context => ({
     connections: await connectionStatuses(process.env, context),
   })],
