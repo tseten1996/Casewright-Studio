@@ -13,7 +13,6 @@ function refuse(status) {
 
 const same = (a, b) => Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
 const here = () => statSync('.', { bigint: true });
-const id = folder => `${folder.dev}:${folder.ino}`;
 const entry = name => lstatSync(name, { bigint: true, throwIfNoEntry: false });
 // A lookup can ignore case, so only the directory listing proves how a name is spelled.
 const present = (name, info) => readdirSync('.').includes(name) && same(entry(name), info);
@@ -275,6 +274,7 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
     removeStaged();
     checkParent();
     verify(saved);
+    if (entry(temp)) refuse(1); // Cleanup keeps what it cannot remove, and a second copy or a leftover is not a clean save.
     checkParent();
     if (!same(entry(join(directory, name)), saved.root)) refuse(3);
   } catch (error) {

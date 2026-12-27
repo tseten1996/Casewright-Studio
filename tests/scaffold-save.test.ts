@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import childProcess, { fork } from 'node:child_process';
 import { once } from 'node:events';
 import {
   lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -651,3 +652,62 @@ for (const [step, calls, last] of cleanupSteps) {
     assertUntouched(parent + '-original');
   });
 }
+
+/** Runs `saveScaffold` itself, with a preload added to the writer that it starts. */
+async function saveWith(t: TestContext, root: string, target: Awaited<ReturnType<typeof reviewDestination>>, source: string) {
+  const preload = join(root, 'preload.cjs');
+  writeFileSync(preload, `const fs = require('node:fs');\nconst { directory, path } = ${JSON.stringify(target)};\n${source}`);
+  const original = fork; // The mock also replaces the imported name.
+  let status: number | null = null;
+  const mock = t.mock.method(childProcess, 'fork', (file: URL, args: string[], options: object) => {
+    const child = original(file, args, { ...options, execArgv: ['--require', preload] });
+    child.prependOnceListener('exit', code => { status = code; });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(saveScaffold(target, files), failed);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  return status;
+}
+
+// Only the removal of the staged copy fails, so the destination itself is complete and correct when it happens.
+const leftovers: [string, string, string, string[], boolean][] = [
+  ['a staged file', 'unlinkSync', "name === 'package.json' && process.cwd() !== path", ['package.json'], true],
+  ['the staged folder', 'rmdirSync', '/^[0-9a-f-]{36}$/.test(name)', [], true],
+  ['the temporary folder', 'rmdirSync', "name.endsWith('.tmp')", [], false],
+];
+for (const [place, call, matches, kept, stagedCopy] of leftovers)
+  test(`a save that cannot remove ${place} fails and leaves no destination`, stagedCopy ? noHelper : {}, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await saveWith(t, root, target, `
+      const remove = fs.${call};
+      let published = false;
+      fs.${call} = name => {
+        published ||= fs.existsSync(path); // The refusal lasts through the rollback of the destination.
+        if (!published || !(${matches})) return remove(name);
+        fs.writeFileSync(directory + '/../ran', '');
+        throw Object.assign(new Error('refused'), { code: 'EPERM' });
+      };`), 1);
+    assert.ok(readdirSync(root).includes('ran'));
+    const staged = stagedFolder(parent);
+    assert.deepEqual(readdirSync(parent).sort(), [staged.slice(parent.length + 1), 'unrelated.txt'].sort());
+    assert.equal(readFileSync(join(parent, 'unrelated.txt'), 'utf8'), 'keep');
+    const inner = readdirSync(staged);
+    assert.equal(inner.length, stagedCopy ? 1 : 0);
+    assert.deepEqual(listFiles(staged), kept.map(name => join(staged, inner[0], name)));
+  });
+
+test('an unrelated file in the temporary folder stays and the save fails', async t => {
+  const { root, parent } = temporary(t);
+  const target = await reviewDestination(parent, 'New');
+  assert.equal(await saveWith(t, root, target, publishing({ after: "fs.writeFileSync(temp + '/theirs.txt', 'keep');" })), 1);
+  const staged = stagedFolder(parent);
+  assert.deepEqual(readdirSync(parent).sort(), [staged.slice(parent.length + 1), 'unrelated.txt'].sort());
+  assert.deepEqual(readdirSync(staged), ['theirs.txt']);
+  assert.equal(readFileSync(join(staged, 'theirs.txt'), 'utf8'), 'keep');
+});
