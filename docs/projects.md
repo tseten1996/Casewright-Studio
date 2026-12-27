@@ -72,17 +72,19 @@ The indexer skips hidden files and folders, `node_modules`, `dist`, `build` and 
 
 ## Change impact
 
-`POST /api/impact` reports which saved scenarios a code change can affect and what they do not prove. It accepts requests from the Studio page only, and no screen uses it yet. It only reads the graph and run history. It never runs a test, contacts GitHub or posts a comment. Send one of these, up to 256 KiB:
+`POST /api/impact` reports which saved scenarios a code change can affect and what they do not prove. It accepts requests from the Studio page only, and no screen uses it yet. It only reads the graph and run history, and never creates or updates the database. Without a database, or with one from before the graph existed, no file has coverage. It never runs a test, contacts GitHub or posts a comment. Send one of these, up to 256 KiB:
 
 | Field | Value |
 | --- | --- |
 | `diff` | The output of `git diff` between two commits, or of a pull request, with its `a/` and `b/` prefixes. Merge diffs are rejected. |
-| `files` | 1 to 1,000 changed files as paths relative to the repository. Use this when the diff is too large. |
+| `files` | Changed files as paths relative to the repository. Use this when the diff is too large. |
 | `changedAt` | Optional ISO time of the change. Without it, no change is reported as safe. |
+
+A change can name up to 1,000 different files. Both names of a renamed file count.
 
 The response has a `report` and the same content as `markdown` to review and copy:
 
-- `dependencies` separates what depends on the change through verified links only from what a guess reaches.
+- `dependencies` separates what depends on the change through verified links only from what a guess reaches. A workflow can change after its links were indexed, so a scenario is verified only when its current version still names the indexed blueprint that connects it to the change. Every other link from a scenario counts as inferred.
 - `scenarios` describes each affected workflow, and `regressionSuite` orders them. Failing ones come first, then verified before inferred, then those with stale evidence.
 - `unverifiedFiles` lists changed files that no saved scenario reaches, or that only inferred links reach. A file missing from the graph is listed too.
 - `unverifiedEntities` does the same for the changed files' exported symbols, agents and MCP tools, and for the endpoints and routes that depend on those files. A diff does not say which exports changed, so all exports of a changed file are checked.

@@ -18,7 +18,7 @@ export type ProjectMemory = {
 
 // SQLite creates -wal and -shm files beside a WAL database, even on a read-only connection.
 // Bytes 18 and 19 of the file header are 2 in WAL mode, so check them before SQLite opens the file.
-function refuseWal(file: string) {
+export function refuseWal(file: string) {
   const versions = Buffer.alloc(2);
   const descriptor = openSync(file, 'r');
   try {

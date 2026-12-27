@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { blueprintDigest } from '../src/blueprint.js';
 import { indexWorkspace } from '../src/graph-indexer.js';
-import { analyzeImpact, formatImpactMarkdown } from '../src/impact-analysis.js';
+import { analyzeImpact, formatImpactMarkdown, readChange } from '../src/impact-analysis.js';
 import type { GraphConfidence, GraphEntity } from '../src/memory-store.js';
 import type { Plan } from '../src/plan.js';
 import { openProjects } from '../src/projects.js';
@@ -56,7 +56,7 @@ function workspace(t: TestContext) {
     }
     assert.deepEqual((await indexWorkspace(root, store.graph)).rejected, []);
   }
-  return { store, save, run, link, index, analyze: (change: object) => analyzeImpact(change, store, now) };
+  return { store, db, database, save, run, link, index, analyze: async (change: object) => analyzeImpact(readChange(change), store, now) };
 }
 
 const diff = (path: string) => `diff --git a/${path} b/${path}
@@ -68,12 +68,19 @@ index 1111111..2222222 100644
 +export function save() { return 1; }
 `;
 
-/** A file and its only export, both reached by one saved scenario through verified links. */
-async function covered(t: TestContext) {
+const blueprintFile: GraphEntity = { kind: 'file', key: 'agents/orders.json' };
+const blueprint = { ...JSON.parse(readFileSync('examples/blueprint.json', 'utf8')),
+  agents: [] as object[], servers: [] as object[], skills: [] as object[], guardrails: [] as object[], seams: [] as object[] };
+
+/** A file and its only export, both reached through a blueprint that one saved scenario names. */
+async function covered(t: TestContext, plan = orders) {
   const context = workspace(t);
-  const scenario = context.save(orders);
+  const scenario = context.save(plan, {
+    format: 'casewright-scenario/v1', kind: 'browser', blueprint: { digest: blueprintDigest(blueprint) }, payload: plan,
+  });
+  await context.index({ [blueprintFile.key]: JSON.stringify(blueprint) });
   await context.link(symbol, file);
-  await context.link(scenario, symbol);
+  await context.link(blueprintFile, symbol);
   return { ...context, scenario };
 }
 
@@ -82,13 +89,36 @@ test('a changed symbol with verified and current coverage is safe', async t => {
   run(orders, afterChange);
   const report = await analyze({ diff: diff(file.key), changedAt });
   assert.deepEqual(report.files, [file.key]);
-  assert.deepEqual(report.dependencies, { verified: [scenario, symbol], inferred: [] });
+  assert.deepEqual(report.dependencies, { verified: [blueprintFile, scenario, symbol], inferred: [] });
   assert.deepEqual(report.scenarios.map(({ key, title, confidence, lastRun }) => ({ key, title, confidence, lastRun })), [
     { key: scenario.key, title: orders.title, confidence: 'verified', lastRun: { created: afterChange, passed: true } },
   ]);
   assert.deepEqual(report.regressionSuite, [scenario.key]);
   assert.deepEqual([report.unverifiedFiles, report.unverifiedEntities, report.staleEvidence], [[], [], []]);
   assert.deepEqual([report.safe, report.risk], [true, 'low']);
+});
+
+test('a link from an earlier revision of a workflow is not verified coverage', async t => {
+  const { analyze, run, store, scenario } = await covered(t);
+  const accounts: Plan = { ...orders, title: 'Accounts', url: 'http://127.0.0.1:4321/accounts' };
+  store.request('save', { id: scenario.key.split('/')[1], base: 1, plan: accounts, requirement: '', notes: '' }, 'Draft');
+  run(accounts, afterChange);
+  for (const { key } of [blueprintFile, file]) {
+    const report = await analyze({ files: [key], changedAt });
+    assert.deepEqual(report.staleEvidence, []);
+    assert.deepEqual(report.unverifiedFiles, [{ path: key, reason: 'inferred only' }]);
+    assert.ok(report.dependencies.inferred.some(({ key }) => key === scenario.key));
+    assert.deepEqual([report.scenarios[0].confidence, report.safe, report.risk], ['inferred', false, 'medium']);
+  }
+});
+
+test('a verified link that cannot be checked against the current workflow is a gap', async t => {
+  const { analyze, run, link, save } = workspace(t);
+  await link(save(orders), file);
+  run(orders, afterChange);
+  const report = await analyze({ files: [file.key], changedAt });
+  assert.deepEqual(report.unverifiedFiles, [{ path: file.key, reason: 'inferred only' }]);
+  assert.equal(report.safe, false);
 });
 
 test('inferred links stay apart from verified ones and are never enough for safe', async t => {
@@ -228,9 +258,8 @@ test('failing scenarios come first in the regression suite, then verified ones',
 });
 
 test('a plan with a lint blocker is not safe', async t => {
-  const { analyze, save, link, run } = workspace(t);
   const empty: Plan = { ...orders, steps: [{ action: 'value', locator: { by: 'label', name: 'Item' }, value: '' }] };
-  await link(save(empty), file);
+  const { analyze, run } = await covered(t, empty);
   run(empty, afterChange);
   const report = await analyze({ files: [file.key], changedAt });
   assert.equal(report.scenarios[0].blockers.length, 1);
@@ -261,6 +290,19 @@ index 1111111..0000000
 -export {};
 ` });
   assert.deepEqual(files, ['gone.ts', 'src/café.ts', 'src/new.ts', 'src/old.ts']);
+});
+
+test('the file limit counts each changed path once', async t => {
+  const { analyze } = workspace(t);
+  const modeChange = (path: string) => `diff --git a/${path} b/${path}\nold mode 100644\nnew mode 100755\n`;
+  const paths = Array.from({ length: 1001 }, (_, i) => `f${i}`);
+  const { files } = await analyze({ diff: paths.slice(1).map(modeChange).join('') });
+  assert.equal(files.length, 1000);
+  await assert.rejects(analyze({ diff: paths.map(modeChange).join('') }), /1 to 1,000/);
+  // Both names of a rename count.
+  const rename = 'diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n';
+  assert.equal((await analyze({ diff: paths.slice(3).map(modeChange).join('') + rename })).files.length, 1000);
+  await assert.rejects(analyze({ diff: paths.slice(2).map(modeChange).join('') + rename }), /1 to 1,000/);
 });
 
 test('invalid changes are rejected without quoting them', async t => {
@@ -299,23 +341,59 @@ test('Markdown names every gap and escapes untrusted text', async t => {
   assert.doesNotMatch(formatImpactMarkdown(await safe.analyze({ files: [file.key], changedAt })), /Not verified as safe/);
 });
 
-test('the impact API validates a change and Dashboard reads only its counts', async t => {
-  const outbound: string[] = [];
-  const { fetch } = globalThis;
-  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+/** A server that has not opened its storage yet. */
+async function studio(t: TestContext, database: string) {
+  const server = makeServer(database).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
-  t.mock.method(globalThis, 'fetch', (...args: Parameters<typeof fetch>) => {
-    if (!String(args[0]).startsWith(origin)) outbound.push(String(args[0]));
-    return fetch(...args);
-  });
   const headers = { origin, 'x-casewright': 'studio', 'content-type': 'application/json' };
   async function request(path: string, init: RequestInit = {}) {
     const response = await fetch(origin + path, init);
     return { status: response.status, data: await response.json() };
   }
-  const post = (body: object, path = '/api/impact') => request(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const post = (body: object) => request('/api/impact', { method: 'POST', headers, body: JSON.stringify(body) });
+  return { origin, headers, request, post };
+}
+
+test('an impact request leaves missing storage missing', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'casewright-impact-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const { post } = await studio(t, join(folder, 'data', 'projects.sqlite'));
+  assert.equal((await post({ files: [] })).status, 400);
+  const { status, data } = await post({ files: [file.key] });
+  assert.equal(status, 200);
+  assert.deepEqual(data.report.unverifiedFiles, [{ path: file.key, reason: 'no scenario' }]);
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('an impact request reads existing storage without changing it', async t => {
+  const { database, scenario, db } = await covered(t);
+  const { post } = await studio(t, database);
+  const report = async () => (await post({ files: [file.key] })).data.report;
+  const stored = readFileSync(database);
+  assert.deepEqual((await report()).regressionSuite, [scenario.key]);
+  assert.deepEqual(readFileSync(database), stored);
+
+  // An older database without the graph has no coverage, and only opening Studio's workspace adds the tables.
+  db.exec('DROP TABLE graph_file_hashes');
+  const older = readFileSync(database);
+  assert.deepEqual((await report()).unverifiedFiles, [{ path: file.key, reason: 'no scenario' }]);
+  assert.deepEqual(readFileSync(database), older);
+
+  db.exec('PRAGMA user_version = 2');
+  const { status, data } = await post({ files: [file.key] });
+  assert.deepEqual([status, data.error], [400, 'Unsupported project database version. Update Studio.']);
+});
+
+test('the impact API validates a change and Dashboard reads only its counts', async t => {
+  const outbound: string[] = [];
+  const { fetch } = globalThis;
+  const { origin, headers, request, post } = await studio(t, ':memory:');
+  t.mock.method(globalThis, 'fetch', (...args: Parameters<typeof fetch>) => {
+    if (!String(args[0]).startsWith(origin)) outbound.push(String(args[0]));
+    return fetch(...args);
+  });
   const latest = () => request('/api/dashboard/impact');
 
   assert.deepEqual(await latest(), { status: 200, data: { impact: null } });
