@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { impactQuery, issueRef, locatorKey, type GraphStore, type ImpactFailure } from './memory-store.js';
+import {
+  dependentsQuery, edgesInput, graphDependent, impactQuery, issueRef, locatorKey, nodesInput, provenance,
+  type DependentsQuery, type GraphStore, type ImpactFailure,
+} from './memory-store.js';
 import type { metricsStore } from './metrics-store.js';
 import type { Plan } from './plan.js';
 import type { WorkflowHead } from './projects.js';
@@ -14,6 +17,15 @@ export function graphTables(db: DatabaseSync) {
     source TEXT, id TEXT, step INTEGER, action TEXT NOT NULL, route TEXT, locator_key TEXT,
     PRIMARY KEY (source, id, step),
     FOREIGN KEY (source, id) REFERENCES graph_workflows ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS graph_nodes (
+    kind TEXT, key TEXT, source TEXT, version INTEGER NOT NULL,
+    PRIMARY KEY (kind, key, source)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS graph_edges (
+    from_kind TEXT, from_key TEXT, to_kind TEXT, to_key TEXT, source TEXT,
+    confidence TEXT NOT NULL, version INTEGER NOT NULL,
+    PRIMARY KEY (to_kind, to_key, from_kind, from_key, source)
   ) STRICT`);
 }
 
@@ -60,10 +72,36 @@ export function sqliteGraphStore(
     return [...groups.values()];
   }
 
+  function transaction(change: () => void) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      change();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function dependents(query: DependentsQuery) {
+    const { kind, key, source = null, confidence = null } = dependentsQuery.parse(query);
+    // UNION drops repeated rows, so a cycle ends the walk. Adding a depth column would break that.
+    return db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
+        SELECT ?, ?, 1
+        UNION
+        SELECT e.from_kind, e.from_key, d.verified AND e.confidence = 'verified'
+        FROM dependents AS d JOIN graph_edges AS e ON e.to_kind = d.kind AND e.to_key = d.key
+        WHERE e.source = coalesce(?, e.source) AND e.confidence = coalesce(?, e.confidence)
+      ) SELECT kind, key, iif(max(verified), 'verified', 'inferred') AS confidence FROM dependents
+      WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`)
+      .all(kind, key, source, confidence, kind, key)
+      // Never expose raw data from a damaged row.
+      .flatMap(row => graphDependent.safeParse(row).data ?? []);
+  }
+
   return {
     async sync() {
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      transaction(() => {
         // A reference without its workflow row would block that workflow's next insert.
         db.exec(`DELETE FROM graph_references AS r WHERE NOT EXISTS
           (SELECT 1 FROM graph_workflows AS w WHERE w.source = r.source AND w.id = r.id)`);
@@ -87,11 +125,7 @@ export function sqliteGraphStore(
           for (const row of rows) addReference.run(source, id, ...row);
         }
         for (const { source, id } of missing.values()) remove.run(source, id);
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      });
     },
     async impact(query) {
       const { route, locator } = impactQuery.parse(query);
@@ -112,6 +146,44 @@ export function sqliteGraphStore(
         if (!steps.length) return [];
         return [{ source, id, version, steps, failures: failuresAt(plan, steps, runs), issue: issueRef.parse(issue) }];
       }));
+    },
+    async upsertNodes(input) {
+      const nodes = nodesInput.parse(input);
+      transaction(() => {
+        const add = db.prepare(`INSERT INTO graph_nodes (kind, key, source, version) VALUES (?, ?, ?, ?)
+          ON CONFLICT DO UPDATE SET version = max(version, excluded.version)`);
+        for (const { kind, key, source, version } of nodes) add.run(kind, key, source, version);
+      });
+    },
+    async upsertEdges(input) {
+      const edges = edgesInput.parse(input);
+      transaction(() => {
+        const known = db.prepare('SELECT 1 FROM graph_nodes WHERE kind = ? AND key = ?');
+        // Within one version a verified edge outweighs an inferred one, whatever order they arrive in.
+        const add = db.prepare(`INSERT INTO graph_edges
+          (from_kind, from_key, to_kind, to_key, source, confidence, version) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT DO UPDATE SET confidence = excluded.confidence, version = excluded.version
+          WHERE excluded.version > version OR (excluded.version = version AND excluded.confidence = 'verified')`);
+        for (const { from, to, source, confidence, version } of edges) {
+          for (const { kind, key } of [from, to])
+            if (!known.get(kind, key)) throw new Error('Add both nodes before their edge.');
+          add.run(from.kind, from.key, to.kind, to.key, source, confidence, version);
+        }
+      });
+    },
+    async queryDependents(query) {
+      return dependents(query);
+    },
+    async dependentScenarios(query) {
+      return dependents(query).filter(({ kind }) => kind === 'scenario');
+    },
+    async pruneStaleSource(scan) {
+      const { source, version } = provenance.parse(scan);
+      transaction(() => {
+        db.prepare('DELETE FROM graph_edges WHERE source = ? AND version < ?').run(source, version);
+        db.prepare(`DELETE FROM graph_nodes WHERE source = ? AND version < ? AND (kind, key) NOT IN
+          (SELECT from_kind, from_key FROM graph_edges UNION SELECT to_kind, to_key FROM graph_edges)`).run(source, version);
+      });
     },
   };
 }
