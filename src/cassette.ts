@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { scrubHar, type ScrubOptions } from './scrubber.js';
+import { emptyReport, scrubHar, scrubText, type ScrubOptions, type ScrubReport } from './scrubber.js';
 import { configuredSecrets, sensitiveSegment } from './sensitive.js';
 
 const call = { kind: z.enum(['llm', 'tool']), name: z.string().min(1), request: z.json() };
@@ -20,6 +20,10 @@ export interface CassetteSession {
   call<T>(kind: CassetteEntry['kind'], name: string, request: unknown, live: () => Promise<T>): Promise<T>;
 }
 
+// Different private arguments all redact to the same marker, so strict replay refuses to compare
+// them. Set allowRedacted to accept that a changed private argument goes unnoticed.
+export type ReplayOptions = ScrubOptions & { allowRedacted?: boolean };
+
 const marker = '[REDACTED]';
 // The artifact scrubber handles credentials. Cassettes also remove emails, US social security
 // numbers and payment cards found anywhere in the text. Bounded repeats keep long input linear.
@@ -30,40 +34,99 @@ const personalData = new RegExp([
   String.raw`\b3[47]\d{2}[ -]?\d{6}[ -]?\d{5}\b`,
 ].join('|'), 'gu');
 
-function redactPersonal(value: unknown, hidden = false): unknown {
-  if (typeof value === 'string') return hidden ? marker : value.replace(personalData, marker);
-  if (typeof value === 'number') return hidden ? marker : value;
+// A bearer value of any length, including after the word "token".
+const bearer = /\bBearer\s+(?:token\s*[:=]?\s+)?[\w.+/~=-]+/gi;
+// A name, then a quoted, escaped or bare value. JSON null, booleans and containers do not match.
+const assignment = /(?<![\w.-])([\w.-]+)(\\*["'])?(\s*[:=]\s*)(?!(?:null|true|false)\b|[[{])("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|\\+["'][^"'\\]*(?:\\+["'])?|[^\s"',;&<>}]+)/g;
+const credentialName = /(?:password|passwd|passphrase|passcode|pwd|token|secret|(?:api|private|secret|access)[-_]?key)$/i;
+
+function privateField(name: string, numeric: boolean) {
+  // Model usage such as totalTokens is a count, not a credential.
+  return sensitiveSegment(name) && !(numeric && /tokens$/i.test(name));
+}
+
+function redactFragments(text: string, options: ScrubOptions, report: ScrubReport) {
+  return scrubText(text, report, options)
+    .replace(bearer, marker)
+    .replace(assignment, (match, name, quote = '', separator, value) => {
+      // Prose uses words such as "email:" as labels, so bare names need to be credentials.
+      const hidden = quote ? privateField(name, /^\d+$/.test(value)) : credentialName.test(name);
+      const wrapper = value.match(/^\\*["']/)?.[0] ?? '';
+      return hidden ? name + quote + separator + wrapper + marker + wrapper : match;
+    })
+    .replace(personalData, marker);
+}
+
+function redactText(text: string, options: ScrubOptions, report: ScrubReport): string {
+  let lossy = false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text, (_, value) => {
+      lossy ||= Number.isInteger(value) && !Number.isSafeInteger(value);
+      return value;
+    });
+  } catch { /* Not JSON. */ }
+  if (parsed && typeof parsed === 'object') {
+    const cleaned = scrubJson(parsed, options, report);
+    if (!isDeepStrictEqual(cleaned, parsed)) {
+      if (lossy) throw new Error('Cassette cannot scrub JSON text that holds very large numbers.');
+      return JSON.stringify(cleaned);
+    }
+  }
+  // Parsing hides a repeated key, so check the text of clean JSON as well.
+  return redactFragments(text, options, report);
+}
+
+function redactValue(value: unknown, options: ScrubOptions, report: ScrubReport, hidden = false): unknown {
+  if (hidden && (typeof value === 'string' || typeof value === 'number')) return marker;
+  if (typeof value === 'string') return redactText(value, options, report);
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(item => redactPersonal(item, hidden));
+  if (Array.isArray(value)) return value.map(item => redactValue(item, options, report, hidden));
+  const names = new Set<string>();
+  let copies = 1;
   return Object.fromEntries(Object.entries(value).map(([key, child]) => {
-    // Model usage such as totalTokens is a count, not a credential.
-    const count = typeof child === 'number' && /tokens$/i.test(key);
-    return [key.replace(personalData, marker), redactPersonal(child, hidden || (!count && sensitiveSegment(key)))];
+    const base = redactFragments(key, options, report);
+    let name = base;
+    // Two private keys can redact to the same name. Number them so no entry is lost.
+    while (names.has(name)) name = base + ' ' + ++copies;
+    names.add(name);
+    return [name, redactValue(child, options, report, hidden || privateField(name, typeof child === 'number'))];
   }));
 }
 
-function scrub<T>(input: T, { secrets = [] }: ScrubOptions) {
-  const text = JSON.stringify(input);
-  if (text === undefined) throw new Error('Cassette values must be JSON.');
-  const options = { secrets: [...configuredSecrets(), ...secrets] };
-  let value: unknown = JSON.parse(text);
-  let reviewRequired = false;
-  // One redaction can expose another, so repeat until nothing changes. Replay relies on this:
-  // scrubbing a recorded value again must leave it as it is.
+// One redaction can expose another, so repeat until nothing changes. Replay relies on this:
+// scrubbing a recorded value again must leave it as it is.
+function scrubJson(value: unknown, options: ScrubOptions, report: ScrubReport): unknown {
   for (let previous: unknown; !isDeepStrictEqual(value, previous);) {
     previous = value;
-    const { har, report } = scrubHar({ body: value }, options);
-    reviewRequired ||= report.reviewRequired;
-    value = redactPersonal((har as { body: unknown }).body);
+    const result = scrubHar({ body: redactValue(value, options, report) }, options);
+    report.reviewRequired ||= result.report.reviewRequired;
+    value = (result.har as { body: unknown }).body;
   }
-  return { value: value as T, reviewRequired };
+  return value;
+}
+
+function toJson(input: unknown): unknown {
+  const text = JSON.stringify(input);
+  if (text === undefined) throw new Error('Cassette values must be JSON.');
+  return JSON.parse(text, (key, value) => {
+    // Schema parsing drops this key, so refuse it instead of changing the value.
+    if (key === '__proto__') throw new Error('Cassette values cannot use the key __proto__.');
+    return value;
+  });
+}
+
+function scrub<T>(input: T, { secrets = [] }: ScrubOptions) {
+  const report = emptyReport();
+  const value = scrubJson(toJson(input), { secrets: [...configuredSecrets(), ...secrets] }, report);
+  return { value: value as T, reviewRequired: report.reviewRequired };
 }
 
 // Cassette files are untrusted. Refuse one that was edited by hand to hold private data.
 export function validateCassette(input: unknown, options: ScrubOptions = {}): Cassette {
   let cassette: Cassette;
   try {
-    cassette = cassetteSchema.parse(JSON.parse(JSON.stringify(input)));
+    cassette = cassetteSchema.parse(toJson(input));
   } catch {
     throw new Error('Invalid cassette.');
   }
@@ -108,7 +171,7 @@ export function recordCassette(options: ScrubOptions = {}): CassetteSession & { 
   };
 }
 
-export function replayCassette(input: unknown, options: ScrubOptions = {}): CassetteSession & { finish(): void } {
+export function replayCassette(input: unknown, options: ReplayOptions = {}): CassetteSession & { finish(): void } {
   const { entries } = validateCassette(input, options);
   let played = 0;
   let mismatch: Error | undefined;
@@ -118,10 +181,16 @@ export function replayCassette(input: unknown, options: ScrubOptions = {}): Cass
       if (mismatch) throw mismatch;
       const entry = entries[played];
       const actual = { kind, name: scrub(name, options).value, request: scrub(request, options).value };
+      let problem: string | undefined;
       if (!entry || !isDeepStrictEqual({ kind: entry.kind, name: entry.name, request: entry.request }, actual)) {
         const expected = entry ? entry.kind + ' ' + entry.name : 'no further calls';
-        mismatch = new Error(`Cassette mismatch at call ${played + 1}: expected ${expected}, received ${kind} ${actual.name}` +
-          (entry?.kind === kind && entry.name === actual.name ? ' with different arguments.' : '.'));
+        problem = `expected ${expected}, received ${kind} ${actual.name}` +
+          (entry?.kind === kind && entry.name === actual.name ? ' with different arguments.' : '.');
+      } else if (!options.allowRedacted && JSON.stringify(actual).includes(marker)) {
+        problem = 'redacted arguments cannot be compared.';
+      }
+      if (problem) {
+        mismatch = new Error(`Cassette mismatch at call ${played + 1}: ${problem}`);
         throw mismatch;
       }
       played++;

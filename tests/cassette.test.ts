@@ -100,12 +100,92 @@ test('scrubs secrets and personal data before a cassette reaches disk', async t 
     assert.ok(!saved.includes(secret), secret);
 
   // The same private arguments still match, because replay scrubs them before comparing.
-  const replay = replayCassette(JSON.parse(saved), { secrets });
+  const replay = replayCassette(JSON.parse(saved), { secrets, allowRedacted: true });
   const response = await replay.call<any>('tool', 'lookup jane.doe@example.com', request, offline);
   assert.deepEqual(response.usage, { totalTokens: 12 });
   assert.equal(response.nothing, null);
   await assert.rejects(replay.call('llm', 'mock', {}, offline), { message: 'No account for [REDACTED] with [REDACTED]' });
   replay.finish();
+});
+
+test('scrubs credentials inside JSON text and prose before disk write and rejects them on import', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'casewright-cassette-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const leaks = [
+    '{"apiKey":"abcdefgqwertyu","count":2}',
+    '{"credentials":{"user":"abcdefgqwertyu"},"pin":1234}',
+    JSON.stringify({ body: '{"apiKey":"abcdefgqwertyu"}' }),
+    '{"apiKey":"abcdefgqwertyu","apiKey":null}',
+    'Result: {"apiKey": "abcdefgqwertyu", "ok": true}',
+    'Result: {\\"apiKey\\":\\"abcdefgqwertyu\\"}',
+    'Set apiKey=abcdefgqwertyu first',
+    'Send Bearer qwertyu with the request',
+    'The bearer token qwertyu works',
+  ];
+  for (const text of leaks) {
+    const response = { content: [{ type: 'text', text }] };
+    const recorder = recordCassette();
+    await recorder.call('tool', 'read', {}, async () => response);
+    const file = join(folder, 'cassette.json');
+    await writeFile(file, JSON.stringify(recorder.cassette()));
+    const saved = await readFile(file, 'utf8');
+    assert.doesNotMatch(saved, /qwertyu|1234/, text);
+    replayCassette(JSON.parse(saved));
+
+    const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
+    assert.throws(() => validateCassette(input), { message: 'Cassette contains unscrubbed data. Record it again.' }, text);
+  }
+});
+
+test('scrubbed JSON text stays valid and keeps its ordinary values', async () => {
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => '{"apiKey":"abcdefgqwertyu","token":null,"totalTokens":12,"count":2}');
+  const text = await replayCassette(recorder.cassette()).call<string>('tool', 'read', {}, offline);
+  assert.deepEqual(JSON.parse(text), { apiKey: '[REDACTED]', token: null, totalTokens: 12, count: 2 });
+  // Rewriting this text would silently change the number.
+  await assert.rejects(recorder.call('tool', 'read', {}, async () => '{"apiKey":"abcdefgqwertyu","id":12345678901234567890}'),
+    { message: 'Cassette cannot scrub JSON text that holds very large numbers.' });
+});
+
+test('strict replay refuses arguments it cannot compare after redaction', async () => {
+  const recorder = recordCassette();
+  await recorder.call('tool', 'get_object', { bucket: 'demo', key: 'one.txt' }, async () => 'First');
+  const cassette = recorder.cassette();
+  for (const key of ['two.txt', 'one.txt']) {
+    const replay = replayCassette(cassette);
+    await assert.rejects(replay.call('tool', 'get_object', { bucket: 'demo', key }, offline),
+      { message: 'Cassette mismatch at call 1: redacted arguments cannot be compared.' });
+    assert.throws(() => replay.finish(), /cannot be compared/);
+  }
+  const allowed = replayCassette(cassette, { allowRedacted: true });
+  assert.equal(await allowed.call('tool', 'get_object', { bucket: 'demo', key: 'one.txt' }, offline), 'First');
+});
+
+test('recording, replay and validation all reject a __proto__ key', async () => {
+  const value = JSON.parse('{"nested":{"__proto__":{"a":1}}}');
+  const message = 'Cassette values cannot use the key __proto__.';
+  const recorder = recordCassette();
+  await assert.rejects(recorder.call('tool', 'read', value, offline), { message });
+  await assert.rejects(recordCassette().call('tool', 'read', {}, async () => value), { message });
+  await recorder.call('tool', 'read', { nested: {} }, async () => 'ok');
+  await assert.rejects(replayCassette(recorder.cassette()).call('tool', 'read', value, offline), { message });
+  for (const fields of [{ request: value, response: null }, { request: {}, response: value }]) {
+    const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', ...fields }] };
+    assert.throws(() => validateCassette(input), { message: 'Invalid cassette.' });
+  }
+});
+
+test('keeps every entry of a map whose keys are redacted', async () => {
+  const recorder = recordCassette({ secrets: ['configured-one', 'configured-two'] });
+  await recorder.call('tool', 'lookup', {}, async () => ({
+    'jane.doe@example.com': { order: 1 }, 'sam.roe@example.com': { order: 2 },
+    'configured-one': { order: 3 }, 'configured-two': { order: 4 },
+  }));
+  const saved = JSON.stringify(recorder.cassette());
+  assert.doesNotMatch(saved, /example|configured/);
+  assert.deepEqual(await replayCassette(JSON.parse(saved)).call('tool', 'lookup', {}, offline), {
+    '[REDACTED]': { order: 1 }, '[REDACTED] 2': { order: 2 }, '[REDACTED] 3': { order: 3 }, '[REDACTED] 4': { order: 4 },
+  });
 });
 
 test('keeps ordinary values that only resemble private data', async () => {
