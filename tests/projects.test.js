@@ -537,3 +537,21 @@ test('an approved plan stays approved when a scenario is saved beside it', t => 
   const { id } = store.request('save', { ...initial, scenario: fromPlan(plan) }, 'Approved');
   assert.deepEqual(store.approvedPlan({ source: 'project', id, version: 1 }), plan);
 });
+
+test('a scenario URL with an encoded configured secret leaves no revision', t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = 'configured-canary';
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const url = 'https://example.org/%63onfigured-canary';
+  const scenario = {
+    format: 'casewright-scenario/v1', kind: 'api', payload: { title: 'Orders', url, method: 'GET', status: 200 },
+  };
+  assert.throws(() => store.request('save', { ...initial, scenario }), /possible secret/);
+  assert.throws(() => store.request('save', { ...initial, plan: { ...plan, url } }), /possible secret/);
+  assert.deepEqual(store.request('list').projects, []);
+});

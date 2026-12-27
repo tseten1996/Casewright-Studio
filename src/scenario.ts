@@ -44,13 +44,15 @@ export type ScenarioKind = Scenario['kind'];
 
 function checkUrl(input: string) {
   const url = validateUrl(input);
-  let segments: string[];
+  let decoded: string;
   try {
-    segments = decodeURIComponent(url).split('/');
+    decoded = decodeURIComponent(url);
   } catch {
     throw new Error('Scenario payload.url contains invalid percent encoding.');
   }
-  if (segments.some(sensitiveSegment))
+  checkSecrets(decoded, ['payload', 'url']);
+  const path = decoded.replace(/^https?:\/\/[^/]+/i, '');
+  if (path.split('/').some(sensitiveSegment))
     throw new Error('Scenario payload.url contains a possible credential. Use a test URL without secrets.');
 }
 
@@ -73,7 +75,7 @@ export function validateScenario(input: unknown, approvedDigest?: string): Scena
   const scenario = result.data;
   if (scenario.kind === 'browser') scenario.payload = validatePlan(scenario.payload);
   checkSecrets(scenario);
-  if (scenario.kind !== 'browser' && 'url' in scenario.payload) checkUrl(scenario.payload.url);
+  if ('url' in scenario.payload) checkUrl(scenario.payload.url);
   if (approvedDigest !== undefined && approvedDigest !== digest(scenario))
     throw new Error('Scenario does not match its approval. Review and approve this version.');
   return scenario;

@@ -97,6 +97,33 @@ test('secrets in any scenario field are rejected without echoing them', () => {
   });
 });
 
+test('every kind with a URL rejects sensitive paths and encoded secrets', t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = 'configured-canary';
+  for (const address of ['example.org/reset/%74oken/canary', 'example.org/configured-canary', 'example.org/%63onfigured-canary',
+    '%63onfigured-canary.example.org', 'example.org/%73k-canary0000000000000', 'example.org/%zz'])
+    for (const source of [fromPlan(plan), ...stubs.filter(stub => 'url' in stub.payload)]) {
+      const input = edited(source, draft => { draft.payload.url = 'https://' + address; });
+      assert.throws(() => validateScenario(input), (error: Error) => {
+        assert.doesNotMatch(error.message, /canary/);
+        return true;
+      }, `${source.kind} ${address}`);
+    }
+});
+
+test('a host name that resembles a sensitive path segment is accepted', () => {
+  const host = 'https://email.example.org';
+  for (const url of [host, host + ':8080/orders']) {
+    assert.equal(toPlan(fromPlan({ ...plan, url })).url, url);
+    const api = { ...stubs[0], payload: { ...stubs[0].payload, url } };
+    assert.deepEqual(validateScenario(api), api);
+  }
+});
+
 test('the digest ignores key order and changes with every part of the scenario', () => {
   const scenario = { ...stubs[0], blueprint: { digest: blueprintDigest(blueprint) } };
   const { payload, ...envelope } = scenario;

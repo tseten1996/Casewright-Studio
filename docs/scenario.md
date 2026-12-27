@@ -24,6 +24,6 @@ Add `"blueprint": { "digest": "..." }` to link the scenario to one exact version
 
 ## Validation and approval
 
-Every field is required except `blueprint`. Unknown kinds, versions and fields are rejected, and so are likely secrets and personal data. Outside browser plans, titles are limited to 160 characters and other text to 4,000. URLs follow the plan rules and cannot contain sensitive path segments.
+Every field is required except `blueprint`. Unknown kinds, versions and fields are rejected, and so are likely secrets and personal data. Outside browser plans, titles are limited to 160 characters and other text to 4,000. In every kind, including browser plans, the URL follows the plan rules and its path cannot contain a sensitive segment such as `token`, `auth` or `reset`. Studio checks the URL for secrets both as written and percent-decoded.
 
 The scenario digest is a SHA-256 hash of the validated envelope. Key order does not affect it. Any change to the content, kind or blueprint link changes it, so an approval recorded for the old digest no longer applies. A scenario cannot contain its own approval, because anyone can compute a digest. The code that holds the approval passes the approved digest to `validateScenario`, which rejects a mismatch.
