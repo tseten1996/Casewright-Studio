@@ -1385,7 +1385,7 @@ dialog:not([open])::backdrop,
   color: var(--ink);
   font-weight: 700;
 }
-#scaffold-check {
+#scaffold-actions {
   margin-top: var(--space-3);
 }
 #scaffold-results h3 {

@@ -22,7 +22,7 @@ function $(id: 'active-scenario' | 'add' | 'add-row' | 'agent-history' | 'ai' | 
     | 'cancel-local' | 'close' | 'compare' | 'connection' | 'copy' | 'copy-proof' | 'delete-baselines' | 'evaluate' | 'example'
     | 'export' | 'fetch-issue' | 'good' | 'guide' | 'inbox' | 'knowledge' | 'manage-recordings' | 'new' | 'open' | 'pick'
     | 'projects' | 'rail-toggle' | 'record' | 'redo' | 'replay' | 'request-proof' | 'review-summary' | 'deliver-summary' | 'run-local' | 'save' | 'save-knowledge'
-    | 'save-revision' | 'save-spec' | 'save-suite' | 'send-request' | 'send-summary' | 'submit' | 'theme-toggle' | 'undo'): HTMLElementTagNameMap['button'];
+    | 'save-revision' | 'save-spec' | 'save-suite' | 'scaffold-save' | 'send-request' | 'send-summary' | 'submit' | 'theme-toggle' | 'undo'): HTMLElementTagNameMap['button'];
 function $(id: 'add-workflow' | 'blueprint-file' | 'blueprint-reviewed' | 'eval-k' | 'expected-status' | 'file' | 'folder' | 'save-copy' | 'init-git' | 'issue-ref' | 'loc' | 'login-state'
     | 'name' | 'parameter' | 'position' | 'record-url' | 'request' | 'request-path' | 'reviewed'
     | 'proof-reviewed' | 'scrub-env' | 'row-name' | 'target' | 'update-ignore' | 'value'): HTMLElementTagNameMap['input'];
@@ -1884,7 +1884,11 @@ const projectControls = { $, api, dialog, toast, snapshot, load: loadNewPlan, ap
 export type ProjectControls = typeof projectControls;
 const library = projectLibrary(projectControls);
 
-const blueprintControls = { $, api, dialog, toast, escapeHTML, measured, icon, download,
+const folderPrompt = (label: string) => '<label>' + label + '<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
+  '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
+  '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
+
+const blueprintControls = { $, api, dialog, toast, escapeHTML, measured, icon, download, folderPrompt, setupFolderPicker,
   returnTo: (element: HTMLElement) => { returnFocus = element; } };
 export type BlueprintControls = typeof blueprintControls;
 blueprintView(blueprintControls);
@@ -1950,7 +1954,7 @@ $('save').onclick = () => {
 $('export').onclick = () => {
   if (token) download(code, '.spec.ts');
 };
-function setupFolderPicker(selection) {
+function setupFolderPicker(selection: () => object, route = '/api/folders') {
   const input = $('folder');
   const browse = $('browse');
   const picker = $('picker');
@@ -1974,7 +1978,7 @@ function setupFolderPicker(selection) {
     picker.replaceChildren('Loading folders…');
     $('error').textContent = '';
     try {
-      const { directory, parent, children } = await api('/api/folders', { ...selection(), folder });
+      const { directory, parent, children } = await api(route, { ...selection(), folder });
       const current = document.createElement('code');
       current.textContent = directory;
       const list = document.createElement('div');
@@ -2038,9 +2042,7 @@ function saveDialog(workflows?: { source: string, id: string, version: number }[
   const selection = () => workflows ? { workflows } : { plan: plan(), token };
   const title = workflows ? 'Save approved specs (' + workflows.length + ')' : 'Save spec to folder';
   let pending, folder;
-  const prompt = '<label>Destination folder<input id="folder" required autocomplete="off" placeholder="Absolute path to an existing folder"></label>' +
-    '<button type="button" id="browse">Browse folders</button><div id="picker"></div>' +
-    '<p>Choose a folder or enter its full path. Avoid symbolic links and <strong>..</strong> in the path.</p>';
+  const prompt = folderPrompt('Destination folder');
   dialog(title, prompt, 'Review path', async () => {
     if (!pending) {
       folder = $('folder').value;

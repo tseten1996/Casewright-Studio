@@ -2,7 +2,7 @@
 
 The local workbench for architecting and verifying agentic software.
 
-Today Studio covers the verification half: it turns requirements and Playwright recordings into reviewed tests. The steps below take that workflow to a supported release. [Agentic Blueprint](blueprint.md) covers the first part of the architecting half. The planned feature after it has not been built.
+Today Studio covers the verification half: it turns requirements and Playwright recordings into reviewed tests. The steps below take that workflow to a supported release. [Agentic Blueprint](#agentic-blueprint) and [verified scaffolding](#verified-scaffolding) cover the architecting half.
 
 1. **Reviewed regression loop.** Run one approved /demo plan on both builds, distinguish a broken baseline from missed coverage, and propose an extra assertion for review. Keep the example usable offline. An optional model can propose assertions after explicit consent. Never retry, export or approve a revision automatically.
 2. **[Local projects](projects.md).** Save explicit snapshots of one scenario per project, including requirements, notes, review status and the latest sanitized outcome. Preview changes and restore without rewriting history. Test restart, stale writers and schema compatibility. Add a migration test for each future schema change.
@@ -14,9 +14,9 @@ Today Studio covers the verification half: it turns requirements and Playwright 
 
 Studio lets you describe the structure of an agentic application as a [blueprint](blueprint.md) and review it before any code exists. Human approval comes first: a blueprint stays a draft until a person approves its current version, and any edit clears that approval.
 
-## Planned: Verified scaffolding
+## Verified scaffolding
 
-Studio would generate starter code from an approved blueprint and check it with reviewed tests. Human approval comes first: Studio would not write or run scaffolded code until a person approves that exact version.
+Studio generates starter code from an approved blueprint, [checks its contracts](blueprint.md#contract-checks) and [saves it to a new folder](blueprint.md#save-the-scaffold). Human approval comes first: Studio does not run or write scaffolded code until a person approves that exact version and confirms each step. A pass covers the generated contracts. Handlers, protocol checks and behavior tests are left to the project owner.
 
 ## SDK decision
 

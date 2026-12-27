@@ -289,10 +289,13 @@
               <h2 id="scaffold-heading" tabindex="-1">Scaffold preview</h2>
               <small id="scaffold-version"></small>
             </div>
-            <p>Studio generated these files from the approved version. It has not saved them.</p>
+            <p>Studio generated these files from the approved version. You can save them after the contract checks pass.</p>
             <ul id="scaffold-files" aria-label="Scaffold files"></ul>
             <pre id="scaffold-file" role="region" tabindex="0"></pre>
-            <button id="scaffold-check"></button>
+            <div class="row" id="scaffold-actions">
+              <button id="scaffold-check"></button
+              ><button id="scaffold-save" data-icon="file" disabled>Save scaffold</button>
+            </div>
             <div id="scaffold-status" role="status" aria-label="Contract check results"></div>
             <div id="scaffold-results"></div>
           </section>

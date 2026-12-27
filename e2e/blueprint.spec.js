@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/client';
@@ -366,6 +368,131 @@ async function startChecks(page) {
   const [request] = await Promise.all([page.waitForRequest('**/api/blueprint/check'), page.locator('#submit').click()]);
   return request.postDataJSON().token;
 }
+
+/** Creates an empty parent folder and removes everything in it after the test. */
+async function saveFolder(run) {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'casewright-e2e-'));
+  try {
+    await mkdir(join(root, 'My projects'));
+    await run(root, join(root, 'My projects'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('an imported blueprint is edited, approved, checked and saved to a reviewed new folder', async ({ page }) => {
+  await saveFolder(async (root, folder) => {
+    const requests = [];
+    page.on('request', request => {
+      if (/\/api\/(blueprint\/(folders|save)|folders)/.test(request.url()))
+        requests.push([new URL(request.url()).pathname, request.postDataJSON()]);
+    });
+    const save = button(page, 'Save scaffold');
+    const dialog = page.locator('#dialog');
+    await openView(page);
+    await importBlueprint(page, example);
+    await button(page, 'Edit title and target').click();
+    await field(page, 'Title').fill('Fleet <b>helper</b>');
+    await page.locator('#submit').click();
+    await approveBlueprint(page);
+    const [response] = await Promise.all([
+      page.waitForResponse('**/api/blueprint/scaffold'), button(page, 'Preview scaffold').click(),
+    ]);
+    const { files, digest } = await response.json();
+    await expect(save).toBeDisabled();
+    await startChecks(page);
+    await expect(status(page)).toContainText('2 contract checks passed.');
+    await expect(save).toBeEnabled();
+
+    const review = async () => {
+      await save.click();
+      await field(page, 'Parent folder').fill(root);
+      await button(page, 'Browse folders').click();
+      await button(page, 'My projects').click();
+      await button(page, 'Use this folder').click();
+      await expect(field(page, 'Parent folder')).toHaveValue(folder);
+      await expect(page.locator('#destination')).toHaveCount(0);
+      await button(page, 'Review destination').click();
+    };
+    const path = join(folder, 'fleet-b-helper-b');
+    await review();
+    await expect(page.locator('#destination')).toHaveText(path);
+    await expect(dialog.getByRole('region', { name: 'Files to save' })).toHaveText(files.map(file => file.path).join('\n'));
+    await expect(dialog).toContainText(digest.slice(0, 12));
+    // The save waits for the review box, and Cancel writes nothing.
+    await page.locator('#submit').click();
+    await expect(page.locator('#destination')).toBeVisible();
+    await page.locator('#cancel').click();
+    await expect(save).toBeFocused();
+    expect(await readdir(folder)).toEqual([]);
+
+    await review();
+    await dialog.getByRole('checkbox', { name: 'I reviewed the destination and every file.' }).check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#dialog-title')).toHaveText('Scaffold saved');
+    await expect(dialog).toContainText(path);
+    await expect(page.locator('#save-commands')).toHaveText('npm install\nnpm test');
+    await page.locator('#submit').click();
+    await expect(save).toBeFocused();
+    expect(await readdir(folder)).toEqual(['fleet-b-helper-b']);
+    for (const file of files) expect(await readFile(join(path, file.path), 'utf8')).toBe(file.content);
+    expect((await readdir(path, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile())).toHaveLength(files.length);
+
+    // The browser names a folder and a version, never a file to write.
+    const sent = Object.fromEntries(requests.map(([route, data]) => [route, Object.keys(data)]));
+    expect(sent).toEqual({
+      '/api/blueprint/folders': ['blueprint', 'token', 'folder'],
+      '/api/blueprint/save-path': ['blueprint', 'token', 'manifest', 'folder'],
+      '/api/blueprint/save': ['blueprint', 'token', 'confirmation', 'confirm'],
+    });
+
+    await review();
+    await expect(page.locator('#error')).toHaveText('This folder already exists. Nothing was overwritten.');
+    await expect(field(page, 'Parent folder')).toHaveValue(folder);
+  });
+});
+
+test('a refused save returns to the folder step and writes nothing', async ({ page }) => {
+  await saveFolder(async (root, folder) => {
+    await previewScaffold(page);
+    await startChecks(page);
+    await button(page, 'Save scaffold').click();
+    await field(page, 'Parent folder').fill(folder);
+    await button(page, 'Review destination').click();
+    const path = await page.locator('#destination').textContent();
+    await mkdir(path);
+    await page.locator('#dialog').getByRole('checkbox').check();
+    await page.locator('#submit').click();
+    await expect(page.locator('#error')).toHaveText('This folder already exists. Nothing was overwritten.');
+    await expect(field(page, 'Parent folder')).toHaveValue(folder);
+    await expect(button(page, 'Review destination')).toBeEnabled();
+    expect(await readdir(path)).toEqual([]);
+
+    // The browse button works again after the step is redrawn.
+    await field(page, 'Parent folder').fill(root);
+    await button(page, 'Browse folders').click();
+    await expect(button(page, 'My projects')).toBeVisible();
+    await page.locator('#cancel').click();
+
+    // An edit withdraws the approval and the save.
+    await button(page, 'Edit title and target').click();
+    await field(page, 'Title').fill('Edited');
+    await page.locator('#submit').click();
+    await expect(button(page, 'Save scaffold')).toBeHidden();
+  });
+});
+
+test('failed and cancelled checks keep the save unavailable', async ({ page }) => {
+  await previewScaffold(page);
+  await startChecks(page);
+  await expect(button(page, 'Save scaffold')).toBeEnabled();
+  await holdCheck(page);
+  await startChecks(page);
+  await expect(button(page, 'Save scaffold')).toBeDisabled();
+  await button(page, 'Cancel checks').click();
+  await expect(status(page)).toHaveText('Contract checks cancelled.');
+  await expect(button(page, 'Save scaffold')).toBeDisabled();
+});
 
 test('a running check can be cancelled and leaves no result', async ({ page }) => {
   await previewScaffold(page);
@@ -783,6 +910,15 @@ for (const width of [1440, 390, 320]) for (const theme of ['dark', 'light']) {
     await startChecks(page);
     await expect(status(page)).toContainText('2 contract checks passed.');
     await expectAccessible();
+    await saveFolder(async (root, folder) => {
+      await button(page, 'Save scaffold').click();
+      await field(page, 'Parent folder').fill(folder);
+      await expectAccessible();
+      await button(page, 'Review destination').click();
+      await expect(page.locator('#destination')).toBeVisible();
+      await expectAccessible();
+      await page.locator('#cancel').click();
+    });
     await page.locator('[data-edit="intake-agent"]').click();
     await expectAccessible();
     await page.keyboard.press('Escape');

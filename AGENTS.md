@@ -2,8 +2,8 @@
 
 Casewright Studio is the local workbench for architecting and verifying agentic software.
 Today it is a single-user workspace that turns QA requirements and Playwright recordings
-into reviewed tests, and maps agentic applications as reviewed blueprints. Scaffolding is
-planned, not built. These rules apply to every change, whether you are building or
+into reviewed tests, and maps agentic applications as reviewed blueprints that it can turn
+into checked starter projects. These rules apply to every change, whether you are building or
 reviewing. When a rule and the code disagree, report it in the pull request.
 
 ## Safety invariants
@@ -14,8 +14,9 @@ These are non-negotiable. A change that weakens one is wrong even if the tests p
   is an explicit opt-in that accepts one private HTTPS origin, validated in
   `src/trusted-origin.ts`. It never changes the bind address.
 - **Human approval first.** A human must approve the current version of a test or blueprint
-  before export or execution. Any edit clears approval. Agents and MCP clients can propose drafts but
-  cannot approve, export or run them.
+  before export or execution. This includes running scaffold checks and writing a scaffold to disk,
+  which each need their own confirmation. Any edit clears approval. Agents and MCP clients can
+  propose drafts but cannot approve, export, check, save or run them.
 - **Untrusted data.** Treat imports, recordings, model output and MCP proposals as
   untrusted. Validate them on the server and render them as text.
 - **No secrets.** Keep credentials and private data out of plans, prompts, logs,
@@ -31,6 +32,7 @@ before changing approval, execution, network or storage behavior.
 | `src/` | Node.js and TypeScript. Loopback HTTP server, plan validation and compiler, runners, MCP server and dashboard API |
 | `web/` | Main Studio workspace in plain TypeScript and DOM: `web/index.html`, `web/app.ts`, `web/style.css`, with shared colors in `web/theme.css`. No React |
 | `src/blueprint.ts`, `src/blueprint-api.ts`, `web/blueprint.ts` | Agentic blueprints: validation and findings, the approval and export gate, and the Blueprint view. `docs/blueprint.md` describes the format |
+| `src/scaffold.ts`, `src/scaffold-checks.ts`, `src/scaffold-save.ts` | Scaffolds from approved blueprints: generated files, contract checks, and the reviewed save to a new folder |
 | `dashboard/` | Separate read-only React app with Tailwind CSS v4, Radix UI and Recharts: `dashboard/src/main.tsx`, `dashboard/src/styles.css` |
 | `desktop/` | Mac, Windows and Linux packaging around the same server |
 | `tests/`, `e2e/` | Node tests and Playwright browser tests |

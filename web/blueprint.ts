@@ -175,14 +175,14 @@ const summarize = ({ contract, protocol, behavior }: CheckResult) => contractSum
 
 const discard = '<label class="inline"><input type="checkbox" required> Discard my unsaved blueprint changes</label>';
 
-export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, icon, download, returnTo }: BlueprintControls) {
+export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, icon, download, folderPrompt, setupFolderPicker, returnTo }: BlueprintControls) {
   let draft: Blueprint;
   // The server's reply for the current draft. Without one, nothing can be saved or approved.
   let review: Review, problem = '';
   let token = '', saved: string, version = 0;
   let description = '';
   // The previewed files and the approval they came from.
-  let scaffold: { token: string, digest: string, files: ScaffoldFile[], checks: Checks, running?: boolean, cancelled?: boolean };
+  let scaffold: { token: string, digest: string, files: ScaffoldFile[], checks: Checks, running?: boolean, cancelled?: boolean, passed?: boolean };
   const dirty = () => Boolean(draft) && JSON.stringify(draft) !== saved;
 
   function warnBeforeLeaving(event: BeforeUnloadEvent) {
@@ -650,6 +650,7 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
 
   function renderChecks(result: CheckResult, message = '', state = '') {
     $('scaffold-check').textContent = scaffold.running ? 'Cancel checks' : 'Run contract checks';
+    $('scaffold-save').disabled = !scaffold.passed;
     $('scaffold-status').className = message && 'result ' + state;
     setText('scaffold-status', message);
     $('scaffold-results').replaceChildren(...Object.entries(checkGroups).flatMap(([group, title]) => {
@@ -670,7 +671,7 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
   async function runChecks(confirmation: string) {
     const run = scaffold;
     run.running = true;
-    run.cancelled = false;
+    run.cancelled = run.passed = false;
     renderChecks(notRun(run.checks), 'Running contract checks…');
     let result = notRun(run.checks), message: string, state: string;
     try {
@@ -683,6 +684,7 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
       state = run.cancelled ? '' : 'fail';
     }
     run.running = false;
+    run.passed = result.passed;
     if (run === scaffold) renderChecks(result, message, state);
   }
 
@@ -703,6 +705,44 @@ export function blueprintView({ $, api, dialog, toast, escapeHTML, measured, ico
         void runChecks(confirmation);
       });
   };
+
+  function chooseSaveFolder(folder = '') {
+    const { digest } = scaffold;
+    const selection = () => ({ blueprint: draft, token });
+    dialog('Save scaffold', '<p>Studio creates one new folder inside the parent folder you choose.</p>' + folderPrompt('Parent folder'),
+      'Review destination', async () => {
+        const parent = $('folder').value;
+        reviewSave(parent, await api('/api/blueprint/save-path', { ...selection(), manifest: digest, folder: parent }));
+        return false;
+      });
+    setupFolderPicker(selection, '/api/blueprint/folders');
+    $('folder').value = folder;
+  }
+
+  function reviewSave(parent: string, { path, files, confirmation }: { path: string, files: string[], confirmation: string }) {
+    dialog('Save this scaffold?',
+      '<p>Studio will create this folder:</p><code id="destination">' + escapeHTML(path) + '</code>' +
+        '<p>It will hold these ' + files.length + ' files, version <strong>' + escapeHTML(scaffold.digest.slice(0, 12)) + '</strong>:</p>' +
+        '<pre id="save-files" role="region" tabindex="0" aria-label="Files to save">' + escapeHTML(files.join('\n')) + '</pre>' +
+        '<p>Studio will not install packages or run the project.</p>' +
+        '<label class="inline"><input type="checkbox" required> I reviewed the destination and every file.</label>',
+      'Save scaffold', async () => {
+        try {
+          await api('/api/blueprint/save', { blueprint: draft, token, confirmation, confirm: true });
+        } catch (error) {
+          // The confirmation works once, so review the folder again.
+          chooseSaveFolder(parent);
+          throw error;
+        }
+        dialog('Scaffold saved',
+          '<p>Studio created this folder:</p><code>' + escapeHTML(path) + '</code>' +
+            '<p>To install its packages and run its tests, open a terminal in that folder and run:</p>' +
+            '<code id="save-commands">npm install\nnpm test</code>');
+        return false;
+      });
+  }
+
+  $('scaffold-save').onclick = () => chooseSaveFolder();
 
   renderNotes();
   render();
