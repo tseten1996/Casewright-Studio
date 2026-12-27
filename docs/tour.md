@@ -106,7 +106,7 @@ Inspect every flagged screenshot for sensitive content before checking **I revie
 
 ## Review trends in the Dashboard
 
-Approve the test, open **Other runs and evidence** and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the bar to review results in a separate, read-only window. It opens on **Evals**, followed by **Activity**, **Runs** and **Connections**.
+Approve the test, open **Other runs and evidence** and run **Evaluate** with **Attempts (k)** above 1. Open [**Dashboard**](dashboard.md) in the bar to review results in a separate, read-only window. It opens on **Evals**, followed by **Activity**, **Runs**, **Coverage** and **Connections**.
 
 ![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 

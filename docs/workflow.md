@@ -52,7 +52,7 @@ Choose **Blueprint** in the sidebar to describe an agentic application before an
 
 **Monitor (read-only)**
 
-After approving the test, open **Other runs and evidence**, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the bar. It opens a separate window and cannot approve, export or run anything. It starts on **Evals**. Filter by plan, read the verdict, then compare **Pass@k** and **Flaky rate** with the failure causes. Open **Activity** for Agent Repairs and Proof Pack verdicts, and **Runs** for execution history. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.
+After approving the test, open **Other runs and evidence**, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the bar. It opens a separate window and cannot approve, export or run anything. It starts on **Evals**. Filter by plan, read the verdict, then compare **Pass@k** and **Flaky rate** with the failure causes. Open **Activity** for Agent Repairs and Proof Pack verdicts, **Runs** for execution history, and **Coverage** for requirements without a current passing scenario. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.
 
 ![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 

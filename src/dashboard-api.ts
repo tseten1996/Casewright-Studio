@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import { connectionStatuses, type ConnectionContext } from './connections.js';
+import { buildCoverageMatrix } from './coverage-map.js';
 import type { ImpactReport } from './impact-analysis.js';
 import type { proofStore } from './proof-store.js';
 import type { openProjects } from './projects.js';
@@ -46,6 +47,7 @@ const routes = new Map<string, (context: DashboardContext) => unknown>([
       staleEvidence: latestImpact.staleEvidence.length,
     } : null,
   })],
+  ['/api/dashboard/coverage', context => buildCoverageMatrix(context.projects())],
   ['/api/dashboard/connections', async context => ({
     connections: await connectionStatuses(process.env, context),
   })],

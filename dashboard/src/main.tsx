@@ -6,11 +6,13 @@ import { EvalsTab } from '@/features/evals/EvalsTab';
 import { ConnectionsTab } from '@/features/connections/ConnectionsTab';
 import { ActivityTab } from '@/features/activity/ActivityTab';
 import { RunsTab } from '@/features/runs/RunsTab';
+import { CoverageTab } from '@/features/coverage/CoverageTab';
 
 const sections = [
   { name: 'Evals', Panel: EvalsTab },
   { name: 'Activity', Panel: ActivityTab },
   { name: 'Runs', Panel: RunsTab },
+  { name: 'Coverage', Panel: CoverageTab },
   { name: 'Connections', Panel: ConnectionsTab },
 ];
 

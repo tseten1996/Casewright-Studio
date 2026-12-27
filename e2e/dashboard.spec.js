@@ -22,7 +22,25 @@ const activity = {
     recent: ['cancelled', 'passed', 'passed'].map(verdict => ({ created: demo.created, verdict })) },
 };
 
-async function openSeeded(page, name, { evals: rows = evals, activity: data = activity } = {}) {
+const coverage = {
+  coverage: 0.5,
+  requirements: [
+    { key: 'Accept at most 10 <b>items</b>.', scenarios: [{ key: 'project/a', confidence: 'verified' }], missing: [] },
+    { key: 'Guests cannot read orders.', scenarios: [{ key: 'project/gone', confidence: 'inferred' }],
+      unverified: 'no scenario', missing: ['negative', 'boundary'] },
+  ],
+  scenarios: [
+    { key: 'project/a', title: '<img src=x>', version: 2, status: 'passing' },
+    { key: 'project/b', title: 'Copy', version: 1, status: 'older than 7 days' },
+    { key: 'project/gone', status: 'workflow missing' },
+  ],
+  duplicates: [['project/a', 'project/b']],
+  dependencies: [{ kind: 'api_endpoint', key: 'GET /orders', scenarios: ['project/a'] },
+    { kind: 'agent', key: 'planner', scenarios: [] }],
+};
+
+async function openSeeded(page, name, { evals: rows = evals, activity: data = activity, coverage: matrix = coverage } = {}) {
+  await page.route('/api/dashboard/coverage', route => route.fulfill({ json: matrix }));
   await page.route('/api/dashboard/evals', route => route.fulfill({ json: { evals: rows } }));
   await page.route('/api/dashboard/activity', route => route.fulfill({ json: data }));
   await page.goto('/dashboard');
@@ -30,7 +48,7 @@ async function openSeeded(page, name, { evals: rows = evals, activity: data = ac
   return page.getByRole('tabpanel', { name });
 }
 
-const tabs = ['Evals', 'Activity', 'Runs', 'Connections'];
+const tabs = ['Evals', 'Activity', 'Runs', 'Coverage', 'Connections'];
 const themes = /** @type {const} */ (['dark', 'light']);
 const themeToggle = page => page.getByRole('button', { name: 'Light theme', exact: true });
 const saveTheme = (page, theme) => page.addInitScript(theme => localStorage.setItem('casewright-theme', theme), theme);
@@ -92,6 +110,9 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
   await page.route('/api/dashboard/activity', route => route.fulfill({ json: {
     runs: [], repairs: { total: 0, groups: [] }, proofs: { total: 0, byVerdict: {}, recent: [] },
   } }));
+  await page.route('/api/dashboard/coverage', route => route.fulfill({ json: {
+    coverage: null, requirements: [], scenarios: [], duplicates: [], dependencies: [],
+  } }));
   await page.goto('/dashboard');
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
   await expect(page.getByRole('tab')).toHaveText(tabs);
@@ -112,6 +133,9 @@ test('dashboard tabs are accessible, local and CSP compliant', async ({ page, ba
       await expect(panel.getByRole('status')).toHaveText('No evaluations recorded yet. Run Evaluate in Studio.');
     } else if (name === 'Runs') {
       await expect(panel).toContainText('No runs recorded');
+    } else if (name === 'Coverage') {
+      await expect(panel).toContainText('No requirements yet. Save a project with a requirement in Studio.');
+      await expect(panel).toContainText('No duplicate scenarios.');
     } else {
       await expect(panel).toContainText('No repair proposals');
       await expect(panel).toContainText('No retained Proof Packs');
@@ -271,6 +295,30 @@ test('one approved healthy Studio run increases the Runs pass count by one', asy
   await page.goto('/dashboard');
   await page.getByRole('tab', { name: 'Runs' }).click();
   await expect(page.getByText(`Passed ${passed + 1}`, { exact: true })).toBeVisible();
+});
+
+test('Coverage shows the matrix as literal text with no controls', async ({ page }) => {
+  const panel = await openSeeded(page, 'Coverage');
+  await expect(panel.getByText('1 of 2 proven by a current passing scenario (50%)', { exact: true })).toBeVisible();
+  const row = (table, name) => panel.getByRole('table', { name: table, exact: true }).getByRole('row', { name });
+  await expect(row('Requirements', /Accept at most 10 <b>items<\/b>/)).toContainText('Verified');
+  const open = row('Requirements', /Guests cannot read orders/);
+  await expect(open).toContainText('Unverified: no scenario');
+  await expect(open).toContainText('negative, boundary');
+  await expect(row('Scenarios', /<img src=x>/)).toContainText('passing');
+  await expect(row('Scenarios', /Copy/)).toContainText('older than 7 days');
+  await expect(row('Scenarios', /project\/gone/)).toContainText('workflow missing');
+  await expect(row('Duplicate scenarios', /<img src=x>.*Copy/)).toBeVisible();
+  await expect(row('Dependencies', /GET \/orders/)).toContainText('<img src=x>');
+  await expect(row('Dependencies', /planner/)).toContainText('None');
+  await expect(panel.locator('img, b, button, a, input, select, textarea, form')).toHaveCount(0);
+});
+
+test('Coverage reports a failed read', async ({ page }) => {
+  await page.route('/api/dashboard/coverage', route => route.fulfill({ status: 500, json: { error: 'private' } }));
+  await page.goto('/dashboard');
+  await page.getByRole('tab', { name: 'Coverage' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Could not load coverage.');
 });
 
 const tracker = panel => panel.getByRole('group', { name: /^Latest \d+ of \d+:/ });
@@ -761,7 +809,7 @@ test('the system color scheme does not change the dashboard', async ({ page }) =
         return [color, backgroundColor, borderTopColor];
       })));
   }
-  expect(colors[0]).toHaveLength(8);
+  expect(colors[0]).toHaveLength(9);
   expect(colors[1]).toEqual(colors[0]);
   const badge = name => page.locator('[data-slot="badge"]').filter({ hasText: name });
   await expect(badge(/^Configured/)).toHaveCSS('color', await token(page, '--chart-2'));

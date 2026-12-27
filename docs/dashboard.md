@@ -7,7 +7,7 @@ opener, leaving the original editor and unsaved changes in place. **Workspace** 
 bar loads a separate Studio view in the dashboard window. To resume an unsaved draft,
 switch back to the original window.
 
-Dashboard opens on **Evals**, followed by **Activity**, **Runs** and **Connections**. Arrow
+Dashboard opens on **Evals**, followed by **Activity**, **Runs**, **Coverage** and **Connections**. Arrow
 keys move between tabs. Radix keeps the selection in React state, so the URL stays at
 `/dashboard` and a reload returns to Evals. The server matches the full request URL,
 including any query string.
@@ -129,6 +129,51 @@ recorded runs by UTC day, kind and browser, plus the five most frequent failure 
 The tab leads with how many of those runs passed.
 Approval Inbox runs stay in memory and are not shown.
 
+## Coverage
+
+Coverage maps saved requirements to the scenarios that prove them. It reads
+`GET /api/dashboard/coverage` when you open the tab and has no controls. Change requirements and
+scenarios in Studio.
+
+A requirement is the **Requirement** text of a project's current revision. Projects with the same text,
+ignoring spacing, share one requirement. Requirements declared in the
+[workspace graph](projects.md#change-impact) also count, but a graph link is only a guess.
+
+The percentage is the share of requirements that are verified. A requirement is verified when a
+scenario saved with it is passing and none of its scenarios is failing. Otherwise the tab gives the reason:
+
+| Reason | Condition |
+| --- | --- |
+| no scenario | No saved scenario names the requirement |
+| failing | The latest run of at least one of its scenarios failed |
+| inferred only | Only graph links lead to its scenarios |
+| no current pass | None of the scenarios saved with it is passing |
+
+A scenario is **passing** when its current plan passed a local app run in the last 7 days. Demo runs do
+not count. The other states are:
+
+| State | Condition |
+| --- | --- |
+| failing | The latest run failed, or one of the latest runs did when the plan has data rows |
+| lint blocker | A check in the plan cannot prove anything, such as an empty expected value |
+| not run | The current plan has no local run. Editing a plan starts again from here |
+| data rows | The plan has data rows, and runs do not record which row they used |
+| older than 7 days | The latest pass is out of date |
+| workflow missing | The graph still names a deleted scenario |
+
+**Cases not found** lists the kinds of scenario a requirement seems to lack. Studio reads only the structure
+of each scenario, so treat this as a prompt for review:
+
+- **negative**: a hidden element, a blocked request, a count of zero, an alert, an API status of 400 or
+  above, or an injected fault.
+- **boundary**: an empty or zero input, or an input within one of a number in the requirement.
+
+**Duplicate scenarios** pairs scenarios with the same start URL, steps and data, ignoring titles and
+recording details. Several copies are each paired with the first one. A library copy of a project is not a duplicate.
+
+**Dependencies** lists indexed routes, endpoints, tables, agents and tools with the saved scenarios
+that reach them. Links come from the last workspace index and do not prove coverage.
+
 ## Metrics store
 
 Studio writes two local tables in `projects.sqlite` after approved actions.
@@ -217,16 +262,20 @@ CSP violations and off-origin requests on the shell and during chart hover and r
 
 ## Read boundary
 
-The route map in [src/dashboard-api.ts](../src/dashboard-api.ts) registers four local reads.
+The route map in [src/dashboard-api.ts](../src/dashboard-api.ts) registers five local reads.
 
 - `GET /api/dashboard/connections`
 - `GET /api/dashboard/evals`
 - `GET /api/dashboard/activity`
 - `GET /api/dashboard/impact`
+- `GET /api/dashboard/coverage`
 
 The impact read returns the time, risk, safe flag and counts of the latest
 [change impact report](projects.md#change-impact), or null when there is none since Studio
 started. It leaves out file and workflow names. No tab shows it yet.
+
+The coverage read returns requirement text, scenario titles and entity names, but no steps, locators,
+notes or URLs of saved plans.
 
 For a new reader, call `getJson` with an exact local path and register it in the route map. The
 server validates Host first. The dashboard guard rejects non-GET methods (405)

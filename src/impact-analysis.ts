@@ -16,7 +16,7 @@ type Store = Pick<ReturnType<typeof openProjects>, 'graph' | 'metrics'>;
 type Run = ReturnType<Store['metrics']['runSeries']>[number];
 
 type GapReason = 'no scenario' | 'inferred only';
-type StaleReason = 'not run' | 'data rows' | 'older than the change' | 'older than 7 days' | 'workflow missing';
+export type StaleReason = 'not run' | 'data rows' | 'older than the change' | 'older than 7 days' | 'workflow missing';
 export type ImpactScenario = Pick<WorkflowHead, 'source' | 'id' | 'version'> & {
   key: string; title: string; confidence: GraphConfidence; failing: boolean;
   lastRun?: { created: string; passed: boolean };
@@ -104,7 +104,7 @@ export async function readStorage<T>(read: (store: Store) => Promise<T>, file = 
   }
 }
 
-function staleReason({ plan }: WorkflowHead, lastRun: Run | undefined, changedAt: string | undefined, now: Date): StaleReason | undefined {
+export function staleReason({ plan }: WorkflowHead, lastRun: Run | undefined, changedAt: string | undefined, now: Date): StaleReason | undefined {
   if (!lastRun) return 'not run';
   // Runs do not record their data row, so a pass says nothing about the other rows.
   if (plan.rows?.length) return 'data rows';
