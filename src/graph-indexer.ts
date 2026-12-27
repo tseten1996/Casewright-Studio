@@ -313,7 +313,8 @@ export async function indexWorkspace(root: string, store: GraphIndexStore): Prom
   const { directory } = await checkedDirectory(root);
   const { files, rejected } = await workspaceFiles(directory);
   const paths = new Set(files);
-  const scan = sha256(files);
+  // A relative import can leave the folder and come back by name, so the folder decides where it leads too.
+  const scan = sha256([directory, files]);
   const known = new Map(store.indexedFiles().map(({ scan: resolved, ...file }): [string, Known] =>
     [file.path, { file, samePaths: resolved === scan }]));
   const changed: (IndexedFile & { facts: GraphFacts })[] = [];

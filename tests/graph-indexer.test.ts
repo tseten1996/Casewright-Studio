@@ -313,6 +313,23 @@ test('an import of a rejected file is dropped when that file is deleted', async 
   assert.deepEqual(edges('file', 'file'), []);
 });
 
+test('switching to a folder with the same files matches a fresh index of it', async t => {
+  const files = { 'db.ts': 'export const db = 1;', 'entry.ts': "import '../one/db.js';" };
+  const { root, store, edges } = workspace(t, Object.fromEntries(['one', 'two'].flatMap(folder =>
+    Object.entries(files).map(([path, text]) => [`${folder}/${path}`, text]))));
+  await indexWorkspace(join(root, 'one'), store.graph);
+  assert.deepEqual(edges('file', 'file'), [['entry.ts', 'db.ts', 'verified']]);
+
+  // The import leads back into the first folder, but out of the second.
+  const two = join(root, 'two');
+  assert.deepEqual(await indexWorkspace(two, store.graph), { indexed: 1, unchanged: 1, removed: 0, rejected: [] });
+  const fresh = workspace(t);
+  await indexWorkspace(two, fresh.graph);
+  assert.deepEqual(edges('file', 'file'), fresh.edges('file', 'file'));
+  assert.deepEqual(edges('file', 'file'), []);
+  assert.deepEqual(await indexWorkspace(two, store.graph), { indexed: 0, unchanged: 2, removed: 0, rejected: [] });
+});
+
 test('scenario links that did not change keep their rows', async t => {
   const { store, index, write, rows, nodes } = workspace(t, { ...code, 'src/routes.ts': "app.get('/orders', list);" });
   const saved = store.saveKnowledge(plan('Orders', 'http://localhost:4000/orders', { action: 'url', path: '/orders' }));

@@ -42,7 +42,7 @@ export type IndexedFile = { path: string; hash: string; imports?: string; bluepr
 
 // What the workspace indexer needs beyond the shared graph contract.
 export interface GraphIndexStore {
-  // The scan identifies the paths that the saved imports were last resolved against.
+  // The scan identifies the folder and paths that the saved imports were last resolved against.
   indexedFiles(): (IndexedFile & { scan: string })[];
   // Update the facts of the changed files and drop the removed ones, all in one transaction.
   saveFiles(changed: (IndexedFile & { facts: GraphFacts })[], removed: string[], scan: string): void;
