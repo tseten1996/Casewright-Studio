@@ -114,12 +114,22 @@ export function staleReason({ plan }: WorkflowHead, lastRun: Run | undefined, ch
   if (now.getTime() - started > maxAgeMs) return 'older than 7 days';
 }
 
-function describeScenario(head: WorkflowHead, confidence: GraphConfidence, runs: Run[]): ImpactScenario {
+/** The local runs of a scenario's current plan, newest first, and whether the latest result is a failure. */
+export function currentRuns({ plan, scenario }: WorkflowHead, localRuns: Run[]) {
+  const digest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+  // Only a browser scenario is proven by running the plan saved with it.
+  const browser = !scenario || scenario.kind === 'browser';
+  const runs = browser ? localRuns.filter(({ planDigest }) => planDigest === digest) : [];
+  return { runs, failing: runs.slice(0, plan.rows?.length || 1).some(({ passed }) => !passed) };
+}
+
+function describeScenario(
+  head: WorkflowHead, confidence: GraphConfidence, { runs, failing }: ReturnType<typeof currentRuns>,
+): ImpactScenario {
   const { source, id, version, plan, issue } = head;
   const [lastRun] = runs;
   return {
-    key: `${source}/${id}`, source, id, version, title: plan.title, confidence,
-    failing: runs.slice(0, plan.rows?.length || 1).some(({ passed }) => !passed),
+    key: `${source}/${id}`, source, id, version, title: plan.title, confidence, failing,
     lastRun: lastRun && { created: lastRun.created, passed: lastRun.passed },
     blockers: lintPlan(plan).filter(({ severity }) => severity === 'blocker').map(({ message }) => message),
     issue: issueRef.parse(issue),
@@ -184,13 +194,11 @@ export async function analyzeImpact(change: unknown, { graph, metrics }: Store, 
       staleEvidence.push({ scenario: key, reason: 'workflow missing' });
       continue;
     }
-    const digest = createHash('sha256').update(JSON.stringify(head.plan)).digest('hex');
-    // Only a browser scenario is proven by running the plan saved with it.
-    const browser = !head.scenario || head.scenario.kind === 'browser';
-    const runs = browser ? localRuns.filter(({ planDigest }) => planDigest === digest) : [];
-    const reason = staleReason(head, runs[0], changedAt, now);
-    if (reason) staleEvidence.push({ scenario: key, reason, lastRun: runs[0]?.created });
-    scenarios.push(describeScenario(head, confidence, runs));
+    const evidence = currentRuns(head, localRuns);
+    const [lastRun] = evidence.runs;
+    const reason = staleReason(head, lastRun, changedAt, now);
+    if (reason) staleEvidence.push({ scenario: key, reason, lastRun: lastRun?.created });
+    scenarios.push(describeScenario(head, confidence, evidence));
   }
 
   const gaps = [...unverifiedFiles, ...unverifiedEntities];

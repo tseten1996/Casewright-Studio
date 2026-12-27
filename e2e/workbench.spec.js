@@ -272,6 +272,9 @@ test.describe('touch', () => {
         await page.getByRole('tab', { name }).click();
         expect(await undersized(page, 44), name).toEqual([]);
       }
+      await page.setViewportSize({ width: 320, height: 812 });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+      expect(await undersized(page, 44)).toEqual([]);
     });
   }
 

@@ -155,7 +155,7 @@ not count. The other states are:
 | State | Condition |
 | --- | --- |
 | failing | The latest run failed, or one of the latest runs did when the plan has data rows |
-| lint blocker | A check in the plan cannot prove anything, such as an empty expected value |
+| lint blocker | A check in the browser plan cannot prove anything, such as an empty expected value |
 | not run | The current plan has no local run. Editing a plan starts again from here |
 | data rows | The plan has data rows, and runs do not record which row they used |
 | older than 7 days | The latest pass is out of date |
@@ -164,9 +164,11 @@ not count. The other states are:
 **Cases not found** lists the kinds of scenario a requirement seems to lack. Studio reads only the structure
 of each scenario, so treat this as a prompt for review:
 
-- **negative**: a hidden element, a blocked request, a count of zero, an alert, an API status of 400 or
-  above, or an injected fault.
+- **negative**: a hidden element, a negated check, a request that must not happen, a request or API
+  status of 400 or above, a count of zero, an alert, or an injected fault.
 - **boundary**: an empty or zero input, or an input within one of a number in the requirement.
+
+When a plan has data rows, both use the row values instead of the values in the steps.
 
 **Duplicate scenarios** pairs scenarios with the same start URL, steps and data, ignoring titles and
 recording details. Several copies are each paired with the first one. A library copy of a project is not a duplicate.

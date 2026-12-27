@@ -141,6 +141,46 @@ test('requirements list the negative and boundary scenarios they lack', async t 
   assert.deepEqual(await missing('Guests cannot read orders.'), ['boundary']);
 });
 
+test('data rows replace the template values when looking for missing cases', async t => {
+  const { save, matrix } = workspace(t);
+  const missing = async (name: string, template: [string, string], row?: [string, string]) => {
+    const key = save({ ...saved, steps: [
+      { action: 'fill', locator: { by: 'label', name: 'Quantity' }, value: template[0], parameter: 'quantity' },
+      { action: 'count', locator: { by: 'label', name: 'Items' }, value: template[1], parameter: 'items' },
+    ], ...(row && { rows: [{ name: 'Row', values: { quantity: row[0], items: row[1] } }] }) }, `${name}: Limit is 10.`);
+    return (await matrix()).requirements.find(({ scenarios }) => scenarios[0].key === key).missing;
+  };
+  assert.deepEqual(await missing('Template', ['0', '0']), []);
+  assert.deepEqual(await missing('Typical row', ['0', '0'], ['50', '20']), ['negative', 'boundary']);
+  assert.deepEqual(await missing('Edge row', ['50', '20'], ['0', '0']), []);
+});
+
+test('refused requests and negated checks count as negative scenarios', async t => {
+  const { save, matrix } = workspace(t);
+  const field = { by: 'label', name: 'Quantity' } as const;
+  const steps: Record<string, Plan['steps'][number]> = {
+    Allowed: { action: 'request', method: 'GET', path: '/orders', status: 200 },
+    Refused: { action: 'request', method: 'GET', path: '/orders', status: 403 },
+    'Not value': { action: 'notValue', locator: field, value: '5' },
+    'Not text': { action: 'notText', locator: field, value: 'Five' },
+    'Not count': { action: 'notCount', locator: field, value: '5' },
+  };
+  for (const [name, step] of Object.entries(steps)) save(titled(name, [step]), name);
+  assert.deepEqual((await matrix()).requirements.filter(({ missing }) => missing.includes('negative')).map(({ key }) => key), ['Allowed']);
+});
+
+test('a scenario that is not a browser test uses its own title and ignores the plan saved with it', async t => {
+  const { save, run, matrix } = workspace(t);
+  const companion = titled('Browser companion', [{ action: 'value', locator: { by: 'label', name: 'Quantity' }, value: '' }]);
+  save(companion, 'Guests cannot read orders.', { format: 'casewright-scenario/v1', kind: 'api',
+    payload: { title: 'Deny guests', url: 'http://127.0.0.1:4321/orders', method: 'GET', status: 403 } });
+  run(companion);
+  save(companion);
+  const { scenarios } = await matrix();
+  assert.deepEqual(new Map(scenarios.map(({ title, status }) => [title, status])),
+    new Map([['Deny guests', 'not run'], ['Browser companion', 'lint blocker']]));
+});
+
 test('dependencies show which saved scenarios reach each indexed entity', async t => {
   const { save, link, declare, matrix } = workspace(t);
   const key = save(saved);

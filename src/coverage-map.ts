@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
 import { lintPlan } from './drift-lint.js';
-import { staleReason, type StaleReason } from './impact-analysis.js';
+import { currentRuns, staleReason, type StaleReason } from './impact-analysis.js';
 import { dependentsQuery, type GraphConfidence, type GraphEntity } from './memory-store.js';
+import { resolveRowSteps, type Plan, type Step } from './plan.js';
 import type { openProjects, WorkflowHead } from './projects.js';
 
 type Store = Pick<ReturnType<typeof openProjects>, 'graph' | 'metrics' | 'request'>;
@@ -29,32 +29,39 @@ const scenarioKey = ({ source, id }: Pick<WorkflowHead, 'source' | 'id'>) => `${
 const isBrowser = ({ scenario }: WorkflowHead) => !scenario || scenario.kind === 'browser';
 
 function scenarioStatus(head: WorkflowHead, localRuns: Run[], now: Date): ScenarioStatus {
-  const { plan } = head;
-  const digest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
-  // Only a browser scenario is proven by running the plan saved with it.
-  const runs = isBrowser(head) ? localRuns.filter(({ planDigest }) => planDigest === digest) : [];
-  if (runs.slice(0, plan.rows?.length || 1).some(({ passed }) => !passed)) return 'failing';
-  if (lintPlan(plan).some(({ severity }) => severity === 'blocker')) return 'lint blocker';
+  const { runs, failing } = currentRuns(head, localRuns);
+  if (failing) return 'failing';
+  if (isBrowser(head) && lintPlan(head.plan).some(({ severity }) => severity === 'blocker')) return 'lint blocker';
   return staleReason(head, runs[0], undefined, now) ?? 'passing';
+}
+
+// The steps that run, with each data row in place of the template values.
+function executedSteps({ steps, rows }: Plan): Step[] {
+  return rows?.length ? rows.flatMap(({ values }) => resolveRowSteps(steps, values)) : steps;
+}
+
+function isNegativeStep({ action, value, status, locator }: Step): boolean {
+  if (action === 'hidden' || action === 'noRequest' || action.startsWith('not')) return true;
+  if (action === 'request') return status >= 400;
+  if (action === 'count') return Number(value) === 0;
+  return (action === 'visible' || action === 'text') && locator.role === 'alert';
 }
 
 // These read the structure of a scenario, not its meaning, so they only suggest what to review.
 function isNegative({ plan, scenario }: WorkflowHead): boolean {
   if (scenario?.kind === 'api') return scenario.payload.status >= 400;
   if (scenario && scenario.kind !== 'browser') return scenario.kind === 'resilience';
-  return plan.steps.some(({ action, value, locator }) => action === 'hidden' || action === 'noRequest' ||
-    (action === 'count' && Number(value) === 0) || (['visible', 'text'].includes(action) && locator.role === 'alert'));
+  return executedSteps(plan).some(isNegativeStep);
 }
 
 // An empty value, zero, or a number within one of a number that the requirement names.
 function isBoundary(head: WorkflowHead, requirement: string): boolean {
   if (!isBrowser(head)) return false;
-  const { steps, rows = [] } = head.plan;
   const limits = requirement.match(/\d+(?:\.\d+)?/g) ?? [];
-  const inputs = steps.filter(({ action }) => action === 'fill' || action === 'selectOption')
-    .flatMap(({ value, parameter }) => [value, ...rows.flatMap(({ values }) => parameter ? [values[parameter]] : [])]);
-  // An empty value also converts to zero.
-  return inputs.some(value => Number(value) === 0 || limits.some(limit => Math.abs(Number(value) - Number(limit)) <= 1));
+  return executedSteps(head.plan)
+    .filter(({ action }) => action === 'fill' || action === 'selectOption')
+    // An empty value also converts to zero.
+    .some(({ value }) => Number(value) === 0 || limits.some(limit => Math.abs(Number(value) - Number(limit)) <= 1));
 }
 
 // What a scenario checks, without its title or where its steps were recorded.
@@ -143,7 +150,9 @@ export async function buildCoverageMatrix({ graph, metrics, request }: Store, no
     coverage: requirements.length ? requirements.filter(({ unverified }) => !unverified).length / requirements.length : null,
     requirements,
     scenarios: [
-      ...Array.from(heads, ([key, { version, plan }]) => ({ key, title: plan.title, version, status: statuses.get(key) })),
+      ...Array.from(heads, ([key, { version, plan, scenario }]) => ({
+        key, title: (scenario?.payload ?? plan).title, version, status: statuses.get(key),
+      })),
       ...Array.from(deleted, key => ({ key, status: 'workflow missing' as const })),
     ],
     duplicates: findDuplicateScenarios(heads.values()),

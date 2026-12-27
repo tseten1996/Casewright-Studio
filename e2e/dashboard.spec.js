@@ -329,7 +329,7 @@ const chartNames = {
   Activity: ['Proposals by decision', 'Retained verdicts'],
   Runs: ['Daily runs in UTC', 'Top failure causes'],
 };
-for (const width of [1440, 390, 375]) for (const theme of themes) {
+for (const width of [1440, 390, 375, 320]) for (const theme of themes) {
   test(`seeded dashboard is accessible and full-bleed at ${width}px in the ${theme} theme`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await saveTheme(page, theme);
@@ -357,6 +357,24 @@ for (const width of [1440, 390, 375]) for (const theme of themes) {
       expect(new Set(cards.map(card => card.radius)), name).toEqual(new Set(['0px']));
       expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBe(width);
       expect((await new AxeBuilder({ page }).analyze()).violations.map(v => v.id), name).toEqual([]);
+    }
+  });
+}
+
+for (const theme of themes) {
+  test(`arrow keys keep each focused tab on screen at 320px in the ${theme} theme`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await saveTheme(page, theme);
+    await openSeeded(page, 'Evals');
+    for (const name of tabs) {
+      const tab = page.getByRole('tab', { name, selected: true });
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveCSS('outline-style', 'solid');
+      const { left, right } = await tab.evaluate(element => element.getBoundingClientRect().toJSON());
+      // Leave room for the outline.
+      expect(left, name).toBeGreaterThanOrEqual(4);
+      expect(right, name).toBeLessThanOrEqual(316);
+      await page.keyboard.press('ArrowRight');
     }
   });
 }
