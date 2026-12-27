@@ -230,6 +230,95 @@ test('applies the sensitive query parameter policy to URLs in text', async () =>
     'Open https://example.org/search?page=2&key=[REDACTED]&sort=name#top now');
 });
 
+test('applies the query parameter policy to encoded names and separators', async () => {
+  const base = 'https://example.org/search?page=2';
+  const urls = [
+    `${base}&k%65y=qwertyuiop`,
+    'https://example.org/search?%61piKey=qwertyuiop&page=2',
+    `${base}%26k%65y%3Dqwertyuiop`,
+    'https://example.org/go?next=%2Fa%3Fk%2565y%3Dqwertyuiop',
+    // The value holds an encoded separator, so the rest of it must go as well.
+    `${base}&k%65y=ab%26qwertyuiop`,
+  ];
+  for (const url of urls) {
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Open ${url} now` }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ url, content: [{ type: 'text', text: url }] }, /qwertyu/);
+  }
+  const texts = [
+    `Result: {"link":"${base}\\u0026key\\u003dqwertyuiop"}`,
+    `Result: {"link":"${base}\\u0026key\\u003dab%26qwertyuiop"}`,
+    `Result: {"link":"${base}\\u0026k\\u0065y=qwertyuiop"}`,
+    `Result: {"link":"${base}\\\\u0026k%65y\\\\u003dqwertyuiop"}`,
+    `Open ${base}&#38;key&#x3d;qwertyuiop now`,
+    `Open ${base}&amp;k%65y=qwertyuiop now`,
+  ];
+  for (const text of texts) {
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ url: text }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, ['ke']);
+  }
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => `Open ${base}&k%65y=ab%26qwertyuiop&s%6Frt=a%26b#top now`);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    `Open ${base}&k%65y=[REDACTED]&s%6Frt=a%26b#top now`);
+});
+
+test('keeps a credential name tied to its value in JSON inside prose', async () => {
+  const pairs = [
+    '{"name":"apiKey","value":"qwertyuiop"}',
+    '{"value":"qwertyuiop","name":"apiKey"}',
+    '{"key":"apiKey","value":"qwertyuiop"}',
+    '{"name":"Authorization","value":"qwertyuiop"}',
+    '{"headers":[{"name":"Set-Cookie","value":"qwertyuiop"}]}',
+    '{ "Name": "x-api-key", "Value": "ab\\"qwertyuiop" }',
+    '{"name":"api\\u004bey","value":"ab\\"qwertyuiop"}',
+    '{"name":"apiKey","value":{"nested":["qwertyuiop"]}}',
+    '{"apiKey":{"nested":["qwertyuiop"]}}',
+    '{"credentials":{"user":"qwertyuiop"}}',
+    "{'name': 'apiKey', 'value': 'qwertyuiop'}",
+    '{name: apiKey, value: qwertyuiop}',
+    JSON.stringify({ text: '{"name":"apiKey","value":"ab\\"qwertyuiop"}' }),
+  ];
+  const texts = pairs.flatMap(pair => [
+    pair, `Result: ${pair}`, `Use {id} or [1], don't stop: ${pair} and {"ok":true}`,
+    `Result: ${JSON.stringify(pair).slice(1, -1)}`, `Open { then ${pair}`,
+  ]);
+  texts.push('Result: {"name":"apiKey","value":"qwertyuiop"', 'Result: [{"name":"apiKey","value":"qwertyuiop');
+  for (const text of texts) {
+    // Whole texts that are not JSON objects still go through the prose path.
+    for (const secrets of [[], ['api'], ['Auth', 'Key']])
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, secrets);
+  }
+  await assertScrubbedAndRejected({ key: 'apiKey', value: 'qwertyuiop' }, /qwertyu/);
+  await assertScrubbedAndRejected({ 'password?': 'qwertyuiop' }, /qwertyu/);
+
+  // This is how the leak looked on disk.
+  for (const response of ['Result: {"name":"[REDACTED]Key","value":"qwertyuiop"}', { name: '[REDACTED]Key', value: 'qwertyuiop' }]) {
+    const entries = [{ kind: 'tool', name: 'read', request: {}, response }];
+    for (const secrets of [[], ['api']])
+      assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries }, { secrets }), /unscrubbed data/);
+  }
+});
+
+test('keeps ordinary JSON and encoded URLs inside prose unchanged', async () => {
+  const texts = [
+    'Result: {"name":"color","value":"blue","usage":{"totalTokens":12}} [1] {id}',
+    'Result: {"name":"apiKey","type":"string","required":true}',
+    'Open https://example.org/?q=a%26b&s%6Frt=name\\u0026page\\u003d2 or C:\\temp\\new, 100% done',
+  ];
+  for (const text of texts) {
+    const recorder = recordCassette();
+    await recorder.call('tool', 'read', {}, async () => text);
+    assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline), text);
+  }
+  const recorder = recordCassette({ secrets: ['api'] });
+  await recorder.call('tool', 'read', {}, async () => 'Result: {"name":"apiKey","value":"qwertyuiop","count":2}');
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    'Result: {"name":"[REDACTED]Key","value":"[REDACTED]","count":2}');
+});
+
 test('scrubbed JSON text stays valid and keeps its ordinary values', async () => {
   const recorder = recordCassette();
   await recorder.call('tool', 'read', {}, async () => '{"apiKey":"abcdefgqwertyu","token":null,"totalTokens":12,"count":2}');
