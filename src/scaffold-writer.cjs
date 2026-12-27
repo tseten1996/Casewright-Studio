@@ -232,11 +232,23 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
   const temp = `.casewright-${randomUUID()}.tmp`, inner = randomUUID();
   const staged = { path: [temp, inner], root: undefined, created: [] };
   const saved = { path: [name], root: undefined, created: [] };
+  const paths = [[name], [temp], [temp, inner]];
   let holder, status = 0;
   const checkParent = () => {
     climbBack(parent, directory);
     process.chdir('.'); // Node caches the current path, which is stale if the parent moved.
     if (realpathSync('.') !== directory || !same(entry(directory), parent)) refuse(3);
+  };
+  const removeStaged = () => {
+    try {
+      climbBack(parent, directory);
+      const { root, created } = staged;
+      staged.root = undefined; // Tried once only: the disk can give a removed folder's identity to someone else's.
+      if (root && root !== saved.root) removeScaffold(paths, { root, created });
+      if (present(temp, holder)) rmdirSync(temp); // Fails if someone else's files are inside.
+    } catch {
+      // The parent was lost or the temporary folder holds someone else's files, so leave the rest.
+    }
   };
   try {
     if (String(parent.dev) !== dev || String(parent.ino) !== ino) refuse(3);
@@ -259,20 +271,21 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
       checkParent();
       verify(staged); // Someone who changed the staged copy may have reached the new folder too.
     }
+    // Cleanup takes time in which the destination can change, so the last checks follow it and nothing comes after them.
+    removeStaged();
+    checkParent();
     verify(saved);
     checkParent();
     if (!same(entry(join(directory, name)), saved.root)) refuse(3);
   } catch (error) {
     status = error.status ?? 1;
-  }
-  try {
-    climbBack(parent, directory);
-    const paths = [[name], [temp], [temp, inner]];
-    if (status && saved.root) removeScaffold(paths, saved);
-    if (staged.root && staged.root !== saved.root) removeScaffold(paths, staged);
-    if (present(temp, holder)) rmdirSync(temp); // Fails if someone else's files are inside.
-  } catch {
-    // The parent was lost or the temporary folder holds someone else's files, so leave the rest.
+    try {
+      climbBack(parent, directory);
+      if (saved.root) removeScaffold(paths, saved);
+    } catch {
+      // The parent was lost, so leave the rest.
+    }
+    removeStaged();
   }
   process.exit(status);
 });

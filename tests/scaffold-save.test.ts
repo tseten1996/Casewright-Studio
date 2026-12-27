@@ -582,3 +582,72 @@ test('a filled folder that takes the destination straight after the writer creat
   assert.equal(readFileSync(join(target.path, 'theirs.txt'), 'utf8'), 'keep');
   assert.deepEqual(readdirSync(join(parent, 'original')), []);
 });
+
+// The staged copy is removed after publication, which leaves time to change the destination before the writer reports success.
+const cleanupSteps: [string, string, boolean][] = [
+  ['starts', "['unlinkSync', 'rmdirSync']", false], ['removes the temporary folder', "['rmdirSync']", true],
+];
+for (const [step, calls, last] of cleanupSteps) {
+  /** Runs a change once, straight before a removal that follows publication, and records that it ran. */
+  const duringCleanup = (change: string) => `
+    let done = false;
+    for (const call of ${calls}) {
+      const remove = fs[call];
+      fs[call] = name => {
+        if (!done && fs.existsSync(path) && (!${last} || name.endsWith('.tmp'))) {
+          done = true;
+          ${change}
+          fs.writeFileSync(directory + '/../ran', '');
+        }
+        remove(name);
+      };
+    }`;
+  const assertScaffold = (folder: string) => {
+    assert.deepEqual(listFiles(folder), files.map(({ path }) => join(folder, path)).sort());
+    for (const { path, content } of files) assert.equal(readFileSync(join(folder, path), 'utf8'), content, path);
+  };
+
+  test(`a destination moved away when cleanup ${step} is never reported as saved and the moved folder stays`, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, duringCleanup("fs.renameSync(path, directory + '/../aside');")), 3);
+    assert.ok(readdirSync(root).includes('ran'));
+    assertUntouched(parent);
+    assertScaffold(join(root, 'aside'));
+  });
+
+  test(`a destination replaced when cleanup ${step} is never reported as saved and both folders stay`, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, duringCleanup(`
+      fs.renameSync(path, directory + '/../aside');
+      fs.mkdirSync(path);
+      fs.writeFileSync(path + '/theirs.txt', 'keep');`)), 3);
+    assert.ok(readdirSync(root).includes('ran'));
+    assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt']);
+    assert.deepEqual(listFiles(target.path), [join(target.path, 'theirs.txt')]);
+    assert.equal(readFileSync(join(target.path, 'theirs.txt'), 'utf8'), 'keep');
+    assertScaffold(join(root, 'aside'));
+  });
+
+  test(`a file edited in the destination when cleanup ${step} is never reported as saved and the edit stays`, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, duringCleanup("fs.writeFileSync(path + '/package.json', 'edited');")), 3);
+    assert.ok(readdirSync(root).includes('ran'));
+    assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt']);
+    assert.deepEqual(listFiles(target.path), [join(target.path, 'package.json')]);
+    assert.equal(readFileSync(join(target.path, 'package.json'), 'utf8'), 'edited');
+  });
+
+  test(`a parent replaced when cleanup ${step} is refused and the original is cleaned`, { skip: windows && 'Windows cannot move a folder that a process works in' }, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, duringCleanup(`
+      fs.renameSync(directory, directory + '-original');
+      fs.mkdirSync(directory);`)), 3);
+    assert.ok(readdirSync(root).includes('ran'));
+    assert.deepEqual(readdirSync(parent), []);
+    assertUntouched(parent + '-original');
+  });
+}
