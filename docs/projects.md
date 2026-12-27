@@ -44,7 +44,14 @@ A path such as `/items` matches start URLs and page URL checks with that path on
 
 Each result lists the workflow's source, ID, version and matching step numbers. It also counts recorded failures at those steps, grouped by run kind, cause and failed step. Studio reads the counts from its run history, which keeps the latest 2,000 runs of any plan. Workflows with identical plans share the same failures. A failure recorded without a step number is not counted. If the saved workflow has a linked GitHub issue, the result includes only its repository and number.
 
-The graph is derived from saved workflows and safe to lose. Studio updates it when the database opens and after each project save, restore or deletion and each knowledge save. If an update fails, the save still succeeds and the next successful update repairs the graph. Until then a new workflow can be missing from results. Studio validates every current workflow again before returning it, and leaves out any that contain invalid or sensitive data. The graph never stores step values, notes, page text, titles or issue details.
+The graph is derived from saved workflows and safe to lose. Studio updates it when the database opens and after each project save, restore or deletion and each knowledge save. If an update fails, the save still succeeds and the next successful update repairs the graph. Until then a new workflow can be missing from results. Studio validates every current workflow again before returning it, and leaves out any that contain invalid or sensitive data. These two tables never store step values, notes, page text, titles or issue details.
+
+Two more tables can hold what an application is made of. Nothing in Studio fills them yet, and there is no screen or MCP tool for them.
+
+- `graph_nodes` keeps one row per entity and source, with its version. An entity is a `file`, `symbol`, `route`, `api_endpoint`, `db_table`, `agent`, `mcp_tool`, `requirement` or `scenario`.
+- `graph_edges` keeps one row per dependency and source, with its version and whether it is `verified` or `inferred`. An edge points from the dependent to what it depends on.
+
+The source names what reported the row, and the version is that source's scan number. Code inside Studio can ask what depends on an entity through any number of steps, and can follow only one source or one confidence. A result is verified only when verified edges alone reach it. After a scan, Studio code can remove the source's rows from earlier scans. An entity stays while any edge uses it. Rows that may contain a secret are rejected. Workflow graph updates do not change these tables.
 
 ## Read memory from an MCP client
 

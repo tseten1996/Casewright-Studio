@@ -35,9 +35,32 @@ export interface GraphReader {
   impact(query: { route: string } | { locator: PlanLocator }): Promise<WorkflowImpact[]>;
 }
 
-// The graph is derived from saved workflows, so any failed sync can be repeated.
+const entityKinds = [
+  'file', 'symbol', 'route', 'api_endpoint', 'db_table', 'agent', 'mcp_tool', 'requirement', 'scenario',
+] as const;
+export type GraphEntity = { kind: typeof entityKinds[number]; key: string };
+// The source names what reported a fact, and the version is that source's scan number.
+export type GraphProvenance = { source: string; version: number };
+export type GraphConfidence = 'verified' | 'inferred';
+export type GraphNode = GraphEntity & GraphProvenance;
+// An edge points from a dependent to what it depends on.
+export type GraphEdge = GraphProvenance & { from: GraphEntity; to: GraphEntity; confidence: GraphConfidence };
+// The filters limit which edges a query follows. Every other edge is ignored.
+export type DependentsQuery = GraphEntity & { source?: string; confidence?: GraphConfidence };
+// A dependent is verified when a path of only verified edges reaches it.
+export type GraphDependent = GraphEntity & { confidence: GraphConfidence };
+
 export interface GraphStore extends GraphReader {
+  // Workflow rows are derived from saved workflows, so any failed sync can be repeated.
   sync(): Promise<void>;
+  // Each batch is saved as a whole or not at all. Both ends of an edge must already be nodes.
+  upsertNodes(nodes: GraphNode[]): Promise<void>;
+  upsertEdges(edges: GraphEdge[]): Promise<void>;
+  // Everything that depends on the entity, directly or through other entities.
+  queryDependents(query: DependentsQuery): Promise<GraphDependent[]>;
+  dependentScenarios(query: DependentsQuery): Promise<GraphDependent[]>;
+  // Remove the source's rows from scans before this version. A node stays while any edge uses it.
+  pruneStaleSource(scan: GraphProvenance): Promise<void>;
 }
 
 // Reuse the saved-workflow rules so memory never accepts data a workflow would reject.
@@ -85,6 +108,23 @@ export const repairQuery = z.strictObject({ route, before: locator });
 export const impactQuery = z.strictObject({
   route: z.unknown().transform(routeOrPath).optional(), locator: locator.optional(),
 }).refine(query => (query.route === undefined) !== (query.locator === undefined), 'Send a route or a locator.');
+
+// SQLite replaces malformed Unicode, so two different names could share a row.
+const entityText = z.string().min(1).max(2000).refine(value => value.isWellFormed(), 'Use valid Unicode text.').superRefine((value, context) => {
+  try {
+    checkSecret('Graph entry', value);
+  } catch (error) {
+    context.addIssue({ code: 'custom', message: error.message });
+  }
+});
+const graphEntity = z.strictObject({ kind: z.enum(entityKinds), key: entityText });
+export const provenance = z.strictObject({ source: entityText, version: z.int().positive() });
+const confidence = z.enum(['verified', 'inferred']);
+
+export const nodesInput = z.array(graphEntity.extend(provenance.shape));
+export const edgesInput = z.array(provenance.extend({ from: graphEntity, to: graphEntity, confidence }));
+export const dependentsQuery = graphEntity.extend({ source: entityText.optional(), confidence: confidence.optional() });
+export const graphDependent = graphEntity.extend({ confidence });
 
 function safeRepo(repo: string): boolean {
   try {
