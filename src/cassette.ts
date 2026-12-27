@@ -1,10 +1,18 @@
 import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import { scrubHar, type ScrubOptions } from './scrubber.js';
 import { configuredSecrets, sensitiveSegment } from './sensitive.js';
 
-export type CassetteEntry = { kind: 'llm' | 'tool'; name: string; request: unknown } &
-  ({ response: unknown } | { error: string });
-export type Cassette = { format: 'casewright-cassette/v1'; entries: CassetteEntry[] };
+const call = { kind: z.enum(['llm', 'tool']), name: z.string().min(1), request: z.json() };
+const cassetteSchema = z.strictObject({
+  format: z.literal('casewright-cassette/v1'),
+  entries: z.array(z.union([
+    z.strictObject({ ...call, response: z.json() }),
+    z.strictObject({ ...call, error: z.string() }),
+  ])),
+});
+export type Cassette = z.infer<typeof cassetteSchema>;
+export type CassetteEntry = Cassette['entries'][number];
 
 // Recording and replay share this middleware, so callers wrap each LLM turn or tool call once.
 export interface CassetteSession {
@@ -51,6 +59,21 @@ function scrub<T>(input: T, { secrets = [] }: ScrubOptions) {
   return { value: value as T, reviewRequired };
 }
 
+// Cassette files are untrusted. Refuse one that was edited by hand to hold private data.
+export function validateCassette(input: unknown, options: ScrubOptions = {}): Cassette {
+  let cassette: Cassette;
+  try {
+    cassette = cassetteSchema.parse(JSON.parse(JSON.stringify(input)));
+  } catch {
+    throw new Error('Invalid cassette.');
+  }
+  for (const { kind, ...fields } of cassette.entries) {
+    if (Object.values(fields).some(value => !isDeepStrictEqual(scrub(value, options).value, value)))
+      throw new Error('Cassette contains unscrubbed data. Record it again.');
+  }
+  return cassette;
+}
+
 export function recordCassette(options: ScrubOptions = {}): CassetteSession & { cassette(): Cassette; reviewRequired(): boolean } {
   const entries: Array<Partial<CassetteEntry>> = [];
   let reviewRequired = false;
@@ -85,8 +108,8 @@ export function recordCassette(options: ScrubOptions = {}): CassetteSession & { 
   };
 }
 
-export function replayCassette(input: Cassette, options: ScrubOptions = {}): CassetteSession & { finish(): void } {
-  const { entries } = structuredClone(input);
+export function replayCassette(input: unknown, options: ScrubOptions = {}): CassetteSession & { finish(): void } {
+  const { entries } = validateCassette(input, options);
   let played = 0;
   let mismatch: Error | undefined;
   return {

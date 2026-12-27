@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { recordCassette, replayCassette } from '../src/cassette.js';
+import { recordCassette, replayCassette, validateCassette } from '../src/cassette.js';
 
 const offline = async (): Promise<never> => { throw new Error('Replay must not call the live tool.'); };
 
@@ -125,4 +125,33 @@ test('flags recorded media for review because it cannot be scrubbed', async () =
   assert.equal(recorder.reviewRequired(), false);
   await recorder.call('tool', 'screenshot', {}, async () => ({ type: 'image', mimeType: 'image/png', data: 'AAAA' }));
   assert.equal(recorder.reviewRequired(), true);
+});
+
+test('validation accepts a recorded cassette and rejects malformed ones', async () => {
+  const cassette = await recordSession();
+  assert.deepEqual(validateCassette(JSON.parse(JSON.stringify(cassette))), cassette);
+
+  const entry = { kind: 'tool', name: 'ping', request: {}, response: null };
+  const { response, ...unanswered } = entry;
+  const format = 'casewright-cassette/v1';
+  let deep: unknown = null;
+  for (let i = 0; i < 20000; i++) deep = [deep];
+  const invalid = [
+    null, [], '{}', { entries: [] }, { format: 'casewright-cassette/v2', entries: [] }, { format, entries: {} },
+    { format, entries: [], extra: true }, { format, entries: [unanswered] },
+    { format, entries: [{ ...entry, error: 'Both' }] }, { format, entries: [{ ...unanswered, error: 1 }] },
+    { format, entries: [{ ...entry, kind: 'http' }] }, { format, entries: [{ ...entry, name: '' }] },
+    { format, entries: [{ ...entry, extra: true }] }, { format, entries: [{ ...entry, response: deep }] },
+  ];
+  for (const input of invalid) {
+    assert.throws(() => validateCassette(input), { message: 'Invalid cassette.' });
+    assert.throws(() => replayCassette(input), { message: 'Invalid cassette.' });
+  }
+});
+
+test('validation rejects a cassette that still holds private data', () => {
+  for (const response of ['jane.doe@example.com', { apiKey: 'short' }, 'Bearer synthetic.token.123']) {
+    const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
+    assert.throws(() => validateCassette(input), { message: 'Cassette contains unscrubbed data. Record it again.' });
+  }
 });
