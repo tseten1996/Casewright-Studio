@@ -115,6 +115,32 @@ test('cancelling the pool aborts every active worker and starts nothing else', a
   assert.equal(started.length, 2);
 });
 
+test('a job stopped while its folder and runner are being set up never reaches the runner', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let started = 0;
+  const run = async () => ({ passed: true, evidence: { usage: { costUsd: ++started } } });
+  const options = await poolOptions(t, run, 1);
+
+  const early = new AbortController();
+  const cancelled = runParallelJobs([job('early')], { ...options, signal: early.signal });
+  queueMicrotask(() => early.abort());
+
+  const late = new AbortController();
+  const stopLate = (stop: () => void) => () => {
+    stop();
+    return registryWith(run);
+  };
+  const batches = await Promise.all([
+    cancelled,
+    runParallelJobs([job('late')], { ...options, signal: late.signal, registryFor: stopLate(() => late.abort()) }),
+    runParallelJobs([job('expired', { timeoutMs: 1000 })], { ...options, registryFor: stopLate(() => t.mock.timers.tick(1000)) }),
+  ]);
+  assert.equal(started, 0);
+  assert.deepEqual(batches.map(({ results: [{ run }] }) => [run.verdict, run.cause]),
+    [['cancelled', undefined], ['cancelled', undefined], ['failed', 'timed out']]);
+  for (const { totals } of batches) assert.deepEqual([totals.costUsd, totals.unmetered], [0, 0]);
+});
+
 test('one job can be cancelled without stopping the others', async t => {
   const started: string[] = [];
   const finish = Promise.withResolvers<void>();
@@ -243,6 +269,9 @@ test('each job writes to its own folder, named after its ID', async t => {
   const again = await runParallelJobs([job('a')], { ...options, registryFor });
   assert.equal(again.results[0].run.cause, 'runner error');
   assert.match(again.results[0].run.message, /^Could not create a new artifact folder/);
+  assert.equal(again.results[0].run.verdict, 'failed');
+  // No runner started, so the cost is known to be zero.
+  assert.deepEqual([again.results[0].costUsd, again.totals.unmetered], [0, 0]);
   assert.equal(await readFile(join(options.artifactRoot, 'job-a', 'log.txt'), 'utf8'), 'Check a');
 });
 

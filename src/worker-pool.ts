@@ -135,13 +135,17 @@ export class WorkerPool {
     const artifactDir = join(this.options.artifactRoot, 'job-' + id);
     let started = false;
     let running: Promise<ScenarioRunOutcome> | undefined;
+    const dispatch = async (scenario: Scenario, context: ScenarioRunContext) => {
+      const runner = await this.prepare(scenario.kind, artifactDir);
+      // The job can be cancelled or expire during setup, and a runner may only listen for later aborts.
+      context.signal.throwIfAborted();
+      started = true;
+      return runner.run(scenario, context);
+    };
     const registry = new RunnerRegistry();
     registry.register({
       kind: scenario.kind,
-      run: (scenario, context) => {
-        started = true;
-        return running = this.invoke(scenario, artifactDir, context).finally(() => { running = undefined; });
-      },
+      run: (scenario, context) => running = dispatch(scenario, context).finally(() => { running = undefined; }),
     });
     try {
       const run = await runScenario(scenario, { registry, approvedDigest, timeoutMs, signal });
@@ -154,7 +158,7 @@ export class WorkerPool {
     }
   }
 
-  private async invoke(scenario: Scenario, artifactDir: string, context: ScenarioRunContext) {
+  private async prepare(kind: Scenario['kind'], artifactDir: string) {
     try {
       await mkdir(this.options.artifactRoot, { recursive: true, mode: 0o700 });
       await mkdir(artifactDir, { mode: 0o700 });
@@ -162,7 +166,7 @@ export class WorkerPool {
       // The original message contains a local path.
       throw new Error('Could not create a new artifact folder for this job. It may exist from an earlier run.');
     }
-    return this.options.registryFor(artifactDir).get(scenario.kind).run(scenario, context);
+    return this.options.registryFor(artifactDir).get(kind);
   }
 }
 
