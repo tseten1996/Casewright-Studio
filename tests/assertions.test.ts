@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { z } from 'zod';
+import { evaluateAssertions } from '../src/assertions.js';
+
+const payload = {
+  status: 200,
+  latency: { p95: 240 },
+  message: 'Order 7 saved',
+  orders: [{ id: 1, state: 'open' }, { id: 2, state: 'closed' }],
+  'a/b~c': null,
+};
+
+function run(assertion: unknown, input: unknown = payload) {
+  const [result] = evaluateAssertions(input, [assertion]);
+  return result;
+}
+
+test('every check passes with an empty diff when the payload satisfies it', () => {
+  const assertions = [
+    { check: 'equals', path: '/orders/0', value: { state: 'open', id: 1 } },
+    { check: 'equals', path: '/a~1b~0c', value: null },
+    { check: 'schema', path: '', schema: { type: 'object', properties: { status: { type: 'integer' } }, required: ['status'] } },
+    { check: 'threshold', path: '/latency/p95', op: '<=', value: 240 },
+    { check: 'matches', path: '/message', pattern: '^order \\d+', flags: 'i' },
+    { check: 'oneOf', path: '/status', values: [200, 201] },
+  ];
+  assert.deepEqual(evaluateAssertions(payload, assertions),
+    assertions.map(({ check, path }) => ({ check, path, passed: true, diff: [] })));
+});
+
+test('equality reports each difference by its own path', () => {
+  assert.deepEqual(run({ check: 'equals', path: '/orders', value: [{ id: 1, state: 'closed' }, { id: 2, total: 5 }] }), {
+    check: 'equals', path: '/orders', passed: false, diff: [
+      { path: '/orders/0/state', expected: '"closed"', actual: '"open"' },
+      { path: '/orders/1/total', expected: '5', actual: 'missing' },
+      { path: '/orders/1/state', expected: 'missing', actual: '"closed"' },
+    ],
+  });
+  assert.deepEqual(run({ check: 'equals', path: '/status', value: '200' }).diff,
+    [{ path: '/status', expected: '"200"', actual: '200' }]);
+  assert.equal(run({ check: 'equals', path: '', value: {} }, []).passed, false);
+});
+
+test('thresholds compare numbers only', () => {
+  for (const [op, value, passed] of [
+    ['<', 240, false], ['<=', 240, true], ['>', 240, false], ['>=', 240, true], ['<', 241, true], ['>', 239, true],
+  ]) assert.equal(run({ check: 'threshold', path: '/latency/p95', op, value }).passed, passed);
+  assert.deepEqual(run({ check: 'threshold', path: '/latency/p95', op: '<=', value: 200 }).diff,
+    [{ path: '/latency/p95', expected: '<= 200', actual: '240' }]);
+  for (const p95 of ['100', null, NaN, [100]])
+    assert.equal(run({ check: 'threshold', path: '/p95', op: '<=', value: 200 }, { p95 }).passed, false);
+});
+
+test('regex and set checks explain what they expected', () => {
+  assert.deepEqual(run({ check: 'matches', path: '/message', pattern: '^Saved', flags: 'i' }).diff,
+    [{ path: '/message', expected: 'match for /^Saved/i', actual: '"Order 7 saved"' }]);
+  assert.equal(run({ check: 'matches', path: '/status', pattern: '200' }).passed, false);
+  assert.deepEqual(run({ check: 'oneOf', path: '/status', values: [201, '200'] }).diff,
+    [{ path: '/status', expected: 'one of [201,"200"]', actual: '200' }]);
+});
+
+test('schema checks list each violation, and accept schemas that Zod exports', () => {
+  const order = z.strictObject({ id: z.int(), state: z.enum(['open', 'held']), note: z.string().min(2).optional() });
+  const result = run({ check: 'schema', path: '/orders', schema: z.toJSONSchema(z.array(order)) });
+  assert.equal(result.passed, false);
+  assert.deepEqual(result.diff.map(({ path, actual }) => [path, actual]), [['/orders/1/state', '"closed"']]);
+  assert.match(result.diff[0].expected, /open.*held/);
+  const extra = run({ check: 'schema', path: '/orders/0', schema: z.toJSONSchema(z.strictObject({ id: z.int() })) });
+  assert.deepEqual(extra.diff.map(item => item.path), ['/orders/0']);
+});
+
+test('a required property must be present even when any value is allowed', () => {
+  const schema = { type: 'object', properties: { total: {} }, required: ['total'] };
+  assert.equal(run({ check: 'schema', path: '', schema }, {}).passed, false);
+  assert.equal(run({ check: 'schema', path: '', schema }, { total: null }).passed, true);
+});
+
+test('missing and inherited values fail every check', () => {
+  const checks = [
+    { check: 'equals', value: null }, { check: 'schema', schema: {} }, { check: 'threshold', op: '>=', value: 0 },
+    { check: 'matches', pattern: '' }, { check: 'oneOf', values: [null] },
+  ];
+  for (const path of ['/absent', '/constructor', '/orders/length', '/orders/2', '/orders/00', '/status/x', '/message/0']) {
+    for (const check of checks) {
+      const result = run({ ...check, path });
+      assert.equal(result.passed, false, path + check.check);
+      assert.deepEqual(result.diff.map(({ path, actual }) => ({ path, actual })), [{ path, actual: 'missing' }]);
+    }
+  }
+});
+
+test('diffs stay bounded for large payloads', () => {
+  const many = run({ check: 'equals', path: '', value: [] }, Array(500).fill('x'.repeat(5000)));
+  assert.equal(many.diff.length, 20);
+  assert.ok(many.diff.every(item => item.actual.length <= 200));
+});
+
+test('a pathological pattern fails instead of hanging the process', { timeout: 20_000 }, () => {
+  const text = 'a'.repeat(60) + '!';
+  for (const assertion of [
+    { check: 'matches', path: '', pattern: '^(a+)+$' },
+    { check: 'schema', path: '', schema: { type: 'string', pattern: '^(a+)+$' } },
+  ]) {
+    const result = run(assertion, text);
+    assert.equal(result.passed, false);
+    assert.match(result.diff[0].actual, /timed out/);
+  }
+});
+
+test('invalid assertions are rejected without echoing them', () => {
+  const schema = (value: unknown) => ({ check: 'schema', path: '', schema: value });
+  for (const assertion of [
+    null, { check: 'synthetic-check', path: '' }, { check: 'equals', path: '' },
+    { check: 'equals', path: 'status', value: 1 }, { check: 'equals', path: '/a~2', value: 1 },
+    { check: 'equals', path: '', value: 1, extra: 'synthetic-extra' },
+    { check: 'threshold', path: '', op: '==', value: 1 }, { check: 'threshold', path: '', op: '<', value: Infinity },
+    { check: 'matches', path: '', pattern: '(' }, { check: 'matches', path: '', pattern: 'a', flags: 'g' },
+    { check: 'oneOf', path: '', values: [] },
+    // Zod would accept these schemas and silently skip the constraint.
+    schema({ required: ['synthetic-key'] }), schema({ type: 'object', required: ['synthetic-key'] }),
+    schema({ type: 'array', minItems: 2 }), schema({ type: 'string', format: 'synthetic-format' }),
+    schema({ type: 'number', minimum: '5' }), schema({ type: 'string', enum: [1] }),
+    schema({ type: 'object', properties: { a: { dependentRequired: {} } } }), schema({ const: { a: 1 } }),
+    schema({ type: 'string', default: 'x' }), schema({ type: 'string', pattern: '(' }),
+    schema({ type: 'object', properties: JSON.parse('{"__proto__":{"type":"string"}}') }),
+  ]) assert.throws(() => evaluateAssertions({}, [assertion]), /^Error: Assertions must use a supported check and valid JSON values\.$/);
+  assert.throws(() => evaluateAssertions({}, Array(101).fill({ check: 'equals', path: '', value: 1 })), /Assertions must/);
+});
+
+test('assertions cannot carry secrets, but may name sensitive fields', () => {
+  for (const value of ['Bearer abcdefgh12345678', { note: 'password=hunter2secret' }])
+    assert.throws(() => evaluateAssertions({}, [{ check: 'equals', path: '', value }]), /^Error: Assertions contain a possible secret/);
+  assert.equal(run({ check: 'schema', path: '', schema: { type: 'object', properties: { token: { type: 'null' } } } }, {}).passed, true);
+});
+
+test('payloads that are not JSON data are rejected', () => {
+  const cyclic: any = {};
+  cyclic.self = cyclic;
+  for (const input of [undefined, cyclic, { count: 1n }])
+    assert.throws(() => evaluateAssertions(input, []), /^Error: The payload must be JSON data\.$/);
+});
