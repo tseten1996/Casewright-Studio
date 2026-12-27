@@ -12,7 +12,7 @@ Studio also maps an agentic application as a [blueprint](docs/blueprint.md) of c
 
 Studio opens in Dark IDE. Choose **Light theme** in the bar to switch to Crisp Daylight. Studio and Dashboard remember the choice in the same browser and origin.
 
-[Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test.
+[Take the screenshot tour](docs/tour.md) to see how to start, edit, approve, export, run and revisit a test, and how to map an agentic application.
 
 [See the whole workflow](docs/workflow.md) from draft through evaluation, repair and proof.
 

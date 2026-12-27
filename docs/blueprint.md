@@ -18,6 +18,8 @@ Choose **Blueprint** in the sidebar. The open test keeps its steps, undo history
 
 **Save draft** downloads a valid blueprint as JSON, with or without findings. Neither file contains approval state, so a reopened file always starts as a draft. Studio does not keep blueprints between page loads. It warns before unsaved edits are replaced or the page closes.
 
+![Mapping for the driver form assistant: three components, each with its agents, tools, skills, guardrails and seams](screenshots/blueprint-mapping.png)
+
 ## Starting points
 
 Both options replace the open blueprint, clear its approval and open an unapproved draft. If a request fails, the open blueprint and its approval stay as they were.
@@ -132,6 +134,8 @@ tests/protocol.test.mjs
 | Behavior tests | **To implement** | One for each seam. A generated check cannot show that the behavior exists |
 
 A pass covers the generated contracts only. It does not mean that a handler, a behavior or the finished application works.
+
+![Two contract checks passed, one protocol check not run and five behavior tests to implement](screenshots/scaffold-checks.png)
 
 - **Staging.** Studio writes the generated files and one fixed worker to a private temporary folder, and removes the folder after a pass, failure, cancellation or timeout.
 - **Process.** The worker is a separate Node process started without a shell. It receives none of Studio's environment variables, except `SystemRoot` on Windows. It is stopped after 15 seconds.
