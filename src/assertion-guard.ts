@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { diffArrays } from 'diff';
 import ts from 'typescript';
-import { validateAssertions, type ScenarioAssertion } from './assertions.js';
+import { copyJson, validateAssertions, type ScenarioAssertion } from './assertions.js';
 import { isAssertion, validatePlan, type Plan, type Step } from './plan.js';
 import { validateScenario, type Scenario } from './scenario.js';
 import { sensitiveWorkflowValue } from './sensitive.js';
@@ -237,7 +237,7 @@ export type GuardedScenario = Scenario & { assertions?: ScenarioAssertion[] };
 // The scenario envelope has no assertions field, so check the two parts separately.
 function checkedScenario(input: unknown) {
   try {
-    const { assertions = [], ...scenario } = JSON.parse(JSON.stringify(input));
+    const { assertions = [], ...scenario } = copyJson(input) as Record<string, unknown>;
     return { scenario: validateScenario(scenario), assertions: validateAssertions(assertions) };
   } catch {
     throw new Error('Invalid scenario');
@@ -279,12 +279,19 @@ function changeSeverity(before: ScenarioAssertion, after: ScenarioAssertion) {
   return limitSeverity(before.op, before.value, after.value);
 }
 
+// Lower ranks are stricter. Only limits on the same path and operator are ever compared.
+function limitRank(assertion: ScenarioAssertion) {
+  if (assertion.check !== 'threshold') return 0;
+  return assertion.op.startsWith('<') ? assertion.value : -assertion.value;
+}
+
 function compareAssertions(before: ScenarioAssertion[], after: ScenarioAssertion[], rows: GuardRow[], findings: GuardFinding[]) {
   const removed = new Map(before.entries());
   const added = new Map(after.entries());
 
-  function pair(kind: 'same' | 'changed', matches: (left: ScenarioAssertion, right: ScenarioAssertion) => boolean) {
-    for (const [i, left] of removed) {
+  function pair(kind: 'same' | 'changed', matches: (left: ScenarioAssertion, right: ScenarioAssertion) => boolean,
+    baseline = [...removed]) {
+    for (const [i, left] of baseline) {
       const match = [...added].find(([, right]) => matches(left, right));
       if (!match) continue;
       const [j, right] = match;
@@ -297,8 +304,9 @@ function compareAssertions(before: ScenarioAssertion[], after: ScenarioAssertion
   }
   // Pair identical assertions first so reordering or inserting one cannot look like a change.
   pair('same', isDeepStrictEqual);
-  // Then tighter limits, so a neighbor on the same path cannot make one look weaker.
-  pair('changed', (left, right) => left.path === right.path && changeSeverity(left, right) === 'notice');
+  // Then tighter limits. The strictest baseline has the fewest valid matches, so it chooses first.
+  pair('changed', (left, right) => left.path === right.path && changeSeverity(left, right) === 'notice',
+    [...removed].sort(([, a], [, b]) => limitRank(a) - limitRank(b)));
   pair('changed', (left, right) => left.path === right.path);
 
   for (const [i, left] of removed) {

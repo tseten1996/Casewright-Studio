@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Script } from 'node:vm';
 import { z } from 'zod';
 import { checkSecrets } from './blueprint.js';
+import { sensitiveSegment } from './sensitive.js';
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
@@ -88,13 +89,59 @@ export type AssertionResult = {
   diff: AssertionDiff[];
 };
 
+// JSON.stringify would turn these values into null, so an invalid reading could equal an expected null.
+function rejectLossy(this: unknown, _key: string, value: unknown) {
+  if (Object(value) instanceof Number && !Number.isFinite(Number(value))) throw new Error('Unsupported number');
+  if (Array.isArray(this) && ['undefined', 'function', 'symbol'].includes(typeof value))
+    throw new Error('Unsupported array item');
+  return value;
+}
+
 // A plain copy, so accessors cannot return different values later.
-function copyJson(input: unknown): Json {
-  return JSON.parse(JSON.stringify(input), (key, value) => {
+export function copyJson(input: unknown): Json {
+  return JSON.parse(JSON.stringify(input, rejectLossy), (key, value) => {
     // Zod drops this key, which would hide a difference.
     if (key === '__proto__') throw new Error('Unsupported key');
+    // Zod reads inherited properties, so a missing "constructor" would count as present.
+    if (value && typeof value === 'object' && !Array.isArray(value)) Object.setPrototypeOf(value, null);
     return value;
   });
+}
+
+function segments(pointer: string) {
+  return pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'));
+}
+
+// Diffs quote expected values, so a sensitive field may only expect null, a boolean or empty text.
+function checkLiteral(value: Json, hidden: boolean) {
+  if (value !== null && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) checkLiteral(item, hidden || sensitiveSegment(key));
+  } else if (hidden && value !== '' && typeof value !== 'boolean' && value !== null)
+    throw new Error('Sensitive literal');
+}
+
+// Naming a sensitive property is fine. Stating its value is not.
+function checkSchemaLiterals(schema: Json, hidden: boolean) {
+  if (schema === null || typeof schema !== 'object') return;
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (['const', 'enum', 'pattern'].includes(keyword)) checkLiteral(value, hidden);
+    else if (keyword === 'properties') {
+      for (const [name, property] of Object.entries(value)) checkSchemaLiterals(property, hidden || sensitiveSegment(name));
+    } else if (['anyOf', 'oneOf'].includes(keyword)) Object.values(value).forEach(option => checkSchemaLiterals(option, hidden));
+    else if (['items', 'additionalProperties'].includes(keyword)) checkSchemaLiterals(value, hidden);
+  }
+}
+
+function checkLiterals(assertion: ScenarioAssertion) {
+  const hidden = segments(assertion.path).some(sensitiveSegment);
+  switch (assertion.check) {
+    case 'equals': return checkLiteral(assertion.value, hidden);
+    case 'oneOf': return checkLiteral(assertion.values, hidden);
+    case 'matches': return checkLiteral(assertion.pattern, hidden);
+    case 'schema': return checkSchemaLiterals(assertion.schema as Json, hidden);
+    // A limit is not a credential, and names such as totalTokens look sensitive.
+    case 'threshold':
+  }
 }
 
 export function validateAssertions(input: unknown): ScenarioAssertion[] {
@@ -111,6 +158,7 @@ export function validateAssertions(input: unknown): ScenarioAssertion[] {
       if (typeof value === 'string') checkSecrets(value);
       return value;
     });
+    assertions.forEach(checkLiterals);
   } catch {
     throw new Error('Assertions contain a possible secret or personal data. Use synthetic values.');
   }
@@ -133,9 +181,7 @@ function child(value: Json | undefined, key: string): Json | undefined {
 }
 
 function resolve(payload: Json, pointer: string) {
-  return pointer.split('/').slice(1)
-    .map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'))
-    .reduce<Json | undefined>(child, payload);
+  return segments(pointer).reduce<Json | undefined>(child, payload);
 }
 
 function differences(expected: Json | undefined, actual: Json | undefined, at: string, diff: AssertionDiff[] = []) {

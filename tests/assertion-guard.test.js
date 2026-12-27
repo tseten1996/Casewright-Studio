@@ -219,6 +219,24 @@ test('a stricter threshold and an added assertion are notices', () => {
   assert.equal(outcome(swapped, edited(load, draft => { draft.assertions[0].value = 100; })).weakening, true);
 });
 
+test('the order of limits on one path does not change the verdict', () => {
+  for (const [op, baseline, tighter, looser] of /** @type {[string, number[], number[], number[]][]} */ ([
+    ['<=', [200, 100], [50, 150], [150, 180]], ['>=', [10, 20], [30, 15], [12, 15]],
+  ])) {
+    const limits = values => ({ ...load, assertions: values.map(value => ({ check: 'threshold', path: '/p95', op, value })) });
+    for (const before of [baseline, baseline.toReversed()]) {
+      for (const after of [tighter, tighter.toReversed()]) {
+        const { findings, weakening } = guardScenario(limits(before), limits(after));
+        assert.equal(weakening, false);
+        const strictest = findings.find(f => before[f.baseline.index] === baseline.at(-1));
+        assert.equal(after[strictest.proposed.index], tighter[0]);
+      }
+      for (const after of [looser, looser.toReversed()])
+        assert.equal(guardScenario(limits(before), limits(after)).weakening, true);
+    }
+  }
+});
+
 test('expected results built into each scenario kind are guarded', () => {
   const scenario = (kind, payload) => ({ format, kind, payload: { title: 'Orders', ...payload } });
   const api = scenario('api', { url, method: 'GET', status: 200 });
@@ -268,7 +286,9 @@ test('scenario digests bind hidden values and invalid scenarios throw a fixed er
   const digest = value => guardScenario(load, edited(load, draft => { draft.assertions[0].value = value; })).digest;
   assert.notEqual(digest(500), digest(501));
   for (const input of [null, {}, { ...load, kind: 'synthetic-kind' }, { ...load, assertions: {} },
-    { ...load, assertions: null }, { ...load, assertions: [{ check: 'matches', path: '', pattern: '(' }] }]) {
+    { ...load, assertions: null }, { ...load, assertions: [{ check: 'equals', path: '', value: NaN }] },
+    { ...load, assertions: [{ check: 'equals', path: '/password', value: 'synthetic123' }] },
+    { ...load, assertions: [{ check: 'matches', path: '', pattern: '(' }] }]) {
     assert.throws(() => guardScenario(load, input), /^Error: Invalid scenario$/);
     assert.throws(() => guardScenario(input, load), /^Error: Invalid scenario$/);
   }

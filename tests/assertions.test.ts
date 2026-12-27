@@ -48,7 +48,7 @@ test('thresholds compare numbers only', () => {
   ]) assert.equal(run({ check: 'threshold', path: '/latency/p95', op, value }).passed, passed);
   assert.deepEqual(run({ check: 'threshold', path: '/latency/p95', op: '<=', value: 200 }).diff,
     [{ path: '/latency/p95', expected: '<= 200', actual: '240' }]);
-  for (const p95 of ['100', null, NaN, [100]])
+  for (const p95 of ['100', null, [100]])
     assert.equal(run({ check: 'threshold', path: '/p95', op: '<=', value: 200 }, { p95 }).passed, false);
 });
 
@@ -131,7 +131,53 @@ test('invalid assertions are rejected without echoing them', () => {
 test('assertions cannot carry secrets, but may name sensitive fields', () => {
   for (const value of ['Bearer abcdefgh12345678', { note: 'password=hunter2secret' }])
     assert.throws(() => evaluateAssertions({}, [{ check: 'equals', path: '', value }]), /^Error: Assertions contain a possible secret/);
-  assert.equal(run({ check: 'schema', path: '', schema: { type: 'object', properties: { token: { type: 'null' } } } }, {}).passed, true);
+  const literals = [
+    { check: 'equals', path: '/password', value: 'synthetic123' },
+    { check: 'equals', path: '/api~1key/0', value: 1234 },
+    { check: 'equals', path: '', value: { user: { password: { current: 'synthetic123' } } } },
+    { check: 'oneOf', path: '', values: [{ apiKey: 'synthetic123' }] },
+    { check: 'matches', path: '/token', pattern: '^synthetic123$' },
+    { check: 'schema', path: '/session', schema: { const: 'synthetic123' } },
+    { check: 'schema', path: '', schema: { type: 'array', items: { anyOf: [
+      { type: 'object', properties: { secret: { enum: ['synthetic123'] } } },
+    ] } } },
+    { check: 'schema', path: '', schema: { type: 'object', properties: { password: { type: 'string', pattern: 'synthetic123' } } } },
+  ];
+  for (const literal of literals)
+    assert.throws(() => evaluateAssertions({}, [literal]), /^Error: Assertions contain a possible secret/, JSON.stringify(literal));
+
+  const named = { password: { type: 'string', minLength: 8 }, token: { type: 'null' } };
+  for (const [assertion, input] of [
+    [{ check: 'schema', path: '', schema: { type: 'object', properties: named, required: ['token'] } }, { token: null }],
+    [{ check: 'equals', path: '/token', value: null }, { token: null }],
+    [{ check: 'threshold', path: '/usage/totalTokens', op: '<=', value: 500 }, { usage: { totalTokens: 90 } }],
+  ]) assert.deepEqual(run(assertion, input).diff, []);
+});
+
+test('schemas see only properties that the payload itself carries', () => {
+  const required = { type: 'object', properties: { constructor: {} }, required: ['constructor'] };
+  const optional = { type: 'object', properties: { toString: { type: 'string' } } };
+  const nest = (schema: unknown) => ({ type: 'array', items: { type: 'object', properties: { nested: schema } } });
+  for (const passes of [
+    (schema: unknown, value: unknown) => run({ check: 'schema', path: '', schema }, value).passed,
+    (schema: unknown, value: unknown) => run({ check: 'schema', path: '', schema: nest(schema) }, [{ nested: value }]).passed,
+  ]) {
+    assert.equal(passes(required, {}), false);
+    assert.equal(passes(required, { constructor: 1 }), true);
+    assert.equal(passes(optional, {}), true);
+    assert.equal(passes(optional, { toString: 'text' }), true);
+    assert.equal(passes(optional, { toString: 1 }), false);
+  }
+});
+
+test('values that JSON would turn into null are rejected, unlike a real null', () => {
+  const isNull = { check: 'equals', path: '/reading', value: null };
+  for (const reading of [NaN, Infinity, -Infinity, Object(NaN), [undefined], [() => 1]]) {
+    assert.throws(() => evaluateAssertions({ reading }, [isNull]), /^Error: The payload must be JSON data\.$/);
+    assert.throws(() => evaluateAssertions({ reading: null }, [{ ...isNull, value: reading }]), /^Error: Assertions must use/);
+  }
+  assert.equal(run(isNull, { reading: null }).passed, true);
+  assert.equal(run(isNull, { reading: undefined }).passed, false);
 });
 
 test('payloads that are not JSON data are rejected', () => {

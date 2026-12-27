@@ -55,7 +55,9 @@ Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://
 | `matches` | `pattern`, optional `flags` from `imsu` | Is a string that the regular expression matches |
 | `oneOf` | `values` | Equals one of the values |
 
-Each result has `check`, `path`, `passed` and a `diff` of up to 20 entries, each with its `path`, `expected` and `actual` text. A diff quotes the payload, so pass evidence that `runScenario` has already scrubbed. A regular expression or schema that runs for more than a second fails as `timed out`.
+Each result has `check`, `path`, `passed` and a `diff` of up to 20 entries, each with its `path`, `expected` and `actual` text. A diff quotes the payload, so pass evidence that `runScenario` has already scrubbed. Numbers that are not finite, such as `NaN`, are rejected in payloads and assertions instead of becoming `null`. A regular expression or schema that runs for more than a second fails as `timed out`.
+
+Likely secrets are rejected. A path or field with a sensitive name, such as `password` or `token`, can be checked for presence, type or length, but cannot state an expected string, number or pattern. A `threshold` is allowed there, because names such as `totalTokens` also match.
 
 Schemas use a subset of JSON Schema 2020-12 that Zod enforces in full. An unsupported keyword, such as `$ref`, `allOf` or a list of types, is rejected instead of ignored. Every name in `required` must appear in `properties`, and an array needs `items`. For a Zod schema, pass the output of `z.toJSONSchema`.
 
