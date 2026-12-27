@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { buffer, text } from 'node:stream/consumers';
 import { openPromise } from 'yauzl';
 import utils from 'playwright-core/lib/utilsBundle';
+import type { ScenarioRunResult } from './scenario-runner.js';
 import type { ScrubReport } from './scrubber.js';
 
 export const proofLimit = 10;
@@ -81,6 +82,20 @@ export function proofStore(root = join(homedir(), '.casewright')) {
     await writeFile(await resolveFile(id, file, true), data, { mode: 0o600, flag: 'wx' });
   }
 
+  // runScenario has already scrubbed the result. It uses the same files as a browser proof,
+  // without a summary or trace, so the pack is listed and pruned with the others.
+  async function saveRun({ scrub, ...verdict }: ScenarioRunResult) {
+    const { id, dir } = await create();
+    try {
+      await write(id, 'scrub-report.json', JSON.stringify(scrub));
+      await write(id, 'verdict.json', JSON.stringify(verdict));
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+    return id;
+  }
+
   async function read(id: string, file: string) {
     try {
       const path = await resolveFile(id, file, false);
@@ -93,7 +108,7 @@ export function proofStore(root = join(homedir(), '.casewright')) {
     }
   }
 
-  return { create, write, read, list };
+  return { create, write, saveRun, read, list };
 }
 
 // scrubText intentionally ignores short secrets. Playwright repeats even short
