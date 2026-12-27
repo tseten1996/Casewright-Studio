@@ -141,6 +141,22 @@ test('a job stopped while its folder and runner are being set up never reaches t
   for (const { totals } of batches) assert.deepEqual([totals.costUsd, totals.unmetered], [0, 0]);
 });
 
+test('setup that blocks past the deadline never reaches the runner', async t => {
+  let started = 0;
+  const run = async () => ({ passed: true, evidence: { usage: { costUsd: ++started } } });
+  const { results, totals } = await runParallelJobs([job('late', { timeoutMs: 50 })], {
+    ...await poolOptions(t, run),
+    registryFor() {
+      // Synchronous work keeps the deadline timer from firing before setup ends.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      return registryWith(run);
+    },
+  });
+  assert.equal(started, 0);
+  assert.deepEqual([results[0].run.verdict, results[0].run.cause], ['failed', 'timed out']);
+  assert.deepEqual([totals.costUsd, totals.unmetered], [0, 0]);
+});
+
 test('one job can be cancelled without stopping the others', async t => {
   const started: string[] = [];
   const finish = Promise.withResolvers<void>();

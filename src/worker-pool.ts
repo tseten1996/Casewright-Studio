@@ -136,9 +136,12 @@ export class WorkerPool {
     let started = false;
     let running: Promise<ScenarioRunOutcome> | undefined;
     const dispatch = async (scenario: Scenario, context: ScenarioRunContext) => {
+      const start = performance.now();
       const runner = await this.prepare(scenario.kind, artifactDir);
       // The job can be cancelled or expire during setup, and a runner may only listen for later aborts.
       context.signal.throwIfAborted();
+      // Blocking setup can delay the deadline timer. runScenario reports this as a timeout.
+      if (performance.now() - start >= timeoutMs) throw new Error('The deadline passed during setup.');
       started = true;
       return runner.run(scenario, context);
     };
