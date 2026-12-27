@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createProvider } from '../src/agent-adapters.js';
 import { recordCassette, replayCassette, validateCassette } from '../src/cassette.js';
+import { requestProposal, type CheckRequest } from '../src/proposal.js';
 
 const offline = async (): Promise<never> => { throw new Error('Replay must not call the live tool.'); };
 
@@ -154,4 +156,28 @@ test('validation rejects a cassette that still holds private data', () => {
     const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
     assert.throws(() => validateCassette(input), { message: 'Cassette contains unscrubbed data. Record it again.' });
   }
+});
+
+test('createProvider records proposals and replays a remote adapter without its SDK or key', async () => {
+  const { signal } = new AbortController();
+  const request: CheckRequest = { kind: 'check', observation: 'Demo' };
+  const recorder = recordCassette();
+  const live = await createProvider('mock', { cassette: recorder });
+  const proposal = await requestProposal(live, request, signal);
+  const cassette = recorder.cassette();
+  assert.deepEqual(cassette.entries, [{ kind: 'llm', name: 'mock', request, response: proposal }]);
+
+  cassette.entries[0].name = 'claude';
+  const cassetteReplay = replayCassette(cassette);
+  const replayed = await createProvider('claude', { env: {}, load: offline, cassette: cassetteReplay });
+  assert.deepEqual(await requestProposal(replayed, request, signal), proposal);
+  cassetteReplay.finish();
+  await assert.rejects(replayed.propose(request, signal), /mismatch at call 2/);
+});
+
+test('a cassette does not enable an unavailable or unknown adapter', async () => {
+  const recorder = recordCassette();
+  await assert.rejects(createProvider('openai', { env: {}, cassette: recorder }), { message: 'Agent adapter unavailable.' });
+  const replay = replayCassette(recorder.cassette());
+  await assert.rejects(createProvider('other', { env: {}, cassette: replay }), { message: 'Unknown agent adapter.' });
 });
