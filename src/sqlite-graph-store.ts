@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import {
   dependentsQuery, edgesInput, graphDependent, impactQuery, issueRef, locatorKey, nodesInput, provenance,
-  type DependentsQuery, type GraphStore, type ImpactFailure,
+  type DependentsQuery, type GraphEdge, type GraphEntity, type GraphNode, type GraphStore, type ImpactFailure,
 } from './memory-store.js';
 import type { metricsStore } from './metrics-store.js';
 import type { Plan } from './plan.js';
@@ -26,8 +26,32 @@ export function graphTables(db: DatabaseSync) {
     from_kind TEXT, from_key TEXT, to_kind TEXT, to_key TEXT, source TEXT,
     confidence TEXT NOT NULL, version INTEGER NOT NULL,
     PRIMARY KEY (to_kind, to_key, from_kind, from_key, source)
-  ) STRICT`);
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS graph_file_hashes (
+    path TEXT PRIMARY KEY, hash TEXT NOT NULL, blueprint TEXT
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS graph_nodes_source ON graph_nodes (source);
+  CREATE INDEX IF NOT EXISTS graph_edges_source ON graph_edges (source);
+  CREATE INDEX IF NOT EXISTS graph_edges_from ON graph_edges (from_kind, from_key)`);
 }
+
+export type GraphFacts = { nodes: GraphEntity[]; edges: Pick<GraphEdge, 'from' | 'to' | 'confidence'>[] };
+// The hash decides whether to analyze the file again. A scenario names its blueprint by digest.
+export type IndexedFile = { path: string; hash: string; blueprint?: string };
+
+// What the workspace indexer needs beyond the shared graph contract.
+export interface GraphIndexStore {
+  indexedFiles(): IndexedFile[];
+  // Replace every fact from the changed files and drop the removed ones, all in one transaction.
+  saveFiles(changed: (IndexedFile & { facts: GraphFacts })[], removed: string[]): void;
+  // Entities of one kind, each with a file that currently declares it.
+  declared(kind: GraphEntity['kind']): { path: string; key: string }[];
+  workflows(): Iterable<WorkflowHead>;
+  // Replace every link from saved scenarios. Links change with scenarios as well as with files.
+  saveScenarioLinks(facts: GraphFacts): void;
+}
+
+export const fileSource = (path: string) => 'index:' + path;
 
 type Reference = { step: number; action: string; route: string | null; key: string | null };
 
@@ -58,7 +82,7 @@ export function sqliteGraphStore(
   db: DatabaseSync,
   heads: (ref?: { source: string; id: string }) => Iterable<WorkflowHead>,
   { runSeries }: Pick<ReturnType<typeof metricsStore>, 'runSeries'>,
-): GraphStore {
+): GraphStore & GraphIndexStore {
   function failuresAt(plan: Plan, steps: number[], runs: ReturnType<typeof runSeries>) {
     const planDigest = digest(plan);
     const groups = new Map<string, ImpactFailure>();
@@ -99,7 +123,62 @@ export function sqliteGraphStore(
       .flatMap(row => graphDependent.safeParse(row).data ?? []);
   }
 
+  function addNodes(nodes: GraphNode[]) {
+    const add = db.prepare(`INSERT INTO graph_nodes (kind, key, source, version) VALUES (?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET version = max(version, excluded.version)`);
+    for (const { kind, key, source, version } of nodes) add.run(kind, key, source, version);
+  }
+
+  function addEdges(edges: GraphEdge[]) {
+    const known = db.prepare('SELECT 1 FROM graph_nodes WHERE kind = ? AND key = ?');
+    // Within one version a verified edge outweighs an inferred one, whatever order they arrive in.
+    const add = db.prepare(`INSERT INTO graph_edges
+      (from_kind, from_key, to_kind, to_key, source, confidence, version) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET confidence = excluded.confidence, version = excluded.version
+      WHERE excluded.version > version OR (excluded.version = version AND excluded.confidence = 'verified')`);
+    for (const { from, to, source, confidence, version } of edges) {
+      for (const { kind, key } of [from, to])
+        if (!known.get(kind, key)) throw new Error('Add both nodes before their edge.');
+      add.run(from.kind, from.key, to.kind, to.key, source, confidence, version);
+    }
+  }
+
+  // Each source lists both ends of its edges, so removing one source never leaves another's edge without an end.
+  function replaceSource(source: string, facts: GraphFacts) {
+    const { last } = db.prepare('SELECT max(version) AS last FROM graph_nodes WHERE source = ?').get(source) as { last: number | null };
+    const scan = { source, version: (last ?? 0) + 1 };
+    const nodes = nodesInput.parse(facts.nodes.map(node => ({ ...node, ...scan })));
+    const edges = edgesInput.parse(facts.edges.map(edge => ({ ...edge, ...scan })));
+    db.prepare('DELETE FROM graph_edges WHERE source = ?').run(source);
+    db.prepare(`DELETE FROM graph_nodes AS n WHERE source = ? AND (
+      EXISTS (SELECT 1 FROM graph_nodes AS o WHERE o.kind = n.kind AND o.key = n.key AND o.source <> n.source)
+      OR NOT EXISTS (SELECT 1 FROM graph_edges AS e WHERE (e.to_kind = n.kind AND e.to_key = n.key)
+        OR (e.from_kind = n.kind AND e.from_key = n.key)))`).run(source);
+    addNodes(nodes);
+    addEdges(edges);
+  }
+
   return {
+    indexedFiles: () => db.prepare('SELECT path, hash, blueprint FROM graph_file_hashes').all() as IndexedFile[],
+    saveFiles(changed, removed) {
+      transaction(() => {
+        const save = db.prepare('REPLACE INTO graph_file_hashes (path, hash, blueprint) VALUES (?, ?, ?)');
+        for (const { path, hash, blueprint = null, facts } of changed) {
+          replaceSource(fileSource(path), facts);
+          save.run(path, hash, blueprint);
+        }
+        const forget = db.prepare('DELETE FROM graph_file_hashes WHERE path = ?');
+        for (const path of removed) {
+          replaceSource(fileSource(path), { nodes: [], edges: [] });
+          forget.run(path);
+        }
+      });
+    },
+    declared: kind => db.prepare(`SELECT f.path, n.key FROM graph_file_hashes AS f
+      JOIN graph_nodes AS n ON n.source = ? || f.path WHERE n.kind = ? ORDER BY n.key, f.path`)
+      .all(fileSource(''), kind) as { path: string; key: string }[],
+    workflows: () => heads(),
+    saveScenarioLinks: facts => transaction(() => replaceSource('scenarios', facts)),
     async sync() {
       transaction(() => {
         // A reference without its workflow row would block that workflow's next insert.
@@ -149,27 +228,11 @@ export function sqliteGraphStore(
     },
     async upsertNodes(input) {
       const nodes = nodesInput.parse(input);
-      transaction(() => {
-        const add = db.prepare(`INSERT INTO graph_nodes (kind, key, source, version) VALUES (?, ?, ?, ?)
-          ON CONFLICT DO UPDATE SET version = max(version, excluded.version)`);
-        for (const { kind, key, source, version } of nodes) add.run(kind, key, source, version);
-      });
+      transaction(() => addNodes(nodes));
     },
     async upsertEdges(input) {
       const edges = edgesInput.parse(input);
-      transaction(() => {
-        const known = db.prepare('SELECT 1 FROM graph_nodes WHERE kind = ? AND key = ?');
-        // Within one version a verified edge outweighs an inferred one, whatever order they arrive in.
-        const add = db.prepare(`INSERT INTO graph_edges
-          (from_kind, from_key, to_kind, to_key, source, confidence, version) VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT DO UPDATE SET confidence = excluded.confidence, version = excluded.version
-          WHERE excluded.version > version OR (excluded.version = version AND excluded.confidence = 'verified')`);
-        for (const { from, to, source, confidence, version } of edges) {
-          for (const { kind, key } of [from, to])
-            if (!known.get(kind, key)) throw new Error('Add both nodes before their edge.');
-          add.run(from.kind, from.key, to.kind, to.key, source, confidence, version);
-        }
-      });
+      transaction(() => addEdges(edges));
     },
     async queryDependents(query) {
       return dependents(query);
