@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import plan from '../examples/sample.json' with { type: 'json' };
-import { knowledgePlan, openProjects } from '../src/projects.js';
+import { knowledgePlan, openProjects, workflowHeads } from '../src/projects.js';
+import { fromPlan } from '../src/scenario.js';
 
 const initial = { plan, requirement: 'No drivers', notes: 'Synthetic' };
 
@@ -496,4 +497,61 @@ test('a graph that cannot be updated does not stop the database from opening', a
   db.exec('DROP TRIGGER graph_full');
   await store.graph.sync();
   assert.deepEqual((await store.graph.impact({ route: plan.url })).map(match => match.id), [id]);
+});
+
+test('an optional scenario is saved with its revision, and rows without one still open', t => {
+  const file = database(t);
+  const store = openProjects(file);
+  t.after(() => store.close());
+  const api = {
+    format: 'casewright-scenario/v1', kind: 'api',
+    payload: { title: 'Orders', url: 'https://example.org/orders', method: 'GET', status: 200 },
+  };
+  const { id } = store.request('save', { ...initial, scenario: fromPlan(plan) });
+  assert.deepEqual(store.request('read', { id, revision: 1 }).scenario, fromPlan(plan));
+  store.request('save', { ...initial, id, base: 1, scenario: api });
+  store.request('save', { ...initial, id, base: 2 });
+  assert.equal('scenario' in store.request('read', { id, revision: 3 }), false);
+
+  const db = new DatabaseSync(file);
+  t.after(() => db.close());
+  const head = () => [...workflowHeads(db, { source: 'project', id })][0];
+  assert.equal(head().scenario, undefined);
+  assert.deepEqual(store.request('restore', { id, base: 3, revision: 2 }).scenario, api);
+  assert.deepEqual(head().scenario, api);
+});
+
+test('a scenario that is invalid, holds a secret or wraps another plan is never saved', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  for (const scenario of [
+    null, { ...fromPlan(plan), kind: 'other' }, fromPlan({ ...plan, title: 'Another plan' }),
+    { format: 'casewright-scenario/v1', kind: 'agent', payload: { title: 'Key', prompt: 'token=synthetic1', expected: 'None' } },
+  ]) assert.throws(() => store.request('save', { ...initial, scenario }));
+  assert.deepEqual(store.request('list').projects, []);
+});
+
+test('an approved plan stays approved when a scenario is saved beside it', t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { id } = store.request('save', { ...initial, scenario: fromPlan(plan) }, 'Approved');
+  assert.deepEqual(store.approvedPlan({ source: 'project', id, version: 1 }), plan);
+});
+
+test('a scenario URL with an encoded configured secret leaves no revision', t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = 'configured-canary';
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const url = 'https://example.org/%63onfigured-canary';
+  const scenario = {
+    format: 'casewright-scenario/v1', kind: 'api', payload: { title: 'Orders', url, method: 'GET', status: 200 },
+  };
+  assert.throws(() => store.request('save', { ...initial, scenario }), /possible secret/);
+  assert.throws(() => store.request('save', { ...initial, plan: { ...plan, url } }), /possible secret/);
+  assert.deepEqual(store.request('list').projects, []);
 });

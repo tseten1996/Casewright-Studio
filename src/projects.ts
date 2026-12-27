@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sensitiveWorkflowValue, checkSecret, credentialValue, hasCredential, isFieldValueAction, sensitive } from './sensitive.js';
 import { type Plan, compilePlan, expectedOutcome, validatePlan } from './plan.js';
+import { type Scenario, validateScenario } from './scenario.js';
 
 function fail(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
@@ -50,7 +51,14 @@ function snapshot(data) {
       fail('Check the requirement and notes before saving.');
   }
   checkSaveData(plan, requirement, notes);
-  return { plan, requirement, notes };
+  const saved: { plan: Plan, requirement: string, notes: string, scenario?: Scenario } = { plan, requirement, notes };
+  if (data.scenario !== undefined) {
+    const scenario = validateScenario(data.scenario);
+    if (scenario.kind === 'browser' && JSON.stringify(scenario.payload) !== JSON.stringify(plan))
+      fail('The scenario does not match the plan saved with it.');
+    saved.scenario = scenario;
+  }
+  return saved;
 }
 
 export function checkSaveData(plan: Plan, requirement = '', notes = '') {
@@ -150,7 +158,7 @@ function currentWorkflow({ id, version, title, content }: KnowledgeRow) {
 export const defaultFile = join(homedir(), '.casewright', 'projects.sqlite');
 
 export type WorkflowHead = {
-  source: 'project' | 'knowledge', id: string, version: number, plan: Plan, issue?: unknown,
+  source: 'project' | 'knowledge', id: string, version: number, plan: Plan, issue?: unknown, scenario?: Scenario,
 };
 
 export function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: string }): Generator<WorkflowHead> {
@@ -165,12 +173,13 @@ export function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: str
     for (const row of rows.iterate(...(ref ? [ref.id] : []))) {
       const { id, title, content } = row as { id: string, title: string, content: string };
       const version = Number(row.version);
-      let plan: Plan, issue: unknown;
+      let plan: Plan, issue: unknown, scenario: Scenario | undefined;
       try {
         checkWorkflowRef(id, version);
         if (source === 'project') {
           const saved = JSON.parse(content);
-          plan = knowledgePlan(snapshot(saved).plan);
+          ({ plan, scenario } = snapshot(saved));
+          plan = knowledgePlan(plan);
           issue = saved.issue;
         } else {
           ({ plan, issue } = decodeKnowledge(content));
@@ -178,7 +187,7 @@ export function* workflowHeads(db: DatabaseSync, ref?: { source: string, id: str
       } catch {
         continue; // Never include metadata or validation errors from unsafe rows.
       }
-      if (title === plan.title) yield { source, id, version, plan, issue };
+      if (title === plan.title) yield { source, id, version, plan, issue, scenario };
     }
   }
 }

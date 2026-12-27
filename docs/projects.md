@@ -6,6 +6,8 @@ The editor starts on the example. Choose **Projects** to reopen a saved scenario
 
 **Save revision** records a valid plan, its requirement, notes, save time and current review status. If you ran the approved plan, the latest completed outcome for that approval is included as a short label. Save again after a run to record it. Identical plans may have different review statuses. No approval tokens, model configuration or raw reports are stored. A historical Approved label grants no permissions. Previewing history keeps the current approval. Opening or restoring a revision retires the current tab’s approval token and loads a draft, even for an identical plan.
 
+A revision can also hold an optional [scenario](scenario.md) sent to the local save API. Studio validates it on every save and read, and rejects a browser scenario whose plan differs from the saved plan. The editor does not show or send scenarios yet, so saving from the editor adds a revision without one. The review status covers the plan only, never the scenario.
+
 The revision picker shows the newest first. Changes are compared by field and step position. A minus marks the old value and a plus marks its replacement. Inserting a step can shift several positions. Restore appends a new draft copied from the selected revision. You can restore an intervening version later.
 
 If another tab saves first, Studio rejects an outdated save, restore or deletion. Use **Save as a separate project** to preserve your changes, or reopen Projects to load the latest version. The short identifier beside each title distinguishes copies.
