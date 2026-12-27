@@ -50,7 +50,7 @@ Three more tables can hold what an application is made of. Code inside Studio ca
 
 - `graph_nodes` keeps one row per entity and source, with its version. An entity is a `file`, `symbol`, `route`, `api_endpoint`, `db_table`, `agent`, `mcp_tool`, `requirement` or `scenario`.
 - `graph_edges` keeps one row per dependency and source, with its version and whether it is `verified` or `inferred`. An edge points from the dependent to what it depends on.
-- `graph_file_hashes` keeps one row per indexed file, with its path inside the folder, a hash of its content and imports, and the digest of a blueprint file.
+- `graph_file_hashes` keeps one row per indexed file, with its path inside the folder, a hash of its content, its relative imports with the files they lead to, a hash of the folder's file list, and the digest of a blueprint file.
 
 The source names what reported the row, and the version is that source's scan number. Code inside Studio can ask what depends on an entity through any number of steps, and can follow only one source or one confidence. A result is verified only when verified edges alone reach it. After a scan, Studio code can remove the source's rows from earlier scans. An entity stays while any edge uses it. Rows that may contain a secret are rejected. Workflow graph updates do not change these tables.
 
@@ -66,9 +66,9 @@ The indexer reads one folder and never runs its code, opens a network connection
 
 Saved scenarios link to the endpoints whose method and path they use, and opening a page counts as a `GET`. These links are inferred, because Studio does not compare the site. A scenario that names a blueprint's digest links to that file, and by inference to its agents.
 
-Files whose hash is unchanged are read but not analyzed again. A changed file replaces only its own rows, and a deleted file loses its rows. Adding or deleting a file also updates the files whose imports then lead somewhere else. The graph describes one folder at a time, so indexing another folder replaces the first.
+Files whose hash is unchanged are read but not analyzed again. A changed file updates only its own rows, and a deleted file loses its rows. A row keeps its version until it changes, and so do links from scenarios. Adding or deleting a file also updates the files whose imports then lead somewhere else. The graph describes one folder at a time, so indexing another folder replaces the first.
 
-The indexer skips hidden files and folders, `node_modules`, `dist`, `build` and `coverage`. It does not read `.gitignore`, and it does not follow package imports, `tsconfig.json` path aliases, `export *` names or OpenAPI `$ref` path items. It reports and leaves out symbolic links, files over 2 MiB, OpenAPI files whose paths and servers combine to more than 10,000, malformed files and files with names that may contain a secret. The next run tries those files again. The database stores names and hashes only, never file contents.
+The indexer skips hidden files and folders, `node_modules`, `dist`, `build` and `coverage`. It does not read `.gitignore`, and it does not follow package imports, `tsconfig.json` path aliases, `export *` names or OpenAPI `$ref` path items. It reports and leaves out symbolic links, files over 2 MiB, OpenAPI files whose paths and servers combine to more than 10,000, malformed files and files with names that may contain a secret. The next run tries those files again. A reported path that may contain a secret is replaced with `[path withheld]`. The database stores names, relative import paths and hashes, never whole files.
 
 ## Read memory from an MCP client
 

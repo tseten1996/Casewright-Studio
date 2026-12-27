@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { Session } from 'node:inspector';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -34,6 +35,27 @@ function workspace(t: TestContext, files: Record<string, string> = {}) {
   const rows = (source: string) => ['graph_nodes', 'graph_edges'].map(table =>
     db.prepare(`SELECT * FROM ${table} WHERE source = ?`).all(source).map(row => ({ ...row })));
   return { folder, root, store, graph: store.graph, db, write, nodes, edges, rows, index: () => indexWorkspace(root, store.graph) };
+}
+
+// The compiler's exports are read-only, so count its real calls with the engine instead of a stub.
+function compilerCalls(t: TestContext) {
+  const session = new Session();
+  session.connect();
+  t.after(() => session.disconnect());
+  session.post('Profiler.enable');
+  session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+  return () => {
+    const calls = { preProcessFile: 0, createSourceFile: 0, resolveModuleName: 0 };
+    // Each reading resets the counters. Session calls back before post returns.
+    session.post('Profiler.takePreciseCoverage', (error, coverage) => {
+      assert.ifError(error);
+      const compiler = coverage.result.find(({ url }) => url.endsWith('/typescript/lib/typescript.js'));
+      for (const { functionName, ranges } of compiler?.functions ?? [])
+        // The export getters share these names but are only a few characters long.
+        if (functionName in calls && ranges[0].endOffset - ranges[0].startOffset > 100) calls[functionName as keyof typeof calls] += ranges[0].count;
+    });
+    return calls;
+  };
 }
 
 const code = {
@@ -78,7 +100,8 @@ test('a second run skips unchanged files and updates only the modified file', as
   write('src/orders.ts', 'export function list() {}\n');
   assert.deepEqual(await index(), { indexed: 1, unchanged: 2, removed: 0, rejected: [] });
   assert.deepEqual(nodes('symbol'), ['src/db.ts#db', 'src/index.ts#default', 'src/orders.ts#list']);
-  assert.deepEqual(rows('index:src/orders.ts').map(entries => entries.map(({ version }) => version)), [[2, 2], [2]]);
+  // The file's own row did not change, so only its new symbol has a new version.
+  assert.deepEqual(rows('index:src/orders.ts').map(entries => entries.map(({ version }) => version)), [[1, 2], [2]]);
   assert.deepEqual(others(), before);
 });
 
@@ -260,4 +283,102 @@ test('parsed blueprints and specifications are validated on their own', () => {
   const servers = Array.from({ length: 200 }, (_, i) => ({ url: '/v' + i }));
   const paths = Object.fromEntries(servers.map(({ url }) => [url, { get: {} }]));
   assert.throws(() => indexOpenApi('openapi.json', { servers, paths }), /too many/);
+});
+
+test('unchanged files need no compiler work and changed paths only resolve cached imports', async t => {
+  const { index, write, edges, root } = workspace(t, { ...code, 'src/late.ts': "import './missing.js';\n", 'src/broken.ts': 'const = 1;' });
+  await index();
+  rmSync(join(root, 'src/broken.ts'));
+  await index();
+  const calls = compilerCalls(t);
+  assert.equal((await index()).unchanged, 4);
+  assert.deepEqual(calls(), { preProcessFile: 0, createSourceFile: 0, resolveModuleName: 0 });
+
+  // Only the new file and the file whose import now leads to it are parsed.
+  write('src/missing.ts', 'export const found = 1;');
+  assert.deepEqual(await index(), { indexed: 2, unchanged: 3, removed: 0, rejected: [] });
+  const { preProcessFile, createSourceFile } = calls();
+  assert.deepEqual([preProcessFile, createSourceFile], [1, 2]);
+  assert.deepEqual(edges('file', 'file').filter(([from]) => from === 'src/late.ts'), [['src/late.ts', 'src/missing.ts', 'verified']]);
+  await index();
+  assert.deepEqual(calls(), { preProcessFile: 0, createSourceFile: 0, resolveModuleName: 0 });
+});
+
+test('an import of a rejected file is dropped when that file is deleted', async t => {
+  const { root, index, edges } = workspace(t, { 'a.ts': "import './b.js';", 'b.ts': 'const = 1;' });
+  await index();
+  assert.deepEqual(edges('file', 'file'), [['a.ts', 'b.ts', 'verified']]);
+  rmSync(join(root, 'b.ts'));
+  await index();
+  assert.deepEqual(edges('file', 'file'), []);
+});
+
+test('scenario links that did not change keep their rows', async t => {
+  const { store, index, write, rows, nodes } = workspace(t, { ...code, 'src/routes.ts': "app.get('/orders', list);" });
+  const saved = store.saveKnowledge(plan('Orders', 'http://localhost:4000/orders', { action: 'url', path: '/orders' }));
+  await index();
+  const before = rows('scenarios');
+  assert.deepEqual(before.map(entries => entries.length), [2, 1]);
+  await index();
+  assert.deepEqual(rows('scenarios'), before);
+  write('src/db.ts', 'export const db = 2;\n');
+  assert.equal((await index()).indexed, 1);
+  assert.deepEqual(rows('scenarios'), before);
+
+  const added = store.request('save', { plan: plan('More', 'http://localhost:4000/orders', { action: 'url', path: '/orders' }), requirement: '', notes: '' });
+  await index();
+  const [scenarioRows, linkRows] = rows('scenarios');
+  assert.deepEqual(linkRows.map(({ from_key, version }) => [from_key, version]).sort(), [['knowledge/' + saved.id, 1], ['project/' + added.id, 2]]);
+  assert.equal(scenarioRows.length, 3);
+  store.request('delete', { id: added.id, base: 1 });
+  await index();
+  assert.deepEqual(rows('scenarios'), before);
+  write('src/routes.ts', '');
+  await index();
+  assert.deepEqual([rows('scenarios'), nodes('scenario'), nodes('api_endpoint')], [[[], []], [], []]);
+});
+
+test('a retired endpoint kept by another source gains no scenario links', async t => {
+  const { store, graph, index, write, nodes, edges } = workspace(t, { 'src/routes.ts': "app.get('/old', list);" });
+  await index();
+  const requirement = { kind: 'requirement', key: 'REQ-1' } as const, old = { kind: 'api_endpoint', key: 'GET /old' } as const;
+  await graph.upsertNodes([{ ...requirement, source: 'model', version: 1 }]);
+  await graph.upsertEdges([{ from: requirement, to: old, source: 'model', confidence: 'inferred', version: 1 }]);
+  write('src/routes.ts', "app.get('/new', list);");
+  store.saveKnowledge(plan('Old', 'http://localhost:4000/old', { action: 'url', path: '/old' }));
+  await index();
+  assert.deepEqual(nodes('api_endpoint'), ['GET /new', 'GET /old']);
+  assert.deepEqual(graph.declared('api_endpoint').map(entry => ({ ...entry })), [{ path: 'src/routes.ts', key: 'GET /new' }]);
+  assert.deepEqual(edges('scenario', 'api_endpoint'), []);
+  assert.deepEqual(edges('requirement', 'api_endpoint'), [['REQ-1', 'GET /old', 'inferred']]);
+});
+
+test('malformed OpenAPI operations and servers are rejected beside a valid file', async t => {
+  const malformed = {
+    'null.json': '{"openapi":"3.1.0","paths":{"/a":{"get":null}}}',
+    'list.json': '{"openapi":"3.1.0","paths":{"/a":{"get":[]}}}',
+    'empty.yaml': 'openapi: 3.1.0\npaths:\n  /a:\n    get:\n',
+    'text.yaml': 'openapi: 3.1.0\npaths:\n  /a:\n    post: later\n',
+    'paths.yaml': 'openapi: 3.1.0\npaths:\n',
+    'server.yaml': 'openapi: 3.1.0\nservers: [text]\npaths: {}\n',
+    'servers.json': '{"openapi":"3.1.0","servers":{"url":"/v1"},"paths":{}}',
+    'base.json': '{"swagger":"2.0","basePath":null,"paths":{}}',
+  };
+  const { index, nodes } = workspace(t, { ...malformed, 'valid.json': JSON.stringify(spec) });
+  const { indexed, rejected } = await index();
+  assert.deepEqual([indexed, rejected.map(({ path }) => path)], [1, Object.keys(malformed).sort()]);
+  assert.deepEqual(nodes('file'), ['valid.json']);
+  assert.ok(nodes('api_endpoint').includes('GET /v1/orders'));
+});
+
+test('a possible secret in a path or import stays out of the report and the database', async t => {
+  const { root, index, db } = workspace(t, {
+    'token=abc12345.ts': 'export const a = 1;', 'token=abc12345/broken.ts': 'const = 1;',
+    'src/import.ts': "import './token=abc12345.js';", 'src/broken.ts': 'const = 1;',
+  });
+  symlinkSync(join(root, 'src'), join(root, 'token=abc12345-link'), 'junction');
+  const report = await index();
+  assert.deepEqual(report.rejected.map(({ path }) => path), ['src/broken.ts', 'src/import.ts', ...Array(3).fill('[path withheld]')]);
+  assert.doesNotMatch(JSON.stringify(report), /abc12345/);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM graph_file_hashes').all()), /abc12345/);
 });

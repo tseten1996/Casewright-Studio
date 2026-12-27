@@ -6,6 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import { blueprintDigest, validateBlueprint } from './blueprint.js';
 import { nodesInput, type GraphConfidence, type GraphEntity } from './memory-store.js';
 import type { WorkflowHead } from './projects.js';
+import { checkSecret } from './sensitive.js';
 import { checkedDirectory } from './spec-save.js';
 import { fileSource, type GraphFacts, type GraphIndexStore, type IndexedFile } from './sqlite-graph-store.js';
 
@@ -30,17 +31,24 @@ const resolution: ts.CompilerOptions = {
   allowJs: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
 };
 
+type Import = [specifier: string, target: string | null];
+
+function relativeImports(text: string): string[] {
+  const specifiers = ts.preProcessFile(text, true, true).importedFiles.map(({ fileName }) => fileName)
+    .filter(specifier => /^\.\.?(?:\/|$)/.test(specifier));
+  for (const specifier of specifiers) checkSecret('Import', specifier);
+  return [...new Set(specifiers)].sort();
+}
+
 // Resolve against the scanned paths only, so an import can never probe the disk.
-function localImports(directory: string, path: string, text: string, paths: ReadonlySet<string>): string[] {
+function resolveImports(directory: string, path: string, specifiers: string[], paths: ReadonlySet<string>): Import[] {
   const found = (file: string) => relative(directory, file).replaceAll('\\', '/');
   const host = { fileExists: (file: string) => paths.has(found(file)), readFile: (): undefined => undefined };
   const from = join(directory, path).replaceAll('\\', '/');
-  const imports = ts.preProcessFile(text, true, true).importedFiles.flatMap(({ fileName }) => {
-    if (!/^\.\.?(?:\/|$)/.test(fileName)) return [];
-    const { resolvedModule } = ts.resolveModuleName(fileName, from, resolution, host);
-    return resolvedModule ? [found(resolvedModule.resolvedFileName)] : [];
+  return specifiers.map(specifier => {
+    const { resolvedModule } = ts.resolveModuleName(specifier, from, resolution, host);
+    return [specifier, resolvedModule ? found(resolvedModule.resolvedFileName) : null];
   });
-  return [...new Set(imports)].sort();
 }
 
 function boundNames(name: ts.BindingName): string[] {
@@ -84,13 +92,15 @@ function serverRoutes(source: ts.SourceFile): GraphEntity[] {
   return routes;
 }
 
+const sha256 = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
 // Every fact about a file depends on that file, which is how a change reaches the rest of the graph.
 function factsAbout(path: string, declared: GraphEntity[]): GraphFacts {
   const file: GraphEntity = { kind: 'file', key: path };
   return { nodes: [file, ...declared], edges: declared.map(from => ({ from, to: file, confidence: 'verified' })) };
 }
 
-function indexCode(path: string, text: string, imports: string[]): GraphFacts {
+function indexCode(path: string, text: string, imports: Import[]): GraphFacts {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
   if ((source as typeof source & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics.length)
     throw new Error('The code has a syntax error.');
@@ -100,7 +110,8 @@ function indexCode(path: string, text: string, imports: string[]): GraphFacts {
     facts.nodes.push(endpoint);
     facts.edges.push({ from: endpoint, to: facts.nodes[0], confidence: 'inferred' });
   }
-  for (const key of imports) {
+  for (const key of new Set(imports.map(([, target]) => target))) {
+    if (key === null) continue;
     const imported: GraphEntity = { kind: 'file', key };
     facts.nodes.push(imported);
     facts.edges.push({ from: facts.nodes[0], to: imported, confidence: 'verified' });
@@ -109,8 +120,9 @@ function indexCode(path: string, text: string, imports: string[]): GraphFacts {
 }
 
 // Swagger 2 has one base path. OpenAPI 3 can list several servers, and only their paths matter here.
-function basePaths({ basePath, servers }: Record<string, unknown>): string[] {
-  const urls = Array.isArray(servers) && servers.length ? servers.map(server => isObject(server) ? server.url : '') : [basePath ?? ''];
+function basePaths({ basePath = '', servers = [] }: Record<string, unknown>): string[] {
+  if (!Array.isArray(servers)) throw new Error('The OpenAPI server list is not valid.');
+  const urls: unknown[] = servers.length ? servers.map(server => isObject(server) ? server.url : undefined) : [basePath];
   return [...new Set(urls.map(url => {
     if (typeof url !== 'string') throw new Error('The OpenAPI server list is not valid.');
     const path = url.replace(/^(?:[^/]*:)?\/\/[^/]*/, '');
@@ -119,14 +131,18 @@ function basePaths({ basePath, servers }: Record<string, unknown>): string[] {
 }
 
 export function indexOpenApi(path: string, input: unknown): GraphFacts {
-  if (!isObject(input) || !isObject(input.paths ?? {})) throw new Error('The OpenAPI paths are not valid.');
+  if (!isObject(input)) throw new Error('The OpenAPI file is not valid.');
+  // Paths may be missing, but not null.
+  const { paths = {} } = input;
+  if (!isObject(paths)) throw new Error('The OpenAPI paths are not valid.');
   const bases = basePaths(input);
-  const routes = Object.entries(input.paths ?? {}).filter(([route]) => route.startsWith('/'));
+  const routes = Object.entries(paths).filter(([route]) => route.startsWith('/'));
   if (routes.length * bases.length > maxEndpoints) throw new Error('The OpenAPI file has too many endpoints.');
   const endpoints = routes.flatMap(([route, item]) => {
     if (!isObject(item)) throw new Error('The OpenAPI paths are not valid.');
-    return httpMethods.filter(method => method in item)
-      .flatMap(method => bases.map((base): GraphEntity => ({ kind: 'api_endpoint', key: `${method.toUpperCase()} ${base}${route}` })));
+    const methods = httpMethods.filter(method => method in item);
+    if (!methods.every(method => isObject(item[method]))) throw new Error('An OpenAPI operation is not valid.');
+    return methods.flatMap(method => bases.map((base): GraphEntity => ({ kind: 'api_endpoint', key: `${method.toUpperCase()} ${base}${route}` })));
   });
   return factsAbout(path, endpoints);
 }
@@ -176,33 +192,45 @@ async function readWorkspaceFile(directory: string, path: string) {
   }
 }
 
+// The saved entry, and whether its imports were resolved against the same paths.
+type Known = { file: IndexedFile; samePaths: boolean };
+
 /**
- * Read one workspace file. The facts are left out when its hash is already known, and other formats return nothing.
+ * Read one workspace file. The facts are left out when nothing changed, and other formats return nothing.
  * Errors never quote the file.
  */
 export async function indexFile(
-  directory: string, path: string, paths: ReadonlySet<string> = new Set([path]), knownHash?: string,
+  directory: string, path: string, paths: ReadonlySet<string> = new Set([path]), known?: Known,
 ): Promise<IndexedFile & { facts?: GraphFacts } | undefined> {
   const bytes = await readWorkspaceFile(directory, path);
   try {
-    return parseFile(directory, path, new TextDecoder('utf-8', { fatal: true }).decode(bytes), paths, knownHash);
+    return parseFile(directory, path, new TextDecoder('utf-8', { fatal: true }).decode(bytes), paths, known);
   } catch {
     throw new Error('The file is malformed or contains a possible secret.');
   }
 }
 
-function parseFile(directory: string, path: string, text: string, paths: ReadonlySet<string>, knownHash?: string) {
+function parseFile(directory: string, path: string, text: string, paths: ReadonlySet<string>, known?: Known) {
   const code = codeFile.test(path);
   if (!code && !(dataFile.test(path) && dataMarker.test(text))) return;
-  const imports = code ? localImports(directory, path, text, paths) : [];
+  const hash = sha256([indexerVersion, text]);
+  const saved = known?.file.hash === hash ? known.file : undefined;
+  if (saved && (!code || known.samePaths)) return saved;
+  if (!code) return withCheckedNames({ path, hash, ...indexData(path, text) });
+
   // Another file can appear or disappear and change where an unchanged import leads.
-  const hash = createHash('sha256').update(JSON.stringify([indexerVersion, imports, text])).digest('hex');
-  if (hash === knownHash) return { path, hash };
-  const parsed = code ? { facts: indexCode(path, text, imports) } : indexData(path, text);
-  if (!parsed) return;
-  // Check the names here, so one bad file cannot fail the transaction that saves the others.
-  nodesInput.parse(parsed.facts.nodes.map(node => ({ ...node, source: fileSource(path), version: 1 })));
-  return { path, hash, ...parsed };
+  const specifiers = saved ? (JSON.parse(saved.imports) as Import[]).map(([specifier]) => specifier) : relativeImports(text);
+  const resolved = resolveImports(directory, path, specifiers, paths);
+  const imports = JSON.stringify(resolved);
+  if (saved?.imports === imports) return saved;
+  return withCheckedNames({ path, hash, imports, facts: indexCode(path, text, resolved) });
+}
+
+// Check the names here, so one bad file cannot fail the transaction that saves the others.
+function withCheckedNames(file: IndexedFile & { facts?: GraphFacts }) {
+  if (!file.facts) return;
+  nodesInput.parse(file.facts.nodes.map(node => ({ ...node, source: fileSource(file.path), version: 1 })));
+  return file;
 }
 
 type Target = { method?: string; url: string };
@@ -270,12 +298,24 @@ async function workspaceFiles(directory: string) {
   return { files: files.sort(), rejected };
 }
 
+// A file name is untrusted too, and a report can end up in a log.
+function reportedPath(path: string) {
+  try {
+    checkSecret('Path', path);
+    return path;
+  } catch {
+    return '[path withheld]';
+  }
+}
+
 /** Bring the graph up to date with one folder. The graph describes one workspace at a time. */
 export async function indexWorkspace(root: string, store: GraphIndexStore): Promise<IndexReport> {
   const { directory } = await checkedDirectory(root);
   const { files, rejected } = await workspaceFiles(directory);
   const paths = new Set(files);
-  const known = new Map(store.indexedFiles().map(({ path, hash }) => [path, hash]));
+  const scan = sha256(files);
+  const known = new Map(store.indexedFiles().map(({ scan: resolved, ...file }): [string, Known] =>
+    [file.path, { file, samePaths: resolved === scan }]));
   const changed: (IndexedFile & { facts: GraphFacts })[] = [];
   let unchanged = 0;
   for (const path of files) {
@@ -291,8 +331,11 @@ export async function indexWorkspace(root: string, store: GraphIndexStore): Prom
     }
   }
   // A rejected file loses its old facts and has no saved hash, so the next run reads it again.
-  store.saveFiles(changed, [...known.keys()]);
+  store.saveFiles(changed, [...known.keys()], scan);
   store.saveScenarioLinks(scenarioLinks(store));
   rejected.sort((a, b) => a.path < b.path ? -1 : 1);
-  return { indexed: changed.length, unchanged, removed: known.size, rejected };
+  return {
+    indexed: changed.length, unchanged, removed: known.size,
+    rejected: rejected.map(({ path, reason }) => ({ path: reportedPath(path), reason })),
+  };
 }

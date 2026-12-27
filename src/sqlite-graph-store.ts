@@ -28,7 +28,7 @@ export function graphTables(db: DatabaseSync) {
     PRIMARY KEY (to_kind, to_key, from_kind, from_key, source)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS graph_file_hashes (
-    path TEXT PRIMARY KEY, hash TEXT NOT NULL, blueprint TEXT
+    path TEXT PRIMARY KEY, hash TEXT NOT NULL, imports TEXT, blueprint TEXT, scan TEXT NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS graph_nodes_source ON graph_nodes (source);
   CREATE INDEX IF NOT EXISTS graph_edges_source ON graph_edges (source);
@@ -36,18 +36,20 @@ export function graphTables(db: DatabaseSync) {
 }
 
 export type GraphFacts = { nodes: GraphEntity[]; edges: Pick<GraphEdge, 'from' | 'to' | 'confidence'>[] };
-// The hash decides whether to analyze the file again. A scenario names its blueprint by digest.
-export type IndexedFile = { path: string; hash: string; blueprint?: string };
+// The hash covers the content. Imports are JSON pairs of a relative import and the file it leads to.
+// A scenario names its blueprint by digest.
+export type IndexedFile = { path: string; hash: string; imports?: string; blueprint?: string };
 
 // What the workspace indexer needs beyond the shared graph contract.
 export interface GraphIndexStore {
-  indexedFiles(): IndexedFile[];
-  // Replace every fact from the changed files and drop the removed ones, all in one transaction.
-  saveFiles(changed: (IndexedFile & { facts: GraphFacts })[], removed: string[]): void;
-  // Entities of one kind, each with a file that currently declares it.
+  // The scan identifies the paths that the saved imports were last resolved against.
+  indexedFiles(): (IndexedFile & { scan: string })[];
+  // Update the facts of the changed files and drop the removed ones, all in one transaction.
+  saveFiles(changed: (IndexedFile & { facts: GraphFacts })[], removed: string[], scan: string): void;
+  // Entities of one kind, each with a file that currently declares it. A node that only another source uses is left out.
   declared(kind: GraphEntity['kind']): { path: string; key: string }[];
   workflows(): Iterable<WorkflowHead>;
-  // Replace every link from saved scenarios. Links change with scenarios as well as with files.
+  // Update the links from saved scenarios. Links change with scenarios as well as with files.
   saveScenarioLinks(facts: GraphFacts): void;
 }
 
@@ -143,42 +145,54 @@ export function sqliteGraphStore(
     }
   }
 
-  // Each source lists both ends of its edges, so removing one source never leaves another's edge without an end.
-  function replaceSource(source: string, facts: GraphFacts) {
-    const { last } = db.prepare('SELECT max(version) AS last FROM graph_nodes WHERE source = ?').get(source) as { last: number | null };
+  // Write only what differs, so a row keeps its version until it changes. Each source lists both ends
+  // of its edges, so updating one source never leaves another's edge without an end.
+  function updateSource(source: string, facts: GraphFacts) {
+    const { last } = db.prepare(`SELECT max(version) AS last FROM (SELECT version FROM graph_nodes WHERE source = ?
+      UNION ALL SELECT version FROM graph_edges WHERE source = ?)`).get(source, source) as { last: number | null };
     const scan = { source, version: (last ?? 0) + 1 };
-    const nodes = nodesInput.parse(facts.nodes.map(node => ({ ...node, ...scan })));
-    const edges = edgesInput.parse(facts.edges.map(edge => ({ ...edge, ...scan })));
-    db.prepare('DELETE FROM graph_edges WHERE source = ?').run(source);
-    db.prepare(`DELETE FROM graph_nodes AS n WHERE source = ? AND (
+    const nodes = new Map(nodesInput.parse(facts.nodes.map(node => ({ ...node, ...scan })))
+      .map(node => [JSON.stringify([node.kind, node.key]), node]));
+    const edges = new Map(edgesInput.parse(facts.edges.map(edge => ({ ...edge, ...scan })))
+      .map(edge => [JSON.stringify([edge.from.kind, edge.from.key, edge.to.kind, edge.to.key, edge.confidence]), edge]));
+
+    const removeEdge = db.prepare('DELETE FROM graph_edges WHERE rowid = ?');
+    for (const { rowid, name } of db.prepare(`SELECT rowid, json_array(from_kind, from_key, to_kind, to_key, confidence) AS name
+      FROM graph_edges WHERE source = ?`).all(source))
+      if (!edges.delete(name as string)) removeEdge.run(rowid);
+    const removeNode = db.prepare(`DELETE FROM graph_nodes AS n WHERE rowid = ? AND (
       EXISTS (SELECT 1 FROM graph_nodes AS o WHERE o.kind = n.kind AND o.key = n.key AND o.source <> n.source)
       OR NOT EXISTS (SELECT 1 FROM graph_edges AS e WHERE (e.to_kind = n.kind AND e.to_key = n.key)
-        OR (e.from_kind = n.kind AND e.from_key = n.key)))`).run(source);
-    addNodes(nodes);
-    addEdges(edges);
+        OR (e.from_kind = n.kind AND e.from_key = n.key)))`);
+    for (const { rowid, name } of db.prepare('SELECT rowid, json_array(kind, key) AS name FROM graph_nodes WHERE source = ?').all(source))
+      if (!nodes.delete(name as string)) removeNode.run(rowid);
+    addNodes([...nodes.values()]);
+    addEdges([...edges.values()]);
   }
 
   return {
-    indexedFiles: () => db.prepare('SELECT path, hash, blueprint FROM graph_file_hashes').all() as IndexedFile[],
-    saveFiles(changed, removed) {
+    indexedFiles: () => db.prepare('SELECT path, hash, imports, blueprint, scan FROM graph_file_hashes')
+      .all() as ReturnType<GraphIndexStore['indexedFiles']>,
+    saveFiles(changed, removed, scan) {
       transaction(() => {
-        const save = db.prepare('REPLACE INTO graph_file_hashes (path, hash, blueprint) VALUES (?, ?, ?)');
-        for (const { path, hash, blueprint = null, facts } of changed) {
-          replaceSource(fileSource(path), facts);
-          save.run(path, hash, blueprint);
+        const save = db.prepare('REPLACE INTO graph_file_hashes (path, hash, imports, blueprint, scan) VALUES (?, ?, ?, ?, ?)');
+        for (const { path, hash, imports = null, blueprint = null, facts } of changed) {
+          updateSource(fileSource(path), facts);
+          save.run(path, hash, imports, blueprint, scan);
         }
         const forget = db.prepare('DELETE FROM graph_file_hashes WHERE path = ?');
         for (const path of removed) {
-          replaceSource(fileSource(path), { nodes: [], edges: [] });
+          updateSource(fileSource(path), { nodes: [], edges: [] });
           forget.run(path);
         }
+        db.prepare('UPDATE graph_file_hashes SET scan = ? WHERE scan <> ?').run(scan, scan);
       });
     },
-    declared: kind => db.prepare(`SELECT f.path, n.key FROM graph_file_hashes AS f
-      JOIN graph_nodes AS n ON n.source = ? || f.path WHERE n.kind = ? ORDER BY n.key, f.path`)
+    declared: kind => db.prepare(`SELECT f.path, e.from_key AS key FROM graph_file_hashes AS f JOIN graph_edges AS e
+      ON e.source = ? || f.path AND e.to_kind = 'file' AND e.to_key = f.path WHERE e.from_kind = ? ORDER BY key, f.path`)
       .all(fileSource(''), kind) as { path: string; key: string }[],
     workflows: () => heads(),
-    saveScenarioLinks: facts => transaction(() => replaceSource('scenarios', facts)),
+    saveScenarioLinks: facts => transaction(() => updateSource('scenarios', facts)),
     async sync() {
       transaction(() => {
         // A reference without its workflow row would block that workflow's next insert.
