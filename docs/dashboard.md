@@ -217,11 +217,16 @@ CSP violations and off-origin requests on the shell and during chart hover and r
 
 ## Read boundary
 
-The route map in [src/dashboard-api.ts](../src/dashboard-api.ts) registers three local reads.
+The route map in [src/dashboard-api.ts](../src/dashboard-api.ts) registers four local reads.
 
 - `GET /api/dashboard/connections`
 - `GET /api/dashboard/evals`
 - `GET /api/dashboard/activity`
+- `GET /api/dashboard/impact`
+
+The impact read returns the time, risk, safe flag and counts of the latest
+[change impact report](projects.md#change-impact), or null when there is none since Studio
+started. It leaves out file and workflow names. No tab shows it yet.
 
 For a new reader, call `getJson` with an exact local path and register it in the route map. The
 server validates Host first. The dashboard guard rejects non-GET methods (405)
