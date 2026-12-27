@@ -121,6 +121,16 @@ test('scrubs credentials inside JSON text and prose before disk write and reject
     'Set apiKey=abcdefgqwertyu first',
     'Send Bearer qwertyu with the request',
     'The bearer token qwertyu works',
+    'https://example.org/search?apiKey=abcdefgqwertyu&page=2',
+    'https://example.org/go?next=%2Fa%3FapiKey%3Dabcdefgqwertyu',
+    'result: apiKey=abcdefgqwertyu',
+    'Result: {"note": "apiKey=abcdefgqwertyu"',
+    'The api key: abcdefgqwertyu',
+    'Authorization: Bearer token: abcdefgqwertyu',
+    'Authorization: Bearer token:abcdefgqwertyu',
+    'Bearer: "qwertyu"',
+    'apiKey=true-qwertyu',
+    'password=[qwertyu]',
   ];
   for (const text of leaks) {
     const response = { content: [{ type: 'text', text }] };
@@ -165,7 +175,7 @@ test('recording, replay and validation all reject a __proto__ key', async () => 
   const value = JSON.parse('{"nested":{"__proto__":{"a":1}}}');
   const message = 'Cassette values cannot use the key __proto__.';
   const recorder = recordCassette();
-  await assert.rejects(recorder.call('tool', 'read', value, offline), { message });
+  await assert.rejects(recordCassette().call('tool', 'read', value, offline), { message });
   await assert.rejects(recordCassette().call('tool', 'read', {}, async () => value), { message });
   await recorder.call('tool', 'read', { nested: {} }, async () => 'ok');
   await assert.rejects(replayCassette(recorder.cassette()).call('tool', 'read', value, offline), { message });
@@ -173,6 +183,44 @@ test('recording, replay and validation all reject a __proto__ key', async () => 
     const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', ...fields }] };
     assert.throws(() => validateCassette(input), { message: 'Invalid cassette.' });
   }
+});
+
+test('scrubs configured secrets of any length and refuses blank ones', async () => {
+  const secrets = ['qwertyu', '90210'];
+  const response = { text: 'Use qwertyu now or password=qwertyuTail', json: '{"note":"qwertyu"}', zip: 90210, qwertyu: true };
+  const recorder = recordCassette({ secrets });
+  await recorder.call('tool', 'read qwertyu', {}, async () => response);
+  const cassette = recorder.cassette();
+  assert.doesNotMatch(JSON.stringify(cassette), /qwertyu|90210|Tail/);
+  validateCassette(cassette, { secrets });
+  for (const value of Object.values(response).slice(0, 3)) {
+    const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response: value }] };
+    assert.throws(() => validateCassette(input, { secrets }), /unscrubbed data/);
+  }
+  for (const secret of ['', '  ', undefined]) {
+    const message = 'Cassette secrets must be non-blank text.';
+    assert.throws(() => recordCassette({ secrets: [secret] }), { message });
+    assert.throws(() => replayCassette(cassette, { secrets: [secret] }), { message });
+  }
+});
+
+test('leaves JSON text valid when a value only ends with a credential label', async () => {
+  const recorder = recordCassette();
+  const text = '{"prompt":"Enter password:","next":"Enter token: ","count":1}';
+  await recorder.call('tool', 'read', {}, async () => text);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline), text);
+});
+
+test('a call that cannot be read fails the whole session', async () => {
+  const value = JSON.parse('{"__proto__":1}');
+  const replay = replayCassette(recordCassette().cassette());
+  await assert.rejects(replay.call('tool', 'extra', value, offline), /__proto__/);
+  await assert.rejects(replay.call('tool', 'extra', {}, offline), /__proto__/);
+  assert.throws(() => replay.finish(), /__proto__/);
+
+  const recorder = recordCassette();
+  await assert.rejects(recorder.call('tool', 'extra', value, offline), /__proto__/);
+  assert.throws(() => recorder.cassette(), { message: 'Cassette has an unfinished call.' });
 });
 
 test('keeps every entry of a map whose keys are redacted', async () => {
