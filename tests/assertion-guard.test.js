@@ -288,8 +288,12 @@ test('scenario digests bind hidden values and invalid scenarios throw a fixed er
   for (const input of [null, {}, { ...load, kind: 'synthetic-kind' }, { ...load, assertions: {} },
     { ...load, assertions: null }, { ...load, assertions: [{ check: 'equals', path: '', value: NaN }] },
     { ...load, assertions: [{ check: 'equals', path: '/password', value: 'synthetic123' }] },
+    { ...load, assertions: [{ check: 'schema', path: '', schema: { const: undefined } }] },
+    { ...load, assertions: [{ check: 'equals', path: '', value: { id: undefined } }] },
     { ...load, assertions: [{ check: 'matches', path: '', pattern: '(' }] }]) {
     assert.throws(() => guardScenario(load, input), /^Error: Invalid scenario$/);
     assert.throws(() => guardScenario(input, load), /^Error: Invalid scenario$/);
   }
+  const nulls = { ...load, assertions: [{ check: 'equals', path: '', value: { id: null } }] };
+  assert.deepEqual(outcome(nulls, structuredClone(nulls)), { kinds: [], weakening: false });
 });

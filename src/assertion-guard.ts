@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { diffArrays } from 'diff';
 import ts from 'typescript';
-import { copyJson, validateAssertions, type ScenarioAssertion } from './assertions.js';
+import { validateAssertions, type ScenarioAssertion } from './assertions.js';
 import { isAssertion, validatePlan, type Plan, type Step } from './plan.js';
 import { validateScenario, type Scenario } from './scenario.js';
 import { sensitiveWorkflowValue } from './sensitive.js';
@@ -237,7 +237,7 @@ export type GuardedScenario = Scenario & { assertions?: ScenarioAssertion[] };
 // The scenario envelope has no assertions field, so check the two parts separately.
 function checkedScenario(input: unknown) {
   try {
-    const { assertions = [], ...scenario } = copyJson(input) as Record<string, unknown>;
+    const { assertions = [], ...scenario } = input as Record<string, unknown>;
     return { scenario: validateScenario(scenario), assertions: validateAssertions(assertions) };
   } catch {
     throw new Error('Invalid scenario');

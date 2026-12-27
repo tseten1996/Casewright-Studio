@@ -47,7 +47,7 @@ const jsonSchema: z.ZodType = z.lazy(() => z.union([
   z.strictObject({
     ...notes, type: z.literal('string'), minLength: bound, maxLength: bound, pattern: z.string().optional(),
     format: z.enum(['email', 'uri', 'uuid', 'date-time', 'date', 'time', 'ipv4', 'ipv6']).optional(),
-  }).refine(compiles),
+  }).refine(({ pattern }) => compiles({ pattern, flags: 'u' })),
   z.strictObject({
     ...notes, type: z.enum(['number', 'integer']), minimum: limit, maximum: limit,
     exclusiveMinimum: limit, exclusiveMaximum: limit, multipleOf: z.number().positive().optional(),
@@ -89,17 +89,23 @@ export type AssertionResult = {
   diff: AssertionDiff[];
 };
 
-// JSON.stringify would turn these values into null, so an invalid reading could equal an expected null.
-function rejectLossy(this: unknown, _key: string, value: unknown) {
-  if (Object(value) instanceof Number && !Number.isFinite(Number(value))) throw new Error('Unsupported number');
-  if (Array.isArray(this) && ['undefined', 'function', 'symbol'].includes(typeof value))
-    throw new Error('Unsupported array item');
-  return value;
+function survivesJson(value: unknown) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object') return false;
+  return Array.isArray(value) || [Object.prototype, null].includes(Object.getPrototypeOf(value));
 }
 
-// A plain copy, so accessors cannot return different values later.
-export function copyJson(input: unknown): Json {
-  return JSON.parse(JSON.stringify(input, rejectLossy), (key, value) => {
+// A plain copy, so accessors cannot return different values later. JSON.stringify would drop or replace
+// other values without an error, which could remove a constraint or make an invalid reading equal null.
+// An undefined payload member is only a missing value.
+function copyJson(input: unknown, allowUndefined = false): Json {
+  function check(this: unknown, _key: string, value: unknown) {
+    if (!survivesJson(value) && !(allowUndefined && value === undefined && !Array.isArray(this)))
+      throw new Error('Unsupported value');
+    return value;
+  }
+  return JSON.parse(JSON.stringify(input, check), (key, value) => {
     // Zod drops this key, which would hide a difference.
     if (key === '__proto__') throw new Error('Unsupported key');
     // Zod reads inherited properties, so a missing "constructor" would count as present.
@@ -209,8 +215,31 @@ function withinTimeout<T>(check: () => T): T | undefined {
   }
 }
 
+type JsonSchema = z.core.JSONSchema.JSONSchema;
+
+// z.fromJSONSchema compiles patterns without the Unicode flag, which changes what \p{L} and "." match.
+// Build the nodes that can hold a pattern here, and leave the rest to Zod.
+function toZod(schema: JsonSchema): z.ZodType {
+  const convert = (node: JsonSchema) => z.fromJSONSchema(node, { registry: z.registry() });
+  const { pattern, anyOf, oneOf, properties = {}, required = [], additionalProperties = true, ...rest } = schema;
+  if (anyOf) return z.union(anyOf.map(toZod));
+  if (oneOf) return z.xor(oneOf.map(toZod));
+  if (pattern !== undefined) return convert(rest).check(z.regex(new RegExp(pattern, 'u')) as z.core.$ZodCheck<unknown>);
+  if (schema.type === 'array')
+    return convert({ ...rest, items: {} }).pipe(z.array(toZod(schema.items as JsonSchema)));
+  if (schema.type !== 'object') return convert(schema);
+
+  const shape = Object.fromEntries(Object.entries(properties).map(([key, node]) => {
+    const property = toZod(node as JsonSchema);
+    return [key, required.includes(key) ? property : property.optional()];
+  }));
+  if (additionalProperties === true) return z.looseObject(shape);
+  if (additionalProperties === false) return z.strictObject(shape);
+  return z.object(shape).catchall(toZod(additionalProperties));
+}
+
 function schemaDiff({ path: at, schema }: Extract<ScenarioAssertion, { check: 'schema' }>, actual: Json) {
-  const result = withinTimeout(() => z.fromJSONSchema(schema, { registry: z.registry() }).safeParse(actual));
+  const result = withinTimeout(() => toZod(schema).safeParse(actual));
   if (!result) return [{ path: at, expected: 'schema match', actual: 'timed out' }];
   return (result.error?.issues ?? []).slice(0, maxDiffs).map(issue => ({
     path: issue.path.reduce<string>(join, at),
@@ -259,7 +288,7 @@ export function evaluateAssertions(payload: unknown, assertions: unknown): Asser
   const checked = validateAssertions(assertions);
   let copy: Json;
   try {
-    copy = copyJson(payload);
+    copy = copyJson(payload, true);
   } catch {
     throw new Error('The payload must be JSON data.');
   }

@@ -180,6 +180,48 @@ test('values that JSON would turn into null are rejected, unlike a real null', (
   assert.equal(run(isNull, { reading: undefined }).passed, false);
 });
 
+test('schema patterns keep the Unicode meaning that they had in Zod', () => {
+  const agrees = (validator: z.ZodType, values: unknown[]) => {
+    const schema = z.toJSONSchema(validator);
+    for (const value of values)
+      assert.equal(run({ check: 'schema', path: '', schema }, value).passed, validator.safeParse(value).success, JSON.stringify(value));
+  };
+  const letters = z.string().regex(/^\p{L}+$/u);
+  assert.equal(letters.safeParse('abc').success, true);
+  agrees(letters, ['abc', 'p{L}', 'été', '1']);
+  agrees(z.string().regex(/^.$/u), ['a', '\u{1f600}', 'ab']);
+  // The pattern has to hold wherever a schema can nest.
+  agrees(z.strictObject({ names: z.array(z.union([letters, z.int()])).min(1), note: letters.optional() }),
+    [{ names: ['abc', 1] }, { names: ['p{L}'] }, { names: [] }, { names: ['a'], note: 'p{L}' }, { names: ['a'], extra: 1 }, {}]);
+  agrees(z.object({ id: z.int() }).catchall(letters), [{ id: 1, name: 'abc' }, { id: 1, name: 'p{L}' }]);
+  for (const format of [z.uuid(), z.iso.date(), z.iso.datetime(), z.ipv4()])
+    agrees(format, ['2026-01-02', '2026-01-02T03:04:05Z', '127.0.0.1', '6f2b1c9e-4d3a-4f5b-8c7d-9e0f1a2b3c4d', 'x']);
+});
+
+test('schemas keep their array, union and property rules', () => {
+  const unique = { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 3, uniqueItems: true };
+  const either = { oneOf: [{ type: 'number', minimum: 5 }, { type: 'integer' }] };
+  const open = { type: 'object', properties: { id: { type: 'integer' } }, additionalProperties: true };
+  for (const [schema, value, passed] of [
+    [unique, [1, 2], true], [unique, [1, 1], false], [unique, [1], false], [unique, [1, 2, 3, 4], false], [unique, [1, 'a'], false],
+    [either, 3, true], [either, 7.5, true], [either, 7, false],
+    [{ enum: [1, null, 'a'] }, null, true], [{ enum: [1, null, 'a'] }, 'b', false],
+    [open, { other: 1 }, true], [open, { id: 'a' }, false], [{ ...open, additionalProperties: false }, { other: 1 }, false],
+  ]) assert.equal(run({ check: 'schema', path: '', schema }, value).passed, passed, JSON.stringify([schema, value]));
+});
+
+test('definitions with members that JSON would drop are rejected, unlike an explicit null', () => {
+  for (const lost of [undefined, () => 1, Symbol('lost'), new Map([['id', 1]]), new Set([1]), /id/]) {
+    assert.throws(() => evaluateAssertions('anything', [{ check: 'schema', path: '', schema: { const: lost } }]), /^Error: Assertions must use/);
+    assert.throws(() => evaluateAssertions({}, [{ check: 'equals', path: '', value: { id: lost } }]), /^Error: Assertions must use/);
+  }
+  assert.throws(() => evaluateAssertions({ reading: new Map([['id', 1]]) }, []), /^Error: The payload must be JSON data\.$/);
+  assert.equal(run({ check: 'schema', path: '', schema: { const: null } }, null).passed, true);
+  assert.equal(run({ check: 'schema', path: '', schema: { const: null } }, 'anything').passed, false);
+  assert.equal(run({ check: 'equals', path: '', value: { id: null } }, { id: null }).passed, true);
+  assert.equal(run({ check: 'equals', path: '', value: { id: null } }, {}).passed, false);
+});
+
 test('payloads that are not JSON data are rejected', () => {
   const cyclic: any = {};
   cyclic.self = cyclic;
