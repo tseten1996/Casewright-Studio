@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, constants, link, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
+import { linkSync } from 'node:fs';
+import { chmod, constants, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { secretsFromEnv, type ScrubReport } from './scrubber.js';
@@ -19,7 +20,7 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     await chmod(folder, 0o700);
   }
 
-  async function save(source: string) {
+  async function save(source: string, signal?: AbortSignal) {
     await prepare();
     const name = randomUUID() + '.zip';
     const path = join(folder, name);
@@ -27,7 +28,9 @@ export function traceStore(root = join(homedir(), '.casewright')) {
     try {
       const { report } = await scrubTraceZip(source, temporary, { secrets: secretsFromEnv([]) });
       // Publish the complete private file exclusively under the download allowlist.
-      await link(temporary, path);
+      // Check and link in one synchronous step, so a cancelled save never publishes or prunes.
+      signal?.throwIfAborted();
+      linkSync(temporary, path);
       reports.set(name, report);
       if (reports.size > traceLimit) reports.delete(reports.keys().next().value);
     } finally {

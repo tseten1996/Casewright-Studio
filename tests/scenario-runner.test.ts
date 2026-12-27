@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,9 +14,10 @@ import { proofStore } from '../src/proof-store.js';
 import { fromPlan, scenarioDigest, type Scenario } from '../src/scenario.js';
 import {
   ApprovalRequiredError, browserRunner, RunnerRegistry, runScenario, StaleApprovalError, type ScenarioRunner,
+  type ScenarioRunResult,
 } from '../src/scenario-runner.js';
 import { makeServer } from '../src/server.js';
-import { traceStore } from '../src/traces.js';
+import { traceLimit, traceStore } from '../src/traces.js';
 import sample from '../examples/sample.json' with { type: 'json' };
 
 const api: Scenario = {
@@ -135,18 +137,18 @@ test('runner failures and malformed output become error results', async () => {
 });
 
 test('secrets in runner output are scrubbed from messages, keys and evidence', async () => {
-  const secret = 'synthetic-secret-value';
+  const secret = 'synthetic-private-value';
   const run = async () => ({
     passed: false, message: 'Rejected ' + secret,
-    evidence: { headers: { authorization: 'Bearer abc' }, [secret]: ['x ' + secret], note: 'pin-7' },
+    evidence: { headers: { cookie: 'sid=abc' }, [secret]: ['x ' + secret], note: 'pin-7' },
   });
   const options = { registry: registryWith(run), approvedDigest, secrets: [secret, 'pin-7'] };
   const result = await runScenario(api, options);
   assert.equal(result.message, 'Rejected [REDACTED]');
   assert.deepEqual(result.evidence, {
-    headers: { authorization: '[REDACTED]' }, '[REDACTED]': ['x [REDACTED]'], note: '[REDACTED]',
+    headers: { cookie: '[REDACTED]' }, '[REDACTED]': ['x [REDACTED]'], note: '[REDACTED]',
   });
-  assert.deepEqual(result.scrub.redactions, { 'env-secret': 4, 'auth-header': 1 });
+  assert.deepEqual(result.scrub.redactions, { 'env-secret': 4, token: 1 });
 
   const failing = registryWith(async () => { throw new Error('Login failed for ' + secret); });
   assert.equal((await runScenario(api, { ...options, registry: failing })).message, 'Login failed for [REDACTED]');
@@ -154,23 +156,26 @@ test('secrets in runner output are scrubbed from messages, keys and evidence', a
 
 test('short secrets, matching keys and sensitive fields never reach the result or the proof', async t => {
   const proofs = proofStore(await temporaryRoot(t));
-  const secrets = ['q7Zpk', 'x9!', '48213', 'evidence', 'passed'];
+  const secrets = ['q7Zpk', 'x9!', '48213', 'evidence', 'passed', 'password'];
   const run = async () => ({
     passed: false, message: 'Sent q7Zpk and x9!.',
     evidence: {
       q7Zpk: 1, log: 'before-x9!-after', nested: [{ 'id-x9!': 'q7Zpkq7Zpk' }], count: 48213,
-      password: 'plain', login: { pin: 1234, passcodes: ['one', { value: 'two' }], token: null }, step: 2,
+      password: 'synthetic-only', login: { pin: 1234, passcodes: ['one'], token: null }, step: 2,
+      token: { 'synthetic-key': true },
     },
   });
   const { proofId, ...result } = await runScenario(api, { registry: registryWith(run), approvedDigest, secrets, proofs });
   assert.equal(result.verdict, 'failed');
   assert.equal(result.message, 'Sent [REDACTED] and [REDACTED].');
   assert.deepEqual(result.evidence, {
-    '[REDACTED]': 1, log: 'before-[REDACTED]-after', nested: [{ 'id-[REDACTED]': '[REDACTED][REDACTED]' }],
-    count: '[REDACTED]', password: '[REDACTED]',
-    login: { pin: '[REDACTED]', passcodes: ['[REDACTED]', { value: '[REDACTED]' }], token: null }, step: 2,
+    // Both renamed keys share this name. The later one, password, held the hidden value.
+    '[REDACTED]': '[REDACTED]', log: 'before-[REDACTED]-after', nested: [{ 'id-[REDACTED]': '[REDACTED][REDACTED]' }],
+    count: '[REDACTED]',
+    login: { pin: '[REDACTED]', passcodes: '[REDACTED]', token: null }, step: 2, token: '[REDACTED]',
   });
-  assert.deepEqual(result.scrub.redactions, { 'env-secret': 8, token: 4 });
+  assert.deepEqual(result.scrub.redactions, { 'env-secret': 9, token: 4 });
+  assert.ok(!JSON.stringify(result).includes('synthetic-'));
   const { evidence } = JSON.parse(await text(await proofs.read(proofId, 'verdict.json')));
   assert.deepEqual(evidence, result.evidence);
 });
@@ -260,6 +265,44 @@ test('the browser runner runs an approved demo plan', async t => {
   assert.deepEqual(await readdir(join(root, 'traces')), [result.evidence.trace]);
 });
 
+// Fails instead of waiting forever when a run ends without opening the page.
+async function startedBefore(run: Promise<ScenarioRunResult>, requested: Promise<void>) {
+  await Promise.race([requested, run.then(({ message }) => assert.fail('The run ended early: ' + message))]);
+}
+
+test('cancelling during a trace save neither publishes the trace nor removes older ones', async t => {
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  for (const url of ['/demo', origin + '/demo']) {
+    const root = await temporaryRoot(t);
+    const folder = join(root, 'traces');
+    await mkdir(folder);
+    const older = Array.from({ length: traceLimit }, () => randomUUID() + '.zip').sort();
+    for (const name of older) await writeFile(join(folder, name), '');
+    const store = traceStore(root);
+    const controller = new AbortController();
+    let saves = 0;
+    const save: typeof store.save = (...args) => {
+      saves++;
+      const saving = store.save(...args);
+      controller.abort();
+      return saving;
+    };
+    const registry = new RunnerRegistry();
+    registry.register(browserRunner({ demoOrigin: origin, appOrigin: origin, traces: { save } }));
+    const scenario = fromPlan({ ...sample, url });
+    const result = await runScenario(scenario, {
+      registry, approvedDigest: scenarioDigest(scenario), signal: controller.signal,
+    });
+    assert.equal(saves, 1);
+    assert.equal(result.message, 'Run cancelled.');
+    assert.equal(result.evidence.trace, null);
+    assert.deepEqual((await readdir(folder)).sort(), older);
+  }
+});
+
 test('cancellation and the deadline stop the demo during startup and page load', async t => {
   let requests = 0;
   const requested = Promise.withResolvers<void>();
@@ -295,11 +338,13 @@ test('cancellation and the deadline stop the demo during startup and page load',
 
   const loading = new AbortController();
   const run = runScenario(scenario, { ...options, signal: loading.signal });
-  await requested.promise;
+  await startedBefore(run, requested.promise);
   loading.abort();
   assert.equal((await run).message, 'Run cancelled.');
   // The browser exits when its parent is killed.
-  while (await promisify(server.getConnections.bind(server))()) await delay(20);
+  const connections = promisify(server.getConnections.bind(server));
+  for (let wait = 0; wait < 250 && await connections(); wait++) await delay(20);
+  assert.equal(await connections(), 0);
   assert.equal(saves, 0);
 });
 
@@ -317,7 +362,7 @@ test('cancelling stops a local browser run', async t => {
   const scenario = fromPlan({ ...sample, url: appOrigin + '/form' });
   const controller = new AbortController();
   const run = runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario), signal: controller.signal });
-  await requested.promise;
+  await startedBefore(run, requested.promise);
   controller.abort();
   const result = await run;
   assert.equal(result.verdict, 'cancelled');

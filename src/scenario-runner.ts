@@ -7,7 +7,7 @@ import type { DemoWorkerInput, DemoWorkerOutput } from './demo-worker.js';
 import { runLocal } from './local-runner.js';
 import type { Plan } from './plan.js';
 import type { proofStore } from './proof-store.js';
-import { scrubHar, scrubText, secretsFromEnv, type ScrubKind, type ScrubReport } from './scrubber.js';
+import { emptyReport, mergeReports, scrubHar, scrubText, secretsFromEnv, type ScrubKind, type ScrubReport } from './scrubber.js';
 import { type Scenario, scenarioDigest, toPlan, validateScenario } from './scenario.js';
 import { browserEnvironment, sensitiveSegment } from './sensitive.js';
 import type { traceStore } from './traces.js';
@@ -103,9 +103,8 @@ async function runDemoWorker(plan: Plan, demoOrigin: string, signal: AbortSignal
       });
       child.send({ plan, demoOrigin, trace: traces && join(cwd, 'trace.zip') } satisfies DemoWorkerInput, () => {});
     });
-    if (signal.aborted) delete report.trace;
     // The worker leaves the raw trace in this folder. The store scrubs it before keeping it.
-    else if (report.trace) report.trace = await traces.save(report.trace).catch(() => null);
+    if (report.trace) report.trace = await traces.save(report.trace).catch(() => null);
     return report;
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -123,9 +122,11 @@ export function browserRunner({ demoOrigin, appOrigin = '', traces }: {
       if (plan.steps.some(step => step.action === 'screenshot'))
         throw new Error('Screenshot checks need a reviewed baseline. Run this plan in Studio.');
       if (plan.url === '/demo' && plan.rows) throw new Error('The demo cannot run data rows.');
+      // The runners call save without a signal, so a stopped run would still publish its trace.
+      const cancellable = traces && { save: (path: string) => traces.save(path, signal) };
       const { passed, message, ...evidence } = plan.url === '/demo'
-        ? await runDemoWorker(plan, demoOrigin, signal, traces)
-        : { message: undefined, ...await runLocal(plan, appOrigin, signal, undefined, traces) };
+        ? await runDemoWorker(plan, demoOrigin, signal, cancellable)
+        : { message: undefined, ...await runLocal(plan, appOrigin, signal, undefined, cancellable) };
       return { passed, message, evidence };
     },
   };
@@ -163,9 +164,14 @@ function typedValues(scenario: Scenario) {
   ];
 }
 
-// The shared scrubber skips secrets under eight characters and plain fields such as "password",
-// because it must keep trace files readable. Runner evidence has no such format to protect.
-function redactor(secrets: string[], typed: string[], report: ScrubReport) {
+function redact(report: ScrubReport, kind: ScrubKind) {
+  report.redactions[kind] = (report.redactions[kind] ?? 0) + 1;
+  return marker;
+}
+
+// The shared scrubber skips secrets under eight characters because it must keep trace files readable.
+// Runner evidence has no such format to protect.
+function replaceValues(input: unknown, secrets: string[], typed: string[], report: ScrubReport) {
   const usable = (value: string) => value && value !== marker;
   // Replacing a typed "1" inside every number and name would destroy the evidence, so match it as a word.
   const words = typed.filter(value => usable(value) && value.length < 4 && !secrets.includes(value));
@@ -175,26 +181,17 @@ function redactor(secrets: string[], typed: string[], report: ScrubReport) {
     return words.includes(value) ? `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])` : escaped;
   }).join('|') || '(?!)', 'gu');
 
-  function redact(kind: ScrubKind) {
-    report.redactions[kind] = (report.redactions[kind] ?? 0) + 1;
-    return marker;
-  }
-  const kindOf = (value: string) => secrets.includes(value) ? 'env-secret' : 'fill-value';
-  const text = (value: string) => value.split(marker)
-    .map(part => part.replace(pattern, match => redact(kindOf(match)))).join(marker);
+  const replace = (value: string) => redact(report, secrets.includes(value) ? 'env-secret' : 'fill-value');
+  const text = (value: string) => value.split(marker).map(part => part.replace(pattern, replace)).join(marker);
 
-  function visit(value: unknown, hidden = false): unknown {
-    if (typeof value === 'string') return hidden && usable(value) ? redact('token') : text(value);
-    if (typeof value === 'number') {
-      if (hidden) return redact('token');
-      return parts.includes(String(value)) ? redact(kindOf(String(value))) : value;
-    }
-    if (Array.isArray(value)) return value.map(item => visit(item, hidden));
+  function visit(value: unknown): unknown {
+    if (typeof value === 'string') return text(value);
+    if (typeof value === 'number') return parts.includes(String(value)) ? replace(String(value)) : value;
+    if (Array.isArray(value)) return value.map(visit);
     if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value)
-      .map(([key, child]) => [text(key), visit(child, hidden || sensitiveSegment(key))]));
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [text(key), visit(child)]));
   }
-  return visit;
+  return visit(input);
 }
 
 function sanitize(outcome: ScenarioRunOutcome, secrets: string[], typed: string[]) {
@@ -203,11 +200,15 @@ function sanitize(outcome: ScenarioRunOutcome, secrets: string[], typed: string[
     const { passed, message, evidence } = outcomeSchema.parse(JSON.parse(JSON.stringify(outcome)));
     // Scrub the contents only, so a secret that matches a result field cannot rename it.
     const options = { secrets: [...secrets, ...typed] };
-    const { har, report: scrub } = scrubHar(evidence, options);
-    const visit = redactor(secrets, typed, scrub);
+    const fields = emptyReport();
+    // Hide sensitive fields first. The steps below can rename the keys that identify them.
+    const visible = JSON.parse(JSON.stringify(evidence, (key, value) =>
+      value !== null && sensitiveSegment(key) ? redact(fields, 'token') : value));
+    const { har, report } = scrubHar(visible, options);
+    const scrub = mergeReports(fields, report);
     return {
-      passed, message: visit(scrubText(message, scrub, options)) as string,
-      evidence: visit(har) as Record<string, unknown>, scrub,
+      passed, message: replaceValues(scrubText(message, scrub, options), secrets, typed, scrub) as string,
+      evidence: replaceValues(har, secrets, typed, scrub) as Record<string, unknown>, scrub,
     };
   } catch {
     // Parser messages can quote the output, so do not repeat them.
