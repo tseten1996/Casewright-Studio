@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { emptyReport, scrubHar, scrubText, type ScrubOptions, type ScrubReport } from './scrubber.js';
-import { configuredSecrets, sensitiveSegment } from './sensitive.js';
+import { configuredSecrets, credentialValue, sensitiveSegment } from './sensitive.js';
 
 const call = { kind: z.enum(['llm', 'tool']), name: z.string().min(1), request: z.json() };
 const cassetteSchema = z.strictObject({
@@ -36,6 +36,12 @@ const personalData = new RegExp([
 
 // A bearer value of any length, including after the words "token" or "token:".
 const bearer = /\bBearer(?:\s*[:=]\s*|\s+)(?:token(?:\s*[:=]\s*|\s+))?\\*["']?[\w.+/~=-]+/gi;
+// Private keys, authorization headers and well-known token formats, matched whole like the shared scrubber does.
+const token = /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)|(?<=\bauthorization:[ \t]{0,64})Basic[ \t]+[\w.+/~=-]+|\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sk-[\w-]{12,}|gh[pousr]_[\w-]+|github_pat_[\w-]+)/gi;
+const basic = /\bBasic[ \t]+[\w.+/~=-]+/gi;
+// A query parameter in a URL, which may be HTML-escaped, JSON-escaped or percent-encoded inside another URL.
+const query = /(?:[?&](?:amp;)?|\\u0026|%(?:25)*(?:3F|26))([^\s?&#=%"<>]+)(?:=|%(?:25)*3D)/gi;
+const queryValue = /[^\s&#"<>]+/y;
 // A name with an optional closing quote, then a separator that may be percent-encoded.
 const label = /(?<![\w.-])([\w.-]+)(\\*["'])?(?:\s*[:=]\s*|%3[AD])/gi;
 // A quoted, escaped or bare value. JSON null, booleans, containers and a whole marker do not match.
@@ -47,38 +53,75 @@ function privateField(name: string, numeric: boolean) {
   return sensitiveSegment(name) && !(numeric && /tokens$/i.test(name));
 }
 
-// The shared scrubber skips secrets shorter than eight characters, so cassettes replace them all here.
-function redactSecrets(text: string, secrets: string[]) {
-  for (const secret of secrets)
-    text = text.split(marker).map(part => part.replaceAll(secret, marker)).join(marker);
-  return text;
+type Span = [start: number, end: number];
+
+function matches(text: string, pattern: RegExp): Span[] {
+  return Array.from(text.matchAll(pattern), match => [match.index, match.index + match[0].length]);
 }
 
-function redactLabeled(text: string) {
-  let output = '', start = 0;
+// The shared scrubber skips secrets shorter than eight characters, so cassettes find them all here.
+function secretSpans(text: string, secrets: string[]) {
+  const spans: Span[] = [];
+  for (const secret of secrets)
+    for (let at = -1; (at = text.indexOf(secret, at + 1)) >= 0; ) spans.push([at, at + secret.length]);
+  return spans;
+}
+
+function labeledSpans(text: string) {
+  const spans: Span[] = [];
   label.lastIndex = 0;
   for (let match; (match = label.exec(text)); ) {
     const [, name, quote] = match;
     // Prose uses words such as "email:" as labels, so bare names need to be credentials.
     // Look back a little for names with a space, such as "api key".
-    const sensitiveName = quote ? sensitiveSegment(name) :
-      credentialName.test(text.slice(Math.max(0, match.index - 8), match.index + name.length));
+    const credential = credentialName.test(text.slice(Math.max(0, match.index - 8), match.index + name.length));
     // Continue right after an ordinary label, because its value can hold another one.
-    if (!sensitiveName) continue;
+    if (!sensitiveSegment(name) && (quote || !credential)) continue;
     const valueStart = labelValue.lastIndex = label.lastIndex;
     const value = labelValue.exec(text)?.[0];
-    if (!value || (quote && !privateField(name, /^\d+$/.test(value)))) continue;
-    const wrapper = value.match(/^\\*["']/)?.[0] ?? '';
-    output += text.slice(start, valueStart) + wrapper + marker + wrapper;
-    start = label.lastIndex = valueStart + value.length;
+    if (!value) continue;
+    // Keep the quotes around the value. A value cut short has no closing quote.
+    const open = value.match(/^\\*["']/)?.[0].length ?? 0;
+    const close = open && value.length >= 2 * open && value.endsWith(value.slice(0, open)) ? open : 0;
+    const content = value.slice(open, value.length - close);
+    if (quote ? !privateField(name, /^\d+$/.test(value)) : !credential && !credentialValue(content)) continue;
+    label.lastIndex = valueStart + value.length;
+    spans.push([valueStart + open, label.lastIndex - close]);
   }
-  return output + text.slice(start);
+  return spans;
 }
 
+function querySpans(text: string) {
+  const spans: Span[] = [];
+  query.lastIndex = 0;
+  for (let match; (match = query.exec(text)); ) {
+    // Continue right after an ordinary parameter, because its value can hold another URL.
+    if (!sensitiveSegment(match[1])) continue;
+    const start = queryValue.lastIndex = query.lastIndex;
+    if (!queryValue.test(text)) continue;
+    query.lastIndex = queryValue.lastIndex;
+    spans.push([start, query.lastIndex]);
+  }
+  return spans;
+}
+
+// Find everything in the original text before replacing any of it. Replacing one match first could
+// rename a label or split a credential or secret, and leave the rest of it behind.
 function redactFragments(text: string, options: ScrubOptions, report: ScrubReport) {
-  // Remove whole bearer phrases before the shared scrubber can take only their first word.
-  const phrases = redactSecrets(text, options.secrets).replace(bearer, marker);
-  return redactLabeled(scrubText(phrases, report, options)).replace(personalData, marker);
+  const spans = [
+    ...secretSpans(text, options.secrets), ...labeledSpans(text), ...querySpans(text),
+    ...matches(text, bearer), ...matches(text, token), ...matches(text, personalData),
+    // "Basic" is also an ordinary word, so let the shared scrubber decide.
+    ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
+    // Existing markers take part, so a secret such as "RED" cannot split them.
+    ...matches(text, /\[REDACTED\]/g),
+  ].sort((a, b) => a[0] - b[0]);
+  let output = '', end = 0;
+  for (const [start, stop] of spans) {
+    if (!end || start >= end) output += text.slice(end, start) + marker;
+    end = Math.max(end, stop);
+  }
+  return scrubText(output + text.slice(end), report, options);
 }
 
 function redactText(text: string, options: ScrubOptions, report: ScrubReport): string {
@@ -100,12 +143,14 @@ function redactText(text: string, options: ScrubOptions, report: ScrubReport): s
   return JSON.stringify(cleaned);
 }
 
-function redactValue(value: unknown, options: ScrubOptions, report: ScrubReport, hidden = false): unknown {
-  if (hidden && (typeof value === 'string' || typeof value === 'number')) return marker;
+// The shared scrubber hides whole fields by their context, such as { name: 'apiKey', value }. It reads
+// the original names here, because redacting a configured secret can change them.
+function redactValue(value: unknown, shared: unknown, options: ScrubOptions, report: ScrubReport, hidden = false): unknown {
+  if (shared === marker || (hidden && (typeof value === 'string' || typeof value === 'number'))) return marker;
   if (typeof value === 'string') return redactText(value, options, report);
-  if (typeof value === 'number' && redactSecrets(String(value), options.secrets) !== String(value)) return marker;
+  if (typeof value === 'number' && secretSpans(String(value), options.secrets).length) return marker;
   if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(item => redactValue(item, options, report, hidden));
+  if (Array.isArray(value)) return value.map((item, i) => redactValue(item, shared?.[i], options, report, hidden));
   const names = new Set<string>();
   let copies = 1;
   return Object.fromEntries(Object.entries(value).map(([key, child]) => {
@@ -114,18 +159,25 @@ function redactValue(value: unknown, options: ScrubOptions, report: ScrubReport,
     // Two private keys can redact to the same name. Number them so no entry is lost.
     while (names.has(name)) name = base + ' ' + ++copies;
     names.add(name);
-    return [name, redactValue(child, options, report, hidden || privateField(name, typeof child === 'number'))];
+    // Judge the name before configured secrets are cut from it. An imported key may already be cut,
+    // such as "[REDACTED]Key", so judge what is left. An email used as a key is not a label.
+    const original = redactFragments(key, { secrets: [] }, report).replaceAll(marker, '');
+    const isPrivate = privateField(original, typeof child === 'number');
+    return [name, redactValue(child, shared?.[scrubText(key, emptyReport())], options, report, hidden || isPrivate)];
   }));
 }
 
 // One redaction can expose another, so repeat until nothing changes. Replay relies on this:
 // scrubbing a recorded value again must leave it as it is.
 function scrubJson(value: unknown, options: ScrubOptions, report: ScrubReport): unknown {
+  function scrubShared(body: unknown, sharedOptions?: ScrubOptions) {
+    const result = scrubHar({ body }, sharedOptions);
+    report.reviewRequired ||= result.report.reviewRequired;
+    return (result.har as { body: unknown }).body;
+  }
   for (let previous: unknown; !isDeepStrictEqual(value, previous);) {
     previous = value;
-    const result = scrubHar({ body: redactValue(value, options, report) }, options);
-    report.reviewRequired ||= result.report.reviewRequired;
-    value = (result.har as { body: unknown }).body;
+    value = scrubShared(redactValue(value, scrubShared(value), options, report), options);
   }
   return value;
 }

@@ -147,6 +147,89 @@ test('scrubs credentials inside JSON text and prose before disk write and reject
   }
 });
 
+async function assertScrubbedAndRejected(response: unknown, leaked: RegExp, secrets: string[] = []) {
+  const label = JSON.stringify(response);
+  const folder = await mkdtemp(join(tmpdir(), 'casewright-cassette-'));
+  try {
+    const recorder = recordCassette({ secrets });
+    await recorder.call('tool', 'read', {}, async () => response);
+    const file = join(folder, 'cassette.json');
+    await writeFile(file, JSON.stringify(recorder.cassette()));
+    const saved = await readFile(file, 'utf8');
+    assert.doesNotMatch(saved, leaked, label);
+    validateCassette(JSON.parse(saved), { secrets });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+  const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
+  assert.throws(() => validateCassette(input, { secrets }),
+    { message: 'Cassette contains unscrubbed data. Record it again.' }, label);
+}
+
+test('a configured secret inside a field name does not expose the field value', async () => {
+  const responses = [
+    { apiKey: 'qwertyu' },
+    { apiKey: { nested: ['qwertyu'] } },
+    { text: '{"apiKey":"qwertyu"}' },
+    { text: 'Result: {"apiKey": "qwertyu"' },
+    { text: 'Set apiKey=qwertyu first' },
+    { text: 'https://example.org/search?apiKey=qwertyu' },
+    { name: 'apiKey', value: 'qwertyu' },
+    { headers: [{ name: 'x-api-key', value: 'qwertyu' }] },
+  ];
+  for (const response of responses) await assertScrubbedAndRejected(response, /qwertyu|api/, ['api']);
+  await assertScrubbedAndRejected({ headers: { Cookie: 'qwertyu' } }, /qwertyu/, ['Cook']);
+  await assertScrubbedAndRejected('session=qwertyu12345', /qwertyu/, ['sess']);
+  // This is how the leak looked on disk, so such a file must be refused as well.
+  const entries = [{ kind: 'tool', name: 'read', request: {}, response: { '[REDACTED]Key': 'qwertyu' } }];
+  assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries }, { secrets: ['api'] }), /unscrubbed data/);
+});
+
+test('a configured secret inside a credential does not leave the rest of it', async () => {
+  const texts = [
+    'Send Bearer abc7qwertyu with the request',
+    'Send Bearer 7qwertyu with the request',
+    'Authorization: Bearer token: abc7qwertyu',
+    'Use sk-synth7qwertyu0123 now',
+    'Use ghp_7qwertyu now',
+    'Send Basic cXdl7cnR5dT/qwertyu now',
+    'Authorization: Basic ab7qwertyu',
+    '-----BEGIN PRIVATE KEY-----\nab7qwertyu\n-----END PRIVATE KEY-----',
+    'Mail abc7qwertyu@example.com',
+    'password=abc7qwertyu',
+  ];
+  for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, ['7']);
+  await assertScrubbedAndRejected('Send Bearer qwertyu now', /qwertyu/, ['ear']);
+});
+
+test('removes a configured secret whole when it contains or overlaps a credential', async () => {
+  const secret = 'db://synthetic-user:synthetic-pass@host/db?password=qwertyu123';
+  await assertScrubbedAndRejected({ text: `Connect to ${secret} now` }, /synthetic|qwertyu/, [secret]);
+  await assertScrubbedAndRejected('one-two-three', /one|two|three/, ['one-two', 'two-three']);
+});
+
+test('applies the sensitive query parameter policy to URLs in text', async () => {
+  const url = 'https://example.org/search?page=2&key=qwertyuiop';
+  await assertScrubbedAndRejected({ url, content: [{ type: 'text', text: url }] }, /qwertyu/);
+  const texts = [
+    url,
+    `Open ${url}#top, then continue`,
+    `Result: {"link": "${url}"`,
+    JSON.stringify({ link: url }),
+    '<a href="https://example.org/?page=2&amp;key=qwertyuiop">Open</a>',
+    'https://example.org/go?next=/a?key=qwertyuiop',
+    'https://example.org/go?next=%2Fa%3Fkey%3Dqwertyuiop',
+    '/search?session=qwertyuiop',
+  ];
+  for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  await assertScrubbedAndRejected({ content: [{ type: 'text', text: url }] }, /qwertyu/, ['ke']);
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => `Open ${url}&sort=name#top now`);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    'Open https://example.org/search?page=2&key=[REDACTED]&sort=name#top now');
+});
+
 test('scrubbed JSON text stays valid and keeps its ordinary values', async () => {
   const recorder = recordCassette();
   await recorder.call('tool', 'read', {}, async () => '{"apiKey":"abcdefgqwertyu","token":null,"totalTokens":12,"count":2}');
