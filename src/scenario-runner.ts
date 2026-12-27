@@ -1,9 +1,15 @@
+import { fork, spawnSync, type ChildProcess } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
+import type { DemoWorkerInput, DemoWorkerOutput } from './demo-worker.js';
 import { runLocal } from './local-runner.js';
-import { type proofStore, shortRedactor } from './proof-store.js';
-import { runDemo } from './runner.js';
-import { scrubHar, secretsFromEnv, type ScrubReport } from './scrubber.js';
+import type { Plan } from './plan.js';
+import type { proofStore } from './proof-store.js';
+import { scrubHar, scrubText, secretsFromEnv, type ScrubKind, type ScrubReport } from './scrubber.js';
 import { type Scenario, scenarioDigest, toPlan, validateScenario } from './scenario.js';
+import { browserEnvironment, sensitiveSegment } from './sensitive.js';
 import type { traceStore } from './traces.js';
 
 export type ScenarioRunContext = { signal: AbortSignal };
@@ -58,9 +64,57 @@ export class RunnerRegistry {
   }
 }
 
+type Traces = Pick<ReturnType<typeof traceStore>, 'save'>;
+
+// Killing the worker alone would leave Playwright running.
+function killTree(child: ChildProcess) {
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The group already exited.
+  }
+}
+
+async function runDemoWorker(plan: Plan, demoOrigin: string, signal: AbortSignal, traces?: Traces) {
+  const cwd = await mkdtemp(join(tmpdir(), 'casewright-scenario-'));
+  try {
+    const report = await new Promise<DemoWorkerOutput['report']>((resolve, reject) => {
+      if (signal.aborted) return reject(new Error('Run cancelled.'));
+      const child = fork(new URL('./demo-worker.js', import.meta.url), [], {
+        cwd, env: { ...browserEnvironment(), TMPDIR: cwd, TMP: cwd, TEMP: cwd },
+        execArgv: [], detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      });
+      let output: DemoWorkerOutput = { error: 'The demo worker stopped unexpectedly.' };
+      const stop = () => killTree(child);
+      signal.addEventListener('abort', stop, { once: true });
+      child.on('message', (message: DemoWorkerOutput) => { output = message; });
+      child.once('error', () => {
+        signal.removeEventListener('abort', stop);
+        reject(new Error('Could not start the demo worker.'));
+      });
+      child.once('close', () => {
+        signal.removeEventListener('abort', stop);
+        if (output.report) resolve(output.report);
+        else reject(new Error(output.error));
+      });
+      child.send({ plan, demoOrigin, trace: traces && join(cwd, 'trace.zip') } satisfies DemoWorkerInput, () => {});
+    });
+    if (signal.aborted) delete report.trace;
+    // The worker leaves the raw trace in this folder. The store scrubs it before keeping it.
+    else if (report.trace) report.trace = await traces.save(report.trace).catch(() => null);
+    return report;
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 // Origins come from the server configuration, never from a scenario.
 export function browserRunner({ demoOrigin, appOrigin = '', traces }: {
-  demoOrigin: string; appOrigin?: string; traces?: Pick<ReturnType<typeof traceStore>, 'save'>;
+  demoOrigin: string; appOrigin?: string; traces?: Traces;
 }): ScenarioRunner {
   return {
     kind: 'browser',
@@ -69,9 +123,8 @@ export function browserRunner({ demoOrigin, appOrigin = '', traces }: {
       if (plan.steps.some(step => step.action === 'screenshot'))
         throw new Error('Screenshot checks need a reviewed baseline. Run this plan in Studio.');
       if (plan.url === '/demo' && plan.rows) throw new Error('The demo cannot run data rows.');
-      // The demo runner takes no signal, but it stops itself after 25 seconds.
       const { passed, message, ...evidence } = plan.url === '/demo'
-        ? await runDemo(plan, demoOrigin, false, traces)
+        ? await runDemoWorker(plan, demoOrigin, signal, traces)
         : { message: undefined, ...await runLocal(plan, appOrigin, signal, undefined, traces) };
       return { passed, message, evidence };
     },
@@ -95,8 +148,10 @@ const maxTimeout = 7_200_000;
 const abortGrace = 3000;
 const unresponsive = new Error('The runner did not confirm that it stopped.');
 
+const marker = '[REDACTED]';
+
 const outcomeSchema = z.object({
-  passed: z.boolean(), message: z.string().optional(), evidence: z.record(z.string(), z.unknown()).default({}),
+  passed: z.boolean(), message: z.string().default(''), evidence: z.record(z.string(), z.unknown()).default({}),
 });
 
 function typedValues(scenario: Scenario) {
@@ -108,14 +163,52 @@ function typedValues(scenario: Scenario) {
   ];
 }
 
+// The shared scrubber skips secrets under eight characters and plain fields such as "password",
+// because it must keep trace files readable. Runner evidence has no such format to protect.
+function redactor(secrets: string[], typed: string[], report: ScrubReport) {
+  const usable = (value: string) => value && value !== marker;
+  // Replacing a typed "1" inside every number and name would destroy the evidence, so match it as a word.
+  const words = typed.filter(value => usable(value) && value.length < 4 && !secrets.includes(value));
+  const parts = [...secrets, ...typed].filter(value => usable(value) && !words.includes(value));
+  const pattern = new RegExp([...parts, ...words].sort((a, b) => b.length - a.length).map(value => {
+    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return words.includes(value) ? `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])` : escaped;
+  }).join('|') || '(?!)', 'gu');
+
+  function redact(kind: ScrubKind) {
+    report.redactions[kind] = (report.redactions[kind] ?? 0) + 1;
+    return marker;
+  }
+  const kindOf = (value: string) => secrets.includes(value) ? 'env-secret' : 'fill-value';
+  const text = (value: string) => value.split(marker)
+    .map(part => part.replace(pattern, match => redact(kindOf(match)))).join(marker);
+
+  function visit(value: unknown, hidden = false): unknown {
+    if (typeof value === 'string') return hidden && usable(value) ? redact('token') : text(value);
+    if (typeof value === 'number') {
+      if (hidden) return redact('token');
+      return parts.includes(String(value)) ? redact(kindOf(String(value))) : value;
+    }
+    if (Array.isArray(value)) return value.map(item => visit(item, hidden));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value)
+      .map(([key, child]) => [text(key), visit(child, hidden || sensitiveSegment(key))]));
+  }
+  return visit;
+}
+
 function sanitize(outcome: ScenarioRunOutcome, secrets: string[], typed: string[]) {
   try {
     // A JSON copy drops undefined fields and accessors, which the scrubber rejects.
-    const plain = outcomeSchema.parse(JSON.parse(JSON.stringify(outcome)));
-    const { har, report: scrub } = scrubHar(plain, { secrets: [...secrets, ...typed] });
-    const clean = shortRedactor(typed, secrets, scrub);
-    const output: z.infer<typeof outcomeSchema> = JSON.parse(JSON.stringify(har, clean));
-    return { ...output, scrub };
+    const { passed, message, evidence } = outcomeSchema.parse(JSON.parse(JSON.stringify(outcome)));
+    // Scrub the contents only, so a secret that matches a result field cannot rename it.
+    const options = { secrets: [...secrets, ...typed] };
+    const { har, report: scrub } = scrubHar(evidence, options);
+    const visit = redactor(secrets, typed, scrub);
+    return {
+      passed, message: visit(scrubText(message, scrub, options)) as string,
+      evidence: visit(har) as Record<string, unknown>, scrub,
+    };
   } catch {
     // Parser messages can quote the output, so do not repeat them.
     throw new Error('The runner returned an invalid result.');
@@ -155,7 +248,10 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
   const timer = setTimeout(() => deadline.abort(expired), timeoutMs);
   let output: ReturnType<typeof sanitize>, cause: ScenarioRunResult['cause'], note = '';
   try {
-    const outcome = signal.aborted ? { passed: false } : await invoke(runner, scenario, signal);
+    const outcome = signal.aborted ? { passed: false } : await invoke(runner, scenario, signal).finally(() => {
+      // Blocking work can delay the timer past the end of the run. An earlier cancellation keeps its reason.
+      if (performance.now() - start >= timeoutMs) deadline.abort(expired);
+    });
     output = sanitize(outcome, secrets, typed);
   } catch (error) {
     cause = 'runner error';

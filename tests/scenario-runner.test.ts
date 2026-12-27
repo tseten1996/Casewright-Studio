@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { proofStore } from '../src/proof-store.js';
 import { fromPlan, scenarioDigest, type Scenario } from '../src/scenario.js';
 import {
@@ -150,19 +152,67 @@ test('secrets in runner output are scrubbed from messages, keys and evidence', a
   assert.equal((await runScenario(api, { ...options, registry: failing })).message, 'Login failed for [REDACTED]');
 });
 
+test('short secrets, matching keys and sensitive fields never reach the result or the proof', async t => {
+  const proofs = proofStore(await temporaryRoot(t));
+  const secrets = ['q7Zpk', 'x9!', '48213', 'evidence', 'passed'];
+  const run = async () => ({
+    passed: false, message: 'Sent q7Zpk and x9!.',
+    evidence: {
+      q7Zpk: 1, log: 'before-x9!-after', nested: [{ 'id-x9!': 'q7Zpkq7Zpk' }], count: 48213,
+      password: 'plain', login: { pin: 1234, passcodes: ['one', { value: 'two' }], token: null }, step: 2,
+    },
+  });
+  const { proofId, ...result } = await runScenario(api, { registry: registryWith(run), approvedDigest, secrets, proofs });
+  assert.equal(result.verdict, 'failed');
+  assert.equal(result.message, 'Sent [REDACTED] and [REDACTED].');
+  assert.deepEqual(result.evidence, {
+    '[REDACTED]': 1, log: 'before-[REDACTED]-after', nested: [{ 'id-[REDACTED]': '[REDACTED][REDACTED]' }],
+    count: '[REDACTED]', password: '[REDACTED]',
+    login: { pin: '[REDACTED]', passcodes: ['[REDACTED]', { value: '[REDACTED]' }], token: null }, step: 2,
+  });
+  assert.deepEqual(result.scrub.redactions, { 'env-secret': 8, token: 4 });
+  const { evidence } = JSON.parse(await text(await proofs.read(proofId, 'verdict.json')));
+  assert.deepEqual(evidence, result.evidence);
+});
+
+test('a result that settles after the deadline cannot pass', async () => {
+  // Synchronous work keeps the deadline timer from firing before the runner settles.
+  const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  const late = registryWith(async () => {
+    block();
+    return { passed: true, evidence: { requests: 1 } };
+  });
+  const result = await runScenario(api, { registry: late, approvedDigest, timeoutMs: 5 });
+  assert.equal(result.verdict, 'failed');
+  assert.equal(result.cause, 'timed out');
+  assert.deepEqual(result.evidence, { requests: 1 });
+
+  const controller = new AbortController();
+  const cancelled = registryWith(async () => {
+    controller.abort();
+    block();
+    return { passed: true };
+  });
+  const options = { registry: cancelled, approvedDigest, timeoutMs: 5, signal: controller.signal };
+  assert.equal((await runScenario(api, options)).verdict, 'cancelled');
+});
+
 test('values a browser plan types are scrubbed from its evidence', async () => {
   const scenario = fromPlan({
     title: 'Drivers', url: '/demo', steps: [
       { action: 'fill', locator: { by: 'label', name: 'License number' }, value: 'D225X', parameter: 'license' },
+      { action: 'fill', locator: { by: 'label', name: 'Quantity' }, value: '1' },
       { action: 'visible', locator: { by: 'role', role: 'list', name: 'Drivers' } },
     ],
     rows: [{ name: 'Long', values: { license: 'License-998877' } }],
   });
-  const run = async () => ({ passed: true, evidence: { text: 'Added D225X and License-998877' } });
+  const run = async () => ({ passed: true, evidence: { text: 'Added D225X and License-998877', D225X: '1 of 21', failedStep: 1 } });
   const result = await runScenario(scenario, {
     registry: registryWith(run, 'browser'), approvedDigest: scenarioDigest(scenario),
   });
-  assert.deepEqual(result.evidence, { text: 'Added [REDACTED] and [REDACTED]' });
+  assert.deepEqual(result.evidence, {
+    text: 'Added [REDACTED] and [REDACTED]', '[REDACTED]': '[REDACTED] of 21', failedStep: 1,
+  });
 });
 
 async function temporaryRoot(t: TestContext) {
@@ -208,6 +258,49 @@ test('the browser runner runs an approved demo plan', async t => {
   assert.equal(result.verdict, 'passed', result.message);
   assert.equal(result.evidence.browser, 'Chromium');
   assert.deepEqual(await readdir(join(root, 'traces')), [result.evidence.trace]);
+});
+
+test('cancellation and the deadline stop the demo during startup and page load', async t => {
+  let requests = 0;
+  const requested = Promise.withResolvers<void>();
+  // The page never loads, so a run that starts can only end by being stopped.
+  const server = createServer(() => {
+    requests++;
+    requested.resolve();
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  let saves = 0;
+  const save = async () => String(++saves);
+  const demoOrigin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const registry = new RunnerRegistry();
+  registry.register(browserRunner({ demoOrigin, traces: { save } }));
+  const scenario = fromPlan(sample);
+  const options = { registry, approvedDigest: scenarioDigest(scenario) };
+
+  const starting = new AbortController();
+  const [cancelled, expired] = await Promise.all([
+    runScenario(scenario, { ...options, signal: starting.signal }),
+    runScenario(scenario, { ...options, timeoutMs: 100 }),
+    delay(10).then(() => starting.abort()),
+  ]);
+  assert.equal(cancelled.message, 'Run cancelled.');
+  assert.equal(expired.message, 'The run exceeded its 100 ms deadline.');
+  // A whole demo run takes about a second, so a surviving one would send its first request here.
+  await delay(3000);
+  assert.equal(requests, 0);
+
+  const loading = new AbortController();
+  const run = runScenario(scenario, { ...options, signal: loading.signal });
+  await requested.promise;
+  loading.abort();
+  assert.equal((await run).message, 'Run cancelled.');
+  // The browser exits when its parent is killed.
+  while (await promisify(server.getConnections.bind(server))()) await delay(20);
+  assert.equal(saves, 0);
 });
 
 test('cancelling stops a local browser run', async t => {
