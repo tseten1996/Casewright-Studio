@@ -34,7 +34,7 @@ export function saveScaffold(target: ScaffoldDestination, files: ScaffoldFile[])
       else if (status === 2) reject(occupied());
       else if (status === 3) reject(conflict('The destination changed. Review the folder again.'));
       else if (status === 4)
-        reject(new Error('This system could not move the finished folder into place safely. Nothing was saved.'));
+        reject(new Error('This system or disk cannot save the folder safely. Nothing was saved.'));
       else failed();
     });
     child.send({ ...target, files }, error => { if (error) failed(); });
