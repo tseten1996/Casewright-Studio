@@ -109,7 +109,8 @@ export const impactQuery = z.strictObject({
   route: z.unknown().transform(routeOrPath).optional(), locator: locator.optional(),
 }).refine(query => (query.route === undefined) !== (query.locator === undefined), 'Send a route or a locator.');
 
-const entityText = z.string().min(1).max(2000).superRefine((value, context) => {
+// SQLite replaces malformed Unicode, so two different names could share a row.
+const entityText = z.string().min(1).max(2000).refine(value => value.isWellFormed(), 'Use valid Unicode text.').superRefine((value, context) => {
   try {
     checkSecret('Graph entry', value);
   } catch (error) {

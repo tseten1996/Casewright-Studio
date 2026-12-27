@@ -216,3 +216,28 @@ test('a failed prune changes nothing', async t => {
   await graph.pruneStaleSource({ source: 'code', version: 2 });
   assert.deepEqual([rows('graph_nodes'), rows('graph_edges')], [[], []]);
 });
+
+test('malformed Unicode cannot reach the rows of another key or source', async t => {
+  const { graph, rows } = workspace(t);
+  // SQLite text replaces a lone surrogate with U+FFFD, which would merge these two names.
+  const [stored, malformed] = ['scan\uFFFD', 'scan\uD800'];
+  const target: GraphEntity = { kind: 'file', key: stored };
+  const lookalike: GraphEntity = { kind: 'file', key: malformed };
+  await graph.upsertNodes([node(target, stored), node(symbol, stored)]);
+  await graph.upsertEdges([edge(symbol, target, { source: stored })]);
+  const before = [rows('graph_nodes'), rows('graph_edges')];
+
+  await assert.rejects(graph.upsertNodes([node(lookalike)]));
+  await assert.rejects(graph.upsertNodes([node(file, malformed)]));
+  await assert.rejects(graph.upsertEdges([edge(symbol, lookalike)]));
+  await assert.rejects(graph.upsertEdges([edge(lookalike, symbol)]));
+  await assert.rejects(graph.upsertEdges([edge(symbol, target, { source: malformed })]));
+  for (const query of [lookalike, { ...target, source: malformed }]) {
+    await assert.rejects(graph.queryDependents(query));
+    await assert.rejects(graph.dependentScenarios(query));
+  }
+  await assert.rejects(graph.pruneStaleSource({ source: malformed, version: 2 }));
+
+  assert.deepEqual([rows('graph_nodes'), rows('graph_edges')], before);
+  assert.deepEqual(await graph.queryDependents({ ...target, source: stored }), [{ ...symbol, confidence: 'verified' }]);
+});
