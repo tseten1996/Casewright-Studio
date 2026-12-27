@@ -1,7 +1,8 @@
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const {
-  lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync,
+  closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync,
+  writeFileSync,
 } = require('node:fs');
 const { join } = require('node:path');
 
@@ -14,11 +15,13 @@ const same = (a, b) => Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
 const here = () => statSync('.', { bigint: true });
 const id = folder => `${folder.dev}:${folder.ino}`;
 const entry = name => lstatSync(name, { bigint: true, throwIfNoEntry: false });
+// A lookup can ignore case, so only the directory listing proves how a name is spelled.
+const present = (name, info) => readdirSync('.').includes(name) && same(entry(name), info);
 
 /** Enters a child folder and proves that no link or replacement redirected the move. */
 function enter(name) {
   const path = join(realpathSync('.'), name), child = entry(name);
-  if (!child?.isDirectory()) refuse(3);
+  if (!child?.isDirectory() || !present(name, child)) refuse(3);
   process.chdir(name);
   if (realpathSync('.') !== path || !same(here(), child)) refuse(3);
   return child;
@@ -34,34 +37,48 @@ function climb(folder) {
   }
 }
 
-/** Writes the files and records each new entry in `created`, so that a rollback can recognize its own work. */
+/** Writes the files and records each entry in `created` as soon as it exists, so that a rollback can recognize its own work. */
 function writeFiles(root, files, created) {
   for (const { path, content } of files) {
     const parts = path.split('/');
     if (!parts.every(part => /^[\w-][\w.-]*$/.test(part))) refuse(1);
     const name = parts.pop();
     for (const [depth, part] of parts.entries()) {
-      const fresh = !entry(part);
-      if (fresh) mkdirSync(part, { mode: 0o700 });
-      const info = enter(part);
-      if (fresh) created.push({ parents: parts.slice(0, depth), name: part, info });
+      if (!entry(part)) {
+        mkdirSync(part, { mode: 0o700 });
+        created.push({ parents: parts.slice(0, depth), name: part, info: entry(part) });
+      }
+      enter(part);
     }
-    writeFileSync(name, content, { flag: 'wx', mode: 0o600 });
-    created.push({ parents: parts, name, info: entry(name), content });
+    const file = openSync(name, 'wx', 0o600);
+    const item = { parents: parts, name, info: entry(name), content, complete: false };
+    try {
+      if (item.info?.ino !== fstatSync(file, { bigint: true }).ino) refuse(3);
+      created.push(item);
+      writeFileSync(file, content);
+    } finally {
+      closeSync(file);
+    }
+    item.complete = true;
     climb(root);
   }
 }
 
-const holds = (name, content) => readFileSync(name).equals(Buffer.from(content));
+/** Compares a file with the bytes this request wrote. An interrupted write leaves only the first part of them. */
+function holds({ name, content, complete }) {
+  const bytes = readFileSync(name), expected = Buffer.from(content);
+  return bytes.equals(complete ? expected : expected.subarray(0, bytes.length));
+}
 
 /** Checks that the current folder holds exactly the entries this request wrote, by name, type, identity and bytes. */
 function unchanged(created, parents = []) {
   const folder = here();
   const expected = created.filter(item => item.parents.join('/') === parents.join('/'));
   if (readdirSync('.').length !== expected.length) return false;
-  return expected.every(({ name, info, content }) => {
-    if (!same(entry(name), info)) return false;
-    if (content !== undefined) return info.isFile() && holds(name, content);
+  return expected.every(item => {
+    const { name, info, content } = item;
+    if (!present(name, info)) return false;
+    if (content !== undefined) return info.isFile() && holds(item);
     enter(name);
     const result = unchanged(created, [...parents, name]);
     climb(folder);
@@ -81,23 +98,25 @@ function verify(path, root, created) {
   climb(folder);
 }
 
-/** Removes the entries this request created and nobody changed. Other people can reach a published folder. */
+/** Removes the entries this request created and nobody changed. Other people can reach the folder at any time. */
 function removeCreated(root, created) {
   // Newest first, so a folder comes after the files inside it.
-  for (const { parents, name, info, content } of created.reverse()) {
+  for (const item of created.reverse()) {
+    const { parents, name, info, content } = item;
     climb(root);
     try {
       for (const part of parents) enter(part);
-      if (!same(entry(name), info)) continue;
-      if (content === undefined) rmdirSync(name); // Fails if the folder still holds anything.
-      else if (holds(name, content)) unlinkSync(name);
+      if (!present(name, info)) continue;
+      if (info.isSymbolicLink()) unlinkSync(name); // Took the place of a new folder. Its target stays as it is.
+      else if (content === undefined) rmdirSync(name); // Fails if the folder still holds anything.
+      else if (holds(item)) unlinkSync(name);
     } catch {
       // Something here was added, replaced or locked, so it stays.
     }
   }
 }
 
-/** Removes an unchanged scaffold from any name it can have by now, and keeps whatever this request did not write. */
+/** Removes a finished or partial scaffold from any name it can have by now, and keeps whatever this request did not write. */
 function removeScaffold(paths, root, created) {
   const parent = here();
   for (const path of paths) {
@@ -106,11 +125,11 @@ function removeScaffold(paths, root, created) {
       process.chdir('.'); // Node caches the current path, which is stale if the parent moved.
       for (const part of path.slice(0, -1)) enter(part);
       const folder = here(), name = path.at(-1);
-      if (!same(entry(name), root)) continue;
+      if (!present(name, root)) continue;
       enter(name);
       removeCreated(root, created);
       climb(folder);
-      rmdirSync(name);
+      if (present(name, root)) rmdirSync(name);
     } catch {
       // The path leads somewhere else, or the folder still holds someone else's files.
     }
@@ -121,7 +140,9 @@ function removeScaffold(paths, root, created) {
 // Node's rename can replace an empty folder, so call the exclusive rename that each system provides.
 // The call finds its source by name. The helper therefore works inside the finished folder and names it through "..",
 // so replacing the temporary folder has no effect and a scaffold that was moved out of it is not found.
-// If the scaffold is still in the temporary folder afterwards, the call moved a replacement, which goes back.
+// The last check runs right before the call, but neither system can join the two. A replacement that slips in between
+// them is moved and the save is refused. The helper never moves anything back: by then it cannot tell whose folder
+// has the reviewed name.
 const exclusiveRename = `
   my ($call, $at, $flag, $temp, $inner, $to, $directory, $parent, $holder, $root) = @ARGV;
   sub id { my @info = lstat($_[0]); return @info ? "$info[0]:$info[1]" : '' }
@@ -130,11 +151,9 @@ const exclusiveRename = `
   exit 3 if !chdir($temp) || id('.') ne $holder || !chdir($inner) || id('.') ne $root;
   my ($from, $target) = ("../$inner", fileno($into));
   exit 3 if id('..') ne $holder || id($from) ne $root;
-  my $moved = syscall($call + 0, $at + 0, $from, $target, $to, $flag + 0) == 0;
-  exit(id($from) eq $root ? 1 : 3) if !$moved;
-  exit 0 if id('..') ne $holder;
-  syscall($call + 0, $target, $to, $at + 0, $from, $flag + 0);
-  exit 3;`;
+  my $moved = id($from) eq $root && syscall($call + 0, $at + 0, $from, $target, $to, $flag + 0) == 0;
+  exit 0 if $moved;
+  exit(id($from) eq $root ? 1 : 3);`;
 // System call number, "current folder" value and the flag that forbids replacing.
 const systemCalls = {
   darwin: { x64: [488, -2, 4], arm64: [488, -2, 4] }, // renameatx_np, RENAME_EXCL
@@ -202,7 +221,7 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
   // The scaffold is built one level down, so its final move starts inside a private folder.
   const temp = `.casewright-${randomUUID()}.tmp`, inner = randomUUID();
   const created = [];
-  let holder, root, complete = false, status = 0;
+  let holder, root, status = 0;
   try {
     if (realpathSync('.') !== directory || String(parent.dev) !== dev || String(parent.ino) !== ino) refuse(3);
     if (!/^[a-z0-9-]+$/.test(name)) refuse(1);
@@ -215,7 +234,6 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
     if (!same(enter(inner), root)) refuse(3);
     writeFiles(root, files, created);
     climb(parent);
-    complete = true;
     if (realpathSync('.') !== directory || !same(entry(temp), holder)) refuse(3);
     verify([temp, inner], root, created);
     publish({ temp, inner, name, directory, parent, holder, root }, created);
@@ -224,12 +242,8 @@ process.once('message', ({ directory, name, dev, ino, files }) => {
   }
   try {
     climb(parent);
-    // A complete scaffold can have been changed or published, so only an unfinished one is removed as a whole.
-    if (status && complete) removeScaffold([[name], [temp], [temp, inner]], root, created);
-    if (same(entry(temp), holder)) {
-      if (complete) rmdirSync(temp); // Fails if someone else's files are inside.
-      else rmSync(temp, { recursive: true, force: true });
-    }
+    if (status && root) removeScaffold([[name], [temp], [temp, inner]], root, created);
+    if (present(temp, holder)) rmdirSync(temp); // Fails if someone else's files are inside.
   } catch {
     // The parent was lost or the temporary folder holds someone else's files, so leave the rest.
   }

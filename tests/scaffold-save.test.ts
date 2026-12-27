@@ -135,6 +135,37 @@ test('a full disk partway through leaves no final or temporary folder', async t 
   assertUntouched(parent);
 });
 
+test('a full disk partway through a file removes the partial file and keeps added entries', async t => {
+  const { root, parent } = temporary(t);
+  const target = await reviewDestination(parent, 'New');
+  assert.equal(await interfere(root, target, `
+    const { writeFileSync } = fs;
+    let writes = 0;
+    fs.writeFileSync = (file, content, ...rest) => {
+      if (++writes < ${files.length}) return writeFileSync(file, content, ...rest);
+      const temp = directory + '/' + fs.readdirSync(directory).find(name => name.endsWith('.tmp'));
+      const root = temp + '/' + fs.readdirSync(temp)[0];
+      writeFileSync(directory + '/../partial', String(fs.writeSync(file, content.slice(0, 5))));
+      writeFileSync(temp + '/beside.txt', 'beside');
+      writeFileSync(root + '/unrelated.txt', 'added');
+      writeFileSync(root + '/lib/unrelated.txt', 'added below');
+      writeFileSync(root + '/package.json', 'edited');
+      throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    };`), 1);
+  assert.equal(readFileSync(join(root, 'partial'), 'utf8'), '5');
+  const staged = stagedFolder(parent);
+  assert.deepEqual(readdirSync(parent).sort(), [staged.slice(parent.length + 1), 'unrelated.txt'].sort());
+  const inner = join(staged, readdirSync(staged).find(name => name !== 'beside.txt')!);
+  const kept = {
+    [join(staged, 'beside.txt')]: 'beside', [join(inner, 'unrelated.txt')]: 'added',
+    [join(inner, 'lib', 'unrelated.txt')]: 'added below', [join(inner, 'package.json')]: 'edited',
+  };
+  assert.deepEqual(listFiles(staged), Object.keys(kept).sort());
+  for (const [path, content] of Object.entries(kept)) assert.equal(readFileSync(path, 'utf8'), content, path);
+  // The request's own empty folders are gone too.
+  assert.deepEqual(readdirSync(inner).sort(), ['lib', 'package.json', 'unrelated.txt']);
+});
+
 test('a parent replaced during the write is refused and the original is cleaned', async t => {
   const { root, parent } = temporary(t);
   const target = await reviewDestination(parent, 'New');
@@ -299,6 +330,12 @@ const tampering: [string, string, Record<string, string>][] = [
     fs.renameSync(root + '/package.json', '../moved.json');
     fs.symlinkSync(directory + '/../moved.json', root + '/package.json');`,
   { 'package.json': files.find(({ path }) => path === 'package.json')!.content }],
+  // Where the disk ignores case, the reviewed spelling still finds the same file and bytes.
+  ['a file renamed only by case', "fs.renameSync(root + '/package.json', root + '/PACKAGE.JSON');",
+    { 'PACKAGE.JSON': files.find(({ path }) => path === 'package.json')!.content }],
+  ['a folder renamed only by case', "fs.renameSync(root + '/lib', root + '/LIB');",
+    Object.fromEntries(files.filter(({ path }) => path.startsWith('lib/'))
+      .map(({ path, content }) => [path.replace('lib/', 'LIB/'), content] as const).sort())],
 ];
 for (const [change, source, kept] of tampering) {
   const assertKept = (folder: string) => {
@@ -349,6 +386,20 @@ for (const [change, source, kept] of tampering) {
   });
 }
 
+test('a published folder renamed only by case is never reported as saved', async t => {
+  const { root, parent } = temporary(t);
+  const target = await reviewDestination(parent, 'New');
+  assert.equal(await interfere(root, target, `
+    const processes = require('node:child_process');
+    const { execFileSync } = processes;
+    processes.execFileSync = (...args) => {
+      execFileSync(...args);
+      fs.renameSync('new', 'NEW');
+    };`), 3);
+  assert.deepEqual(readdirSync(parent).sort(), ['NEW', 'unrelated.txt']);
+  assert.equal(listFiles(join(parent, 'NEW')).length, files.length);
+});
+
 test('a published folder moved back to its temporary name keeps added files', async t => {
   const { root, parent } = temporary(t);
   const target = await reviewDestination(parent, 'New');
@@ -375,12 +426,14 @@ test('a published folder moved back to its temporary name keeps added files', as
   }
 });
 
-/** Runs Perl inside the real rename helper, on either side of its system call. */
-const insideHelper = (moment: 'before' | 'after', change: string) => `
+/** Runs Perl inside the real rename helper: before or after the line with its system call, or between that line's check and the call. */
+const insideHelper = (moment: 'before' | 'after' | 'between', change: string, afterwards = '') => `
   const processes = require('node:child_process');
   const { execFileSync } = processes;
   processes.execFileSync = (file, [flag, script, ...rest], options) => {
-    const patched = script.replace(/^.*\\bsyscall\\(.*$/m, line => ${moment === 'before' ? 'change + line' : 'line + change'});
+    const patched = script.replace(/^.*\\bsyscall\\(.*$/m, line => ${{
+      before: 'change + line', after: 'line + change', between: "line.replace('syscall(', () => 'do {' + change + '; 1 } && syscall(')",
+    }[moment]} + ${JSON.stringify(afterwards)});
     if (patched === script) throw new Error('The helper no longer has a system call to patch.');
     return execFileSync(file, [flag, patched, ...rest], options);
   };
@@ -406,19 +459,38 @@ for (const [place, aside] of [['out of', '$directory/../aside'], ['within', '$pa
     const { root, parent } = temporary(t);
     const target = await reviewDestination(parent, 'New');
     assert.equal(await interfere(root, target, insideHelper('before', `
-      rename($inner, "${aside}"); put($inner);`)), 3);
+      rename($inner, "${aside}"); put($inner);`, `
+      if (-e "$directory/new") { open(my $log, '>', "$directory/../published"); close $log }`)), 3);
+    // Moving the replacement out and back again would leave the same folders behind.
+    assert.equal(readdirSync(root).includes('published'), false);
     const staged = stagedFolder(parent);
     assert.deepEqual(readdirSync(parent).sort(), [staged.slice(parent.length + 1), 'unrelated.txt'].sort());
     const [theirs] = listFiles(staged).filter(path => path.endsWith('theirs.txt'));
     assert.equal(readFileSync(theirs, 'utf8'), 'keep');
   });
 
-test('a folder placed at the destination straight after the system call stays there', helperOnly, async t => {
+test('a replacement that slips in after the last check is not saved, moved again or changed', helperOnly, async t => {
   const { root, parent } = temporary(t);
   const target = await reviewDestination(parent, 'New');
-  assert.equal(await interfere(root, target, insideHelper('after', `
-    rename("$directory/new", "$directory/../aside"); put("$directory/new");`)), 3);
-  assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt']);
+  // macOS and Linux cannot tie the check to the call. The call moves the replacement, and nothing touches it after that.
+  assert.equal(await interfere(root, target, insideHelper('between', `
+    rename($inner, "$path/aside"); put($inner)`)), 3);
   assert.deepEqual(listFiles(target.path), [join(target.path, 'theirs.txt')]);
-  assert.equal(listFiles(join(root, 'aside')).length, files.length);
+  assert.equal(readFileSync(join(target.path, 'theirs.txt'), 'utf8'), 'keep');
+  assert.equal(listFiles(join(stagedFolder(parent), 'aside')).length, files.length);
 });
+
+for (const [place, aside] of [['out of', '$directory/../aside'], ['into', '$path/aside']])
+  test(`a folder placed at the destination straight after the system call stays there when the scaffold moves ${place} the temporary folder`, helperOnly, async t => {
+    const { root, parent } = temporary(t);
+    const target = await reviewDestination(parent, 'New');
+    assert.equal(await interfere(root, target, insideHelper('after', `
+      rename("$directory/new", "${aside}"); put("$directory/new");`)), 3);
+    const staged = place === 'into' ? [stagedFolder(parent)] : [];
+    assert.deepEqual(readdirSync(parent).sort(), ['new', 'unrelated.txt', ...staged.map(path => path.slice(parent.length + 1))].sort());
+    assert.deepEqual(listFiles(target.path), [join(target.path, 'theirs.txt')]);
+    assert.equal(readFileSync(join(target.path, 'theirs.txt'), 'utf8'), 'keep');
+    // The scaffold is under a name that this request never gave it, so it stays too.
+    for (const folder of staged) assert.deepEqual(readdirSync(folder), ['aside']);
+    assert.equal(listFiles(join(staged[0] ?? root, 'aside')).length, files.length);
+  });
