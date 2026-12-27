@@ -106,6 +106,41 @@ The report lists up to 500 requests and counts any additional requests. Unrecogn
 
 Actions time out after four seconds and assertions after two. Initial navigation has six seconds. The parent requests shutdown at 25 seconds, on cancellation or when the run connection closes. Deadline errors identify the last step started or indicate that the first step had not begun. It allows 1.5 seconds for cleanup before forcibly stopping the worker. One run can be active at a time. Application logs, browser messages and response bodies are excluded from the result.
 
+## Parallel scenario jobs
+
+`runParallelJobs(jobs, options)` in [`src/worker-pool.ts`](../src/worker-pool.ts) runs several approved [scenarios](scenario.md#running-a-scenario) at once on this computer. It is a code-level interface. Studio has no screen, route or MCP tool for it, and the Studio server still allows one run at a time.
+
+Each job has an `id`, a `scenario`, the `approvedDigest` from the stored human approval and an optional `timeoutMs`. If any job in the batch is invalid, unapproved or changed since approval, the whole batch is refused before anything runs. The caller still confirms local application runs. If an approval is cleared while its job waits, call `cancel(id)` on the `WorkerPool`.
+
+- **Concurrency:** `maxConcurrency` is 2 by default and at most 8. Each browser job starts its own Node.js process and Chromium, so raise the limit only if the computer has memory to spare. A runner that ignores its abort signal keeps its worker until it stops. If such runners hold every worker, the remaining jobs are cancelled.
+- **Independent jobs:** jobs can run in any order. Do not run jobs in parallel if they change the same application data.
+- **Job IDs:** use 1 to 64 lowercase letters, digits or hyphens. Submitting the same job again to a pool returns the first result, even if it failed or was cancelled. Use a new ID to retry. Reusing an ID for different work is refused. A pool remembers its jobs only while it exists.
+- **Deadlines:** each deadline starts when its job starts. The default is two minutes and the maximum is two hours.
+- **Cancellation:** `cancel()` or the batch's `signal` aborts every active job and cancels every waiting one. `cancel(id)` stops one job.
+- **Artifacts:** each job gets a new private folder, `job-<id>`, under `artifactRoot`. `registryFor` receives this folder. Pass it to the runner's trace store, because a shared store keeps only ten traces. If the folder already exists, the job fails and leaves it unchanged. The pool never deletes these folders.
+- **Totals:** results keep the order in which jobs were submitted. `totals` counts each verdict and adds the job durations. `elapsedMs` is the time for the whole batch. A runner can report its cost in US dollars as `usage.costUsd` in its evidence. `totals.costUsd` adds the reported costs, and `totals.unmetered` counts jobs that ran without a valid one. Costs are the runner's own figures, not a bill or a spending limit.
+
+Folders and processes keep jobs from mixing their files. They are not a security boundary, because every job runs under your user account.
+
+### Remote workers
+
+Studio has no remote execution. `RemoteJob` and `RemoteWorker` in the same file describe the contract that a future opt-in worker would have to meet. Nothing implements or calls them, no setting turns them on, and a job with any extra field is refused. Studio keeps listening on `127.0.0.1`.
+
+A remote worker would send the scenario, and possibly application data, to another machine. Before one is added, all of the following must be in place.
+
+| Threat | Requirement |
+| --- | --- |
+| A job escapes and reaches the host or another job | Run each job in a new container with its own kernel sandbox, or in a microVM. Use an unprivileged user, a read-only base image, limits on CPU, memory and processes, and no host mounts. Destroy it after the job. A separate process or user account is not enough |
+| A job reaches private networks or cloud metadata | Deny outbound traffic by default. Allow only the destination that a human confirmed |
+| Unapproved or altered work runs | A human approves the scenario and separately confirms the remote destination. The worker computes the digest itself and refuses a mismatch |
+| Secrets leave the computer | Send only the fields of `RemoteJob`. Never send environment variables, model keys, project history or approval tokens. Use short-lived credentials limited to one job |
+| Someone impersonates the worker or replays a job | Authenticate both sides over TLS. The worker rejects expired jobs and treats the job ID as an idempotency key |
+| A worker returns false or hostile output | Treat the outcome as untrusted. Limit its size, validate and scrub it locally, and render it as text |
+| Lost connections leave work running or repeat charges | The worker enforces `timeoutMs` and `maxCostUsd` itself, and stops the job when the caller disconnects |
+| The remote service opens a path into Studio | Studio makes the outbound connection. It never binds to another address or accepts callbacks |
+
+Remote execution must stay off by default, and the local pool must keep working without any cloud account or service.
+
 ## GitHub history for failed runs
 
 History is off by default. To try it with the faulty demo, start Studio from a checkout whose commit is on GitHub.
