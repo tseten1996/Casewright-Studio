@@ -1,7 +1,10 @@
 import { z } from 'zod';
-import { shortRedactor } from './proof-store.js';
+import { runLocal } from './local-runner.js';
+import { type proofStore, shortRedactor } from './proof-store.js';
+import { runDemo } from './runner.js';
 import { scrubHar, secretsFromEnv, type ScrubReport } from './scrubber.js';
-import { type Scenario, scenarioDigest, validateScenario } from './scenario.js';
+import { type Scenario, scenarioDigest, toPlan, validateScenario } from './scenario.js';
+import type { traceStore } from './traces.js';
 
 export type ScenarioRunContext = { signal: AbortSignal };
 
@@ -24,6 +27,8 @@ export type ScenarioRunResult = {
   durationMs: number;
   evidence: Record<string, unknown>;
   scrub: ScrubReport;
+  // Set when the result was saved as a Proof Pack.
+  proofId?: string;
 };
 
 export class ApprovalRequiredError extends Error {
@@ -53,6 +58,26 @@ export class RunnerRegistry {
   }
 }
 
+// Origins come from the server configuration, never from a scenario.
+export function browserRunner({ demoOrigin, appOrigin = '', traces }: {
+  demoOrigin: string; appOrigin?: string; traces?: Pick<ReturnType<typeof traceStore>, 'save'>;
+}): ScenarioRunner {
+  return {
+    kind: 'browser',
+    async run(scenario, { signal }) {
+      const plan = toPlan(scenario);
+      if (plan.steps.some(step => step.action === 'screenshot'))
+        throw new Error('Screenshot checks need a reviewed baseline. Run this plan in Studio.');
+      if (plan.url === '/demo' && plan.rows) throw new Error('The demo cannot run data rows.');
+      // The demo runner takes no signal, but it stops itself after 25 seconds.
+      const { passed, message, ...evidence } = plan.url === '/demo'
+        ? await runDemo(plan, demoOrigin, false, traces)
+        : { message: undefined, ...await runLocal(plan, appOrigin, signal, undefined, traces) };
+      return { passed, message, evidence };
+    },
+  };
+}
+
 export type ScenarioRunOptions = {
   registry: RunnerRegistry;
   // Take this from the stored human approval. Never compute it from the scenario being run.
@@ -61,6 +86,8 @@ export type ScenarioRunOptions = {
   timeoutMs?: number;
   // Extra values to scrub. Configured keys and values the plan types are always included.
   secrets?: string[];
+  // Saves the scrubbed result as a Proof Pack.
+  proofs?: Pick<ReturnType<typeof proofStore>, 'saveRun'>;
 };
 
 const maxTimeout = 7_200_000;
@@ -147,9 +174,11 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
     cause = timedOut ? 'timed out' : undefined;
     message = (timedOut ? expired.message : 'Run cancelled.') + note;
   }
-  return {
+  const result: ScenarioRunResult = {
     schema: 'casewright.scenario-run/v1', kind: scenario.kind, scenarioDigest: digest, verdict,
     ...(cause && { cause }), ...(message && { message }), startedAt,
     durationMs: Math.round(performance.now() - start), evidence: output.evidence, scrub: output.scrub,
   };
+  if (options.proofs) result.proofId = await options.proofs.saveRun(result);
+  return result;
 }

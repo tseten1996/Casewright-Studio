@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { once } from 'node:events';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import test, { type TestContext } from 'node:test';
+import { proofStore } from '../src/proof-store.js';
 import { fromPlan, scenarioDigest, type Scenario } from '../src/scenario.js';
 import {
-  ApprovalRequiredError, RunnerRegistry, runScenario, StaleApprovalError, type ScenarioRunner,
+  ApprovalRequiredError, browserRunner, RunnerRegistry, runScenario, StaleApprovalError, type ScenarioRunner,
 } from '../src/scenario-runner.js';
+import { makeServer } from '../src/server.js';
+import { traceStore } from '../src/traces.js';
+import sample from '../examples/sample.json' with { type: 'json' };
 
 const api: Scenario = {
   format: 'casewright-scenario/v1', kind: 'api',
@@ -152,4 +163,88 @@ test('values a browser plan types are scrubbed from its evidence', async () => {
     registry: registryWith(run, 'browser'), approvedDigest: scenarioDigest(scenario),
   });
   assert.deepEqual(result.evidence, { text: 'Added [REDACTED] and [REDACTED]' });
+});
+
+async function temporaryRoot(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'scenario-run-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('only scrubbed results are stored, and they are listed with other proof', async t => {
+  const root = await temporaryRoot(t);
+  const proofs = proofStore(root);
+  const secret = 'synthetic-secret-value';
+  const registry = registryWith(async () => ({ passed: true, message: secret, evidence: { log: 'x ' + secret } }));
+  const { proofId, scrub, ...verdict } = await runScenario(api, { registry, approvedDigest, secrets: [secret], proofs });
+  assert.deepEqual(await readdir(join(root, 'proof', proofId)), ['scrub-report.json', 'verdict.json']);
+  const [storedVerdict, storedReport] = await Promise.all(['verdict.json', 'scrub-report.json']
+    .map(async file => text(await proofs.read(proofId, file))));
+  assert.ok(!storedVerdict.includes(secret) && !storedReport.includes(secret));
+  assert.deepEqual(JSON.parse(storedVerdict), verdict);
+  assert.deepEqual(JSON.parse(storedReport), scrub);
+  assert.deepEqual((await proofs.list()).map(({ id, verdict }) => ({ id, verdict })), [{ id: proofId, verdict: 'passed' }]);
+});
+
+test('rejected runs store no proof and cancelled runs do', async t => {
+  const proofs = proofStore(await temporaryRoot(t));
+  const registry = registryWith(async () => ({ passed: true }));
+  await assert.rejects(runScenario(api, { registry, approvedDigest: undefined, proofs }), ApprovalRequiredError);
+  assert.deepEqual(await proofs.list(), []);
+  await runScenario(api, { registry, approvedDigest, proofs, signal: AbortSignal.abort() });
+  assert.deepEqual((await proofs.list()).map(item => item.verdict), ['cancelled']);
+});
+
+test('the browser runner runs an approved demo plan', async t => {
+  const server = makeServer(':memory:').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const demoOrigin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const root = await temporaryRoot(t);
+  const registry = new RunnerRegistry();
+  registry.register(browserRunner({ demoOrigin, traces: traceStore(root) }));
+  const scenario = fromPlan(sample);
+  const result = await runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario) });
+  assert.equal(result.verdict, 'passed', result.message);
+  assert.equal(result.evidence.browser, 'Chromium');
+  assert.deepEqual(await readdir(join(root, 'traces')), [result.evidence.trace]);
+});
+
+test('cancelling stops a local browser run', async t => {
+  const requested = Promise.withResolvers<void>();
+  const server = createServer(() => requested.resolve()).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const appOrigin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const registry = new RunnerRegistry();
+  registry.register(browserRunner({ demoOrigin: '', appOrigin }));
+  const scenario = fromPlan({ ...sample, url: appOrigin + '/form' });
+  const controller = new AbortController();
+  const run = runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario), signal: controller.signal });
+  await requested.promise;
+  controller.abort();
+  const result = await run;
+  assert.equal(result.verdict, 'cancelled');
+  assert.equal(result.message, 'Run cancelled.');
+});
+
+test('the browser runner refuses plans it cannot run in full', async () => {
+  const registry = new RunnerRegistry();
+  registry.register(browserRunner({ demoOrigin: 'http://127.0.0.1:4387' }));
+  const cases: [object, RegExp][] = [
+    [{ ...sample, url: 'https://example.org/form' }, /configured local application/],
+    [{ ...sample, steps: [...sample.steps, { action: 'screenshot', value: 'form.png' }] }, /Screenshot checks/],
+    [{ ...sample, steps: [
+      { action: 'fill', locator: { by: 'label', name: 'License number' }, value: 'D1', parameter: 'license' }, ...sample.steps,
+    ], rows: [{ name: 'Second', values: { license: 'D2' } }] }, /data rows/],
+  ];
+  for (const [plan, message] of cases) {
+    const scenario = fromPlan(plan);
+    const result = await runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario) });
+    assert.equal(result.cause, 'runner error');
+    assert.match(result.message, message);
+  }
 });
