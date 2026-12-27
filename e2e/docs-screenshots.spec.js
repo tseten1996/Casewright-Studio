@@ -175,6 +175,31 @@ test('approved test ready to export', async ({ page }) => {
   await capture(region(page, 'Human approval gate').locator('..'), 'export', { limit: 80000 });
 });
 
+test('blueprint mapping and scaffold contract checks', async ({ page }) => {
+  await page.getByRole('button', { name: 'Blueprint', exact: true }).click();
+  await page.getByRole('button', { name: 'Load example', exact: true }).click();
+  const approveButton = page.getByRole('button', { name: 'Approve blueprint', exact: true });
+  await expect(approveButton).toBeEnabled();
+  await expect(region(page, 'Findings')).toContainText('No findings.');
+  await capture(region(page, 'Mapping'), 'blueprint-mapping');
+
+  const dialog = page.getByRole('dialog');
+  await approveButton.click();
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Approve version', exact: true }).click();
+  await page.getByRole('button', { name: 'Preview scaffold', exact: true }).click();
+  await page.getByRole('button', { name: 'Run contract checks', exact: true }).click();
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Run checks', exact: true }).click();
+  // The worker can take up to 15 seconds.
+  await expect(page.getByRole('status', { name: 'Contract check results' })).toHaveText(
+    '2 contract checks passed. 1 protocol check not run. 5 behavior tests to implement.', { timeout: 20000 });
+  const results = page.locator('#scaffold-results');
+  // The results have no padding of their own, so their text would touch the image edge.
+  await results.evaluate(element => { element.style.paddingInline = '16px'; });
+  await capture(results, 'scaffold-checks');
+});
+
 async function listen(server, port = 0) {
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');

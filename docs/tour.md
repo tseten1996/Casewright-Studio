@@ -1,6 +1,6 @@
 # Casewright Studio screenshot tour
 
-The Playwright workflow is the verification half of the [local workbench](roadmap.md). Follow the bundled driver form through [setup](#start-a-test), [agent proposals](#review-agent-proposals), [review and export](#review-and-export), [review findings](#resolve-review-findings), [test runs](#run-the-test), [repeat runs](#evaluate-repeat-runs), [proof sharing](#share-proof) and [saved work](#revisit-saved-work). All examples use synthetic data. The images show Dark IDE, the default theme. **Light theme** in the bar switches to Crisp Daylight.
+The Playwright workflow is the verification half of the [local workbench](roadmap.md). Follow the bundled driver form through [setup](#start-a-test), [agent proposals](#review-agent-proposals), [review and export](#review-and-export), [review findings](#resolve-review-findings), [test runs](#run-the-test), [repeat runs](#evaluate-repeat-runs), [proof sharing](#share-proof) and [saved work](#revisit-saved-work). Then [map an agentic application](#map-an-agentic-application) and check its generated contracts. All examples use synthetic data. The images show Dark IDE, the default theme. **Light theme** in the bar switches to Crisp Daylight.
 
 See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluation, locator repair and Proof Packs.
 
@@ -8,7 +8,7 @@ See the [full workflow](workflow.md) for the Approval Inbox, repeat-run evaluati
 
 ![Studio with step 5 selected in Test steps and line 9 highlighted in the Playwright preview, while the Human approval gate still requires review](studio.png)
 
-The sidebar opens the inbox, agent history and saved work. In a window narrower than 800px it starts as a row of icons. Choose **Sidebar** to open it. **Scenario** and **Test steps** sit beside the **Playwright preview**. The **Human approval gate** and **Test runs** follow the code. Select a step to highlight the code it generates.
+The sidebar opens the inbox, agent history, **Blueprint** and saved work. In a window narrower than 800px it starts as a row of icons. Choose **Sidebar** to open it. **Scenario** and **Test steps** sit beside the **Playwright preview**. The **Human approval gate** and **Test runs** follow the code. Select a step to highlight the code it generates.
 
 ## Start a test
 
@@ -135,3 +135,19 @@ Choose **Workspace** for a fresh Studio view, or switch to the original window t
 ![Knowledge base version with steps, expected outcome and spec download](screenshots/knowledge.png)
 
 **Knowledge base** lets you inspect an approved version and download its original spec. **Open as draft** loads a copy for editing and resets approval.
+
+## Map an agentic application
+
+Choose **Blueprint** in the sidebar, then **Load example** to open a synthetic assistant for the driver form. You can also start with **New blueprint**, **Import blueprint**, **From saved workflow** or **Draft with AI**. [Compare the starting points](blueprint.md#starting-points)
+
+![Mapping for the driver form assistant: three components, each with its agents, tools, skills, guardrails and seams](screenshots/blueprint-mapping.png)
+
+**Mapping** shows each component with its agents and their tools, skills, guardrails and seams. **Findings** must be clear before you can approve. Any edit returns the blueprint to **Draft**.
+
+1. Read **Blueprint preview**, choose **Approve blueprint** and confirm your review.
+2. Choose **Preview scaffold** and read the generated files.
+3. Choose **Run contract checks**, confirm that you reviewed the files, then choose **Run checks**.
+
+![Two contract checks passed, one protocol check not run and five behavior tests to implement](screenshots/scaffold-checks.png)
+
+A pass covers the generated contracts only. It does not show that a handler or behavior works. Protocol checks are not run, and each behavior test is still yours to implement. [What the checks cover](blueprint.md#contract-checks)
