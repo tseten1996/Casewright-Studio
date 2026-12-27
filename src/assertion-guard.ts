@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { diffArrays } from 'diff';
 import ts from 'typescript';
+import { validateAssertions, type ScenarioAssertion } from './assertions.js';
 import { isAssertion, validatePlan, type Plan, type Step } from './plan.js';
+import { validateScenario, type Scenario } from './scenario.js';
 import { sensitiveWorkflowValue } from './sensitive.js';
 
 export type GuardKind =
@@ -226,5 +229,106 @@ export function guardSpec(baseline: unknown, proposed: unknown): GuardReport {
   } catch {
     return report(baseline, proposed, [], [{ id: '1', kind: 'removed-test', severity: 'weakening' }]);
   }
+  return report(baseline, proposed, rows, findings);
+}
+
+export type GuardedScenario = Scenario & { assertions?: ScenarioAssertion[] };
+
+// The scenario envelope has no assertions field, so check the two parts separately.
+function checkedScenario(input: unknown) {
+  try {
+    const { assertions = [], ...scenario } = JSON.parse(JSON.stringify(input));
+    return { scenario: validateScenario(scenario), assertions: validateAssertions(assertions) };
+  } catch {
+    throw new Error('Invalid scenario');
+  }
+}
+
+// Payload fields that state an expected result. The other fields are inputs, like the actions in a plan.
+const exactFields = new Set(['status', 'rows', 'expected', 'rubric']);
+const limitFields = new Map([['maxMs', '<='], ['minScore', '>='], ['users', '>='], ['seconds', '>=']]);
+
+function limitSeverity(op: string, before: number, after: number): GuardFinding['severity'] {
+  return (op.startsWith('<') ? after <= before : after >= before) ? 'notice' : 'weakening';
+}
+
+function comparePayloads(before: Scenario, after: Scenario, rows: GuardRow[], findings: GuardFinding[]) {
+  const proposed = new Map(Object.entries(after.payload));
+  Object.entries(before.payload).forEach(([field, left], index) => {
+    const right = proposed.get(field);
+    const summary = { index, summary: `${before.kind} ${field}` };
+    const sides = { baseline: summary, proposed: summary };
+    const changed = left !== right;
+    rows.push({ kind: changed ? 'changed' : 'same', ...sides });
+    if (!changed) return;
+    const op = limitFields.get(field);
+    if (op) finding(findings, 'changed-assertion', sides, limitSeverity(op, left, right));
+    else if (exactFields.has(field)) finding(findings, 'changed-assertion', sides);
+    else finding(findings, 'changed-step', sides, 'notice');
+  });
+}
+
+function assertionSide({ check, path }: ScenarioAssertion, index: number): GuardSide {
+  const summary = sensitiveWorkflowValue(path) ? check : `${check} ${path}`;
+  return { index, summary: summary.slice(0, 120) };
+}
+
+// Only a tighter limit is provably stricter. Treat every other change as weakening, like a changed plan assertion.
+function changeSeverity(before: ScenarioAssertion, after: ScenarioAssertion) {
+  if (before.check !== 'threshold' || after.check !== 'threshold' || before.op !== after.op) return 'weakening';
+  return limitSeverity(before.op, before.value, after.value);
+}
+
+function compareAssertions(before: ScenarioAssertion[], after: ScenarioAssertion[], rows: GuardRow[], findings: GuardFinding[]) {
+  const removed = new Map(before.entries());
+  const added = new Map(after.entries());
+
+  function pair(kind: 'same' | 'changed', matches: (left: ScenarioAssertion, right: ScenarioAssertion) => boolean) {
+    for (const [i, left] of removed) {
+      const match = [...added].find(([, right]) => matches(left, right));
+      if (!match) continue;
+      const [j, right] = match;
+      removed.delete(i);
+      added.delete(j);
+      const sides = { baseline: assertionSide(left, i), proposed: assertionSide(right, j) };
+      rows.push({ kind, ...sides });
+      if (kind === 'changed') finding(findings, 'changed-assertion', sides, changeSeverity(left, right));
+    }
+  }
+  // Pair identical assertions first so reordering or inserting one cannot look like a change.
+  pair('same', isDeepStrictEqual);
+  // Then tighter limits, so a neighbor on the same path cannot make one look weaker.
+  pair('changed', (left, right) => left.path === right.path && changeSeverity(left, right) === 'notice');
+  pair('changed', (left, right) => left.path === right.path);
+
+  for (const [i, left] of removed) {
+    const sides = { baseline: assertionSide(left, i) };
+    rows.push({ kind: 'removed', ...sides });
+    finding(findings, 'removed-assertion', sides);
+  }
+  for (const [j, right] of added) {
+    const sides = { proposed: assertionSide(right, j) };
+    rows.push({ kind: 'added', ...sides });
+    finding(findings, 'added-assertion', sides, 'notice');
+  }
+}
+
+export function guardScenario(before: unknown, after: unknown): GuardReport {
+  const baseline = checkedScenario(before);
+  const proposed = checkedScenario(after);
+  const rows: GuardRow[] = [];
+  const findings: GuardFinding[] = [];
+  const { scenario: left } = baseline;
+  const { scenario: right } = proposed;
+  if (left.kind !== right.kind) {
+    const sides = { baseline: { index: 0, summary: left.kind }, proposed: { index: 0, summary: right.kind } };
+    rows.push({ kind: 'changed', ...sides });
+    finding(findings, 'removed-test', sides);
+  } else if (left.kind === 'browser') {
+    const plan = guardPlan(left.payload, right.payload);
+    rows.push(...plan.rows);
+    findings.push(...plan.findings);
+  } else comparePayloads(left, right, rows, findings);
+  compareAssertions(baseline.assertions, proposed.assertions, rows, findings);
   return report(baseline, proposed, rows, findings);
 }

@@ -10,8 +10,10 @@ const maxText = 200;
 
 const bound = z.int().min(0).optional();
 const limit = z.number().optional();
-const notes = { $schema: z.literal('https://json-schema.org/draft/2020-12/schema').optional(),
-  title: z.string().optional(), description: z.string().optional() };
+const notes = {
+  $schema: z.literal('https://json-schema.org/draft/2020-12/schema').optional(),
+  title: z.string().optional(), description: z.string().optional(),
+};
 const primitive = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
 function compiles({ pattern, flags }: { pattern?: string; flags?: string }) {

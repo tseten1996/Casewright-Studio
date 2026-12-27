@@ -40,3 +40,28 @@ Pass the digest from the stored human approval as `approvedDigest`. Never comput
 - **Proof:** pass `proofs` to save `verdict.json` and `scrub-report.json` as a [Proof Pack](runner.md#pr-proof-packs). It has no `summary.md` or trace, and counts toward the ten packs that Studio keeps.
 
 `browserRunner` runs `/demo` plans in the healthy demo and other plans on the configured local application. It refuses screenshot steps, which need a reviewed baseline, and data rows in the demo. Each demo runs in a separate process group, which is killed on cancellation or at the deadline. A trace still being saved at that point is discarded, for demo and local runs alike.
+
+## Assertions
+
+`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. The runners do not call it yet, and assertions are not part of the scenario envelope or its digest. A caller that stores them must bind them to the approval itself.
+
+Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/latency/p95`, and an empty path means the whole payload. A missing value fails every check.
+
+| Check | Fields | Passes when the value |
+| --- | --- | --- |
+| `equals` | `value` | Is deeply equal. Object key order does not matter |
+| `schema` | `schema` | Matches the JSON Schema |
+| `threshold` | `op` (`<`, `<=`, `>` or `>=`), `value` | Is a number within the limit |
+| `matches` | `pattern`, optional `flags` from `imsu` | Is a string that the regular expression matches |
+| `oneOf` | `values` | Equals one of the values |
+
+Each result has `check`, `path`, `passed` and a `diff` of up to 20 entries, each with its `path`, `expected` and `actual` text. A diff quotes the payload, so pass evidence that `runScenario` has already scrubbed. A regular expression or schema that runs for more than a second fails as `timed out`.
+
+Schemas use a subset of JSON Schema 2020-12 that Zod enforces in full. An unsupported keyword, such as `$ref`, `allOf` or a list of types, is rejected instead of ignored. Every name in `required` must appear in `properties`, and an array needs `items`. For a Zod schema, pass the output of `z.toJSONSchema`.
+
+`guardScenario(before, after)` in `src/assertion-guard.ts` compares two scenarios, each with an optional `assertions` list beside its envelope fields. It returns the same report as the plan guard:
+
+- **Weakening:** a removed or changed assertion, a different scenario kind, or a changed expected result in the payload, such as `status`. Lowering `users`, `seconds` or `minScore`, or raising `maxMs`, also counts. Browser plans keep the plan guard's findings.
+- **Notice:** an added assertion, a numeric limit that only became stricter, or a changed input such as `url` or `prompt`.
+
+The report names paths and fields but never quotes values. The guard has no server route yet, so a caller must refuse a report whose `weakening` is true.
