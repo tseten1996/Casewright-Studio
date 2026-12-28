@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { agentSpecDigest, runAgentScenario, type AgentSource, validateAgentSpec } from './agent-eval.js';
 import type { DemoWorkerInput, DemoWorkerOutput } from './demo-worker.js';
 import { runLocal } from './local-runner.js';
 import type { Plan } from './plan.js';
@@ -128,6 +129,25 @@ export function browserRunner({ demoOrigin, appOrigin = '', traces }: {
         ? await runDemoWorker(plan, demoOrigin, signal, cancellable)
         : { message: undefined, ...await runLocal(plan, appOrigin, signal, undefined, cancellable) };
       return { passed, message, evidence };
+    },
+  };
+}
+
+// The scenario digest does not cover the specification, so it needs its own stored human approval.
+export function agentRunner({ spec, approvedSpecDigest, source }: {
+  spec: unknown; approvedSpecDigest: string | undefined;
+  // Called once per run, because a replay session plays only once.
+  source: () => AgentSource;
+}): ScenarioRunner {
+  return {
+    kind: 'agent',
+    async run(scenario, { signal }) {
+      if (!approvedSpecDigest) throw new Error('Review and approve this agent specification before running it.');
+      const checked = validateAgentSpec(spec);
+      if (agentSpecDigest(checked) !== approvedSpecDigest)
+        throw new Error('The agent specification changed after approval. Review and approve this version.');
+      const { passed, violation, graph } = await runAgentScenario(scenario, checked, source(), signal);
+      return { passed, message: violation?.message, evidence: { ...(violation && { rule: violation.rule }), graph } };
     },
   };
 }
