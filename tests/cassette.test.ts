@@ -1183,3 +1183,12 @@ test('scrubs a credential header line whose value is a boolean word, as header m
   for (const text of ['X-Request-Id: true', '{ authorization: true, page: 2 }', '{"X-Authorization":true}', 'X-Authorization: null', 'X-Authorization:'])
     await assertUnchanged(text);
 });
+
+test('decodes the HTML references that the contract names and no others', async () => {
+  for (const reference of ['&#61;', '&#x3d;', '&equals;'])
+    await assertScrubbedAndRejected(`https://example.org/?key${reference}qwertyuiop`, /qwertyu/);
+  for (const text of ['Tom &amp; Jerry &lt;3 &gt; &quot;a&quot; &apos;b&apos;', 'Caf&eacute; &alpha; &beta;', '&alpha;=0.05'])
+    await assertUnchanged(text);
+  // A name outside the contract cannot be read, so a URL that holds it is removed whole.
+  await assertScrubbedAndRejected('https://example.org/&alpha;/demo', /example|demo/);
+});

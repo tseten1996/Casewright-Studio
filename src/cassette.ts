@@ -3,7 +3,10 @@
  *
  * The recorder removes the data below before it returns a cassette. validateCassette applies the same rules
  * and refuses a file that still holds any of it. Values are read as JSON, and text is also read with JSON,
- * HTML, percent and form encoding undone.
+ * HTML, percent and form encoding undone. For HTML, that covers decimal and hexadecimal character references
+ * and the names in `entities`: those for ASCII, which include the XML names amp, lt, gt, quot and apos, those for
+ * Latin-1, and a few common symbols. Any other name, such as &alpha;, stays as written, and makes a URL that
+ * holds it unreadable unless it is query data.
  *
  * Guaranteed:
  * - Configured secrets: every value in `secrets` and the keys Studio reads from the environment, matched as
@@ -12,16 +15,18 @@
  *   session, login or similar, as decided by privateName(). This includes well-formed JSON inside text.
  * - HTTP headers: the whole value of Authorization, Cookie, Set-Cookie, their prefixed forms such as
  *   X-Authorization, and X- headers that privateName() accepts, such as X-API-Key. One name policy covers maps,
- *   tuples and flat lists under a headers field, and header lines in text.
- * - URLs: the user and password before the host, and query values whose name privateName() accepts. Names such
- *   as `code` and `signature` are not on that list.
+ *   tuples and flat lists under a headers field, and header lines in text. A line that holds only null or
+ *   undefined has no value to remove.
+ * - URLs: the user and password before the host, also without a scheme, and query values whose name privateName()
+ *   accepts. Names such as `code` and `signature` are not on that list.
  * - Tokens: Bearer and Basic credentials, JWTs, including those with whitespace around the opening brace of the
  *   header, private key blocks, and sk-, gh*_ and github_pat_ tokens.
  *   Tokens of other vendors are only removed under a sensitive name or as a configured secret.
  * - Email addresses, US social security numbers, and Visa, Mastercard, American Express, Discover, JCB and
  *   Diners Club numbers of 13 to 16 digits, as text or as numbers.
- * - Failing closed: numbers that are not finite are refused. A URL whose encoding cannot be read is removed
- *   whole, and refused on import. Text that is nested or encoded too deeply is refused.
+ * - Failing closed: numbers that are not finite are refused. A URL whose encoding cannot be read, such as one with
+ *   an invalid percent escape in its path, is removed whole, and refused on import. Text that is nested or
+ *   encoded too deeply is refused.
  * - Time that grows in proportion to the length of the text, including hostile text.
  *
  * Not guaranteed, and left to human review:
@@ -390,7 +395,8 @@ function headerSpans({ text, starts }: Decoded, original: string) {
     const [empty, literal] = emptyHeader.exec(text);
     let end = start + empty.length;
     // Decide this before reading the rest of the line, so a line of empty headers is not read again for each one.
-    if (ends(end) ? !/^(?:true|false)$/.test(literal) : literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end)) continue;
+    if (ends(end) && !/^(?:true|false)$/.test(literal)) continue;
+    if (literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end)) continue;
     while (!ends(end)) end++;
     spans.push([start, end]);
     credentialHeader.lastIndex = end;
