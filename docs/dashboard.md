@@ -200,6 +200,9 @@ still returns the original result. Reads skip invalid rows and show newest first
   run passed its baseline comparison (null without a baseline) and the report: the
   dataset name, version and digest, class names, confusion matrix and scores.
   `classificationSeries` in `src/metrics-store.ts` reads the latest 200. The dashboard does not show them yet.
+- `rag_runs` keeps 500 summaries. Each row records the timestamp, the dataset name,
+  version and digest, `k`, the judge status and token count, and the name and scores of
+  each variant. `ragSeries` reads the latest 200. The dashboard does not show them yet.
 
 No table stores titles, URLs, steps, selectors, requirements, notes,
 proposals, traces, file paths, Proof Pack IDs, approval tokens, confirmations or

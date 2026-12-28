@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type evaluateClassification, validateClassificationReport } from './classification-eval.js';
 import type { EvalReport } from './eval.js';
 import { runSummary } from './inbox.js';
+import { type RagReport, summarizeRag, validateRagSummary } from './rag-eval.js';
 
 export function metricsTables(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS eval_runs (
@@ -18,6 +19,9 @@ export function metricsTables(db: DatabaseSync) {
   ) STRICT;
   CREATE TABLE IF NOT EXISTS classification_runs (
     id INTEGER PRIMARY KEY, created TEXT NOT NULL, passed INTEGER, report TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS rag_runs (
+    id INTEGER PRIMARY KEY, created TEXT NOT NULL, summary TEXT NOT NULL
   ) STRICT`);
 }
 
@@ -74,10 +78,15 @@ export function metricsStore(db: DatabaseSync) {
     report: validateClassificationReport(JSON.parse(String(r.report)), 'Saved report'),
   });
 
+  const decodeRag = (r: Record<string, unknown>) => ({
+    created: created.parse(r.created), summary: validateRagSummary(JSON.parse(String(r.summary))),
+  });
+
   function prune() {
     db.exec(`DELETE FROM eval_runs WHERE id < (SELECT id FROM eval_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
       DELETE FROM run_events WHERE id < (SELECT id FROM run_events ORDER BY id DESC LIMIT 1 OFFSET 1999);
-      DELETE FROM classification_runs WHERE id < (SELECT id FROM classification_runs ORDER BY id DESC LIMIT 1 OFFSET 499);`);
+      DELETE FROM classification_runs WHERE id < (SELECT id FROM classification_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
+      DELETE FROM rag_runs WHERE id < (SELECT id FROM rag_runs ORDER BY id DESC LIMIT 1 OFFSET 499);`);
   }
 
   function insert(write: () => void) {
@@ -138,6 +147,14 @@ export function metricsStore(db: DatabaseSync) {
     // Null passed means that the run had no baseline.
     classificationSeries(limit = 200) {
       return validRows(rows('SELECT * FROM classification_runs ORDER BY id DESC LIMIT ?', limit), decodeClassification);
+    },
+    // Drops the cases, so no chunk id or citation is stored.
+    recordRag(report: RagReport) {
+      const summary = JSON.stringify(summarizeRag(report));
+      insert(() => db.prepare('INSERT INTO rag_runs (created,summary) VALUES (?,?)').run(new Date().toISOString(), summary));
+    },
+    ragSeries(limit = 200) {
+      return validRows(rows('SELECT * FROM rag_runs ORDER BY id DESC LIMIT ?', limit), decodeRag);
     },
     // Runs with identical plans share a digest, so they share these results.
     planResults(digest: string) {

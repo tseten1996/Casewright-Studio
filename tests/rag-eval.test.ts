@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { evaluateRag, type RagCase, verifyCitations } from '../src/rag-eval.js';
+import { metricsStore, metricsTables } from '../src/metrics-store.js';
+import { evaluateRag, type RagCase, type RagJudge, verifyCitations } from '../src/rag-eval.js';
 
 const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
 
@@ -162,4 +164,119 @@ test('flags contradictory statements and mixed versions of one source', async ()
   // One statement inside another would always match both.
   await assert.rejects(evaluateRag({ ...dataset, cases: [{ ...refunds, conflicts: [['take 14 days', 'Refunds take 14 days']] }, shipping] },
     [variant('base')], { k: 1 }), /contains another/);
+});
+
+const judging = (ask: RagJudge['ask'], maxTokens = 100_000) => ({ k: 2, judge: { ask, maxTokens, maxOutputTokens: 100 } });
+
+test('runs offline and leaves groundedness out unless a judge is passed', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('The evaluator must stay offline.'));
+  const report = await evaluateRag(dataset, [variant('a'), variant('b')], { k: 2 });
+  assert.equal(report.judge, null);
+  assert.deepEqual(report.variants.map(({ scores, change }) => [scores.groundedness, change?.groundedness]), [[null, undefined], [null, null]]);
+});
+
+test('scores groundedness with a mock judge and compares it across variants', async () => {
+  const requests: Parameters<RagJudge['ask']>[0][] = [];
+  const answer = 'Refunds take 14 days [policy-1]. Paid in gold.';
+  const report = await evaluateRag(dataset, [variant('a'), variant('b', undefined, answer), variant('c', undefined, '')], judging(async request => {
+    requests.push(request);
+    const { sentences } = JSON.parse(request.input) as { sentences: string[] };
+    return { supported: sentences.map(sentence => !sentence.includes('gold')), tokens: 50 };
+  }));
+  assert.deepEqual(report.variants.map(({ scores }) => scores.groundedness), [1, 0.75, 0.5]);
+  assert.equal(report.variants[1].change.groundedness, -0.25);
+  // The empty answer needs no call.
+  assert.deepEqual(report.judge, { status: 'complete', tokens: 250 });
+  assert.equal(requests.length, 5);
+  assert.equal(requests[0].maxOutputTokens, 100);
+  assert.deepEqual(JSON.parse(requests[0].input), {
+    question: refunds.question, chunks: [policy.text, card.text], sentences: ['Refunds take 14 days [policy-1].'],
+  });
+});
+
+test('never calls the judge when the next request could exceed the budget', async () => {
+  let calls = 0;
+  const ask = async () => { calls++; return { supported: [true], tokens: 900 }; };
+  const offline = await evaluateRag(dataset, [variant('a')], { k: 2 });
+
+  const refused = await evaluateRag(dataset, [variant('a')], judging(ask, 50));
+  assert.equal(calls, 0);
+  assert.deepEqual(refused.judge, { status: 'budget-exceeded', tokens: 0 });
+  // The offline results survive.
+  assert.deepEqual(refused.variants, offline.variants);
+
+  const stopped = await evaluateRag(dataset, [variant('a'), variant('b')], judging(ask, 1400));
+  assert.equal(calls, 1);
+  assert.deepEqual(stopped.judge, { status: 'budget-exceeded', tokens: 900 });
+  // A partly judged variant has no score.
+  assert.deepEqual(stopped.variants.map(({ scores }) => scores.groundedness), [null, null]);
+});
+
+test('reports an overspent budget even when the last call caused it', async () => {
+  const report = await evaluateRag(dataset, [variant('a')], judging(async () => ({ supported: [true], tokens: 3000 }), 5000));
+  assert.deepEqual(report.judge, { status: 'budget-exceeded', tokens: 6000 });
+  assert.equal(report.variants[0].scores.groundedness, null);
+});
+
+test('stops at the first bad judge reply and counts the reserved tokens', async () => {
+  for (const reply of [null, { supported: [], tokens: 1 }, { supported: [true] }, { supported: ['yes'], tokens: 1 }, { supported: [true], tokens: -1 }, new Error('private')]) {
+    let calls = 0;
+    const report = await evaluateRag(dataset, [variant('a')], judging(async () => {
+      calls++;
+      if (reply instanceof Error) throw reply;
+      return reply;
+    }));
+    assert.equal(calls, 1);
+    assert.equal(report.judge.status, 'failed');
+    assert.ok(report.judge.tokens > 100);
+    assert.equal(report.variants[0].scores.groundedness, null);
+    assert.doesNotMatch(JSON.stringify(report), /private/);
+  }
+});
+
+test('reports a judge that throws before it returns a promise', async () => {
+  const report = await evaluateRag(dataset, [variant('a')], judging(() => { throw new Error('private'); }));
+  assert.equal(report.judge.status, 'failed');
+});
+
+test('refuses a judge without a budget and stops when cancelled', async () => {
+  const ask = async () => ({ supported: [true], tokens: 1 });
+  for (const maxTokens of [undefined, 0, Infinity, 1.5])
+    await assert.rejects(evaluateRag(dataset, [variant('a')], { k: 2, judge: { ask, maxTokens, maxOutputTokens: 100 } }), /RAG judge maxTokens/);
+  const controller = new AbortController();
+  const cancelled = evaluateRag(dataset, [variant('a')], {
+    ...judging(async () => { controller.abort(); throw new Error('stopped'); }), signal: controller.signal,
+  });
+  await assert.rejects(cancelled, { name: 'AbortError' });
+});
+
+function openMetrics(t: test.TestContext) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  metricsTables(db);
+  return { db, metrics: metricsStore(db) };
+}
+
+test('stores the scores of a run without its cases, chunks or text', async t => {
+  const { db, metrics } = openMetrics(t);
+  const report = await evaluateRag(dataset, [variant('a'), variant('b', [post])], judging(async () => ({ supported: [true], tokens: 10 })));
+  metrics.recordRag(report);
+  const [{ created, summary }] = metrics.ragSeries();
+  assert.equal(new Date(created).toISOString(), created);
+  const { variants, ...run } = report;
+  assert.deepEqual(summary, { ...run, variants: variants.map(({ name, scores }) => ({ name, scores })) });
+  assert.doesNotMatch(String(db.prepare('SELECT summary FROM rag_runs').get().summary), /policy-1|refunds|Refunds/);
+});
+
+test('the store skips damaged RAG rows and keeps the newest 500', async t => {
+  const { db, metrics } = openMetrics(t);
+  const report = await evaluateRag(dataset, [variant('a')], { k: 2 });
+  assert.throws(() => metrics.recordRag({ ...report, k: 11 }), /RAG summary k/);
+  for (let i = 0; i <= 500; i++) metrics.recordRag(report);
+  assert.equal(metrics.ragSeries().length, 200);
+  assert.equal(metrics.ragSeries(501).length, 500);
+  db.exec(`UPDATE rag_runs SET summary = 'invalid' WHERE id = 501;
+    UPDATE rag_runs SET summary = json_set(summary, '$.answer', 'private') WHERE id = 500;
+    UPDATE rag_runs SET created = 'private' WHERE id = 499;`);
+  assert.equal(metrics.ragSeries(501).length, 497);
 });
