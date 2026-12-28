@@ -111,6 +111,13 @@ test('rejects a cost matrix that leaves an error unpriced or gates nothing', () 
   for (const [classes, message] of cases) assert.throws(() => evaluateClassification(dataset, predictions, { ...costs, classes }), message);
 });
 
+test('a cost matrix error never repeats the supplied class key', () => {
+  const [fraud, ...rest] = costs.classes;
+  for (const errors of [{ '!private': 1 }, { private: -1 }, { private: 'free' }])
+    assert.throws(() => evaluateClassification(dataset, predictions, { ...costs, classes: [{ ...fraud, errors }, ...rest] }),
+      /^(?!.*private).*classes\.0\.errors is missing/);
+});
+
 // 20 fraud and 80 other examples, of which the first `fraud` and `other` are answered correctly.
 const large = {
   format: 'casewright-classification-dataset/v1', name: 'fraud-screen', version: 3, classes: ['fraud', 'other'],
@@ -152,6 +159,36 @@ test('passes a drop of exactly the threshold and any drop in a class without one
   assert.equal(evaluateClassification(large, answers(10, 80), gateOther, baseline).comparison.passed, true);
 });
 
+test('passes exact threshold drops at every size', () => {
+  for (let support = 2; support <= 60; support++) {
+    const sized = { ...large, examples: large.examples.slice(0, 2).concat(large.examples.slice(20, 20 + support))
+      .map((example, i) => ({ ...example, label: i < 2 ? 'fraud' : 'other' })) };
+    const run = (missed: number) => sized.examples.map(({ id, label }, i) => i >= 2 && i < 2 + missed ? { id, outcome: 'abstained' } : classified(id, label));
+    for (let missed = 1; missed < support; missed++) {
+      const costs = { format: 'casewright-class-costs/v1', classes: [
+        { name: 'fraud', errors: { other: 1 }, abstained: 1, escalated: 1 },
+        { name: 'other', errors: { fraud: 0.3 }, abstained: 0.3, escalated: 0.1, maxDrop: missed / support },
+      ] };
+      const baseline = evaluateClassification(sized, run(0), costs).report;
+      assert.deepEqual(evaluateClassification(sized, run(missed), costs, baseline).comparison.regressions, [], `${missed} of ${support}`);
+    }
+  }
+});
+
+test('blocks a cost increase that is tiny beside the worst cost', () => {
+  const many = { ...large, examples: Array.from({ length: 1001 }, (_, i) => ({ id: `e${i}`, input: 'Example', label: i < 1000 ? 'fraud' : 'other' })) };
+  const costs = { format: 'casewright-class-costs/v1', classes: [
+    { name: 'fraud', errors: { other: 1_000_000 }, abstained: 1, escalated: 0, maxDrop: 0 },
+    { name: 'other', errors: { fraud: 1 }, abstained: 1, escalated: 1 },
+  ] };
+  const run = (outcome: string) => many.examples.map(({ id, label }, i) => i ? classified(id, label) : { id, outcome });
+  const baseline = evaluateClassification(many, run('escalated'), costs).report;
+  const { comparison } = evaluateClassification(many, run('abstained'), costs, baseline);
+  assert.equal(comparison.passed, false);
+  assert.deepEqual(comparison.regressions.map(entry => entry.metric), ['costScore']);
+  assert.equal(evaluateClassification(many, run('escalated'), costs, baseline).comparison.passed, true);
+});
+
 test('blocks a costlier kind of error even when precision, recall and F1 hold', () => {
   const costs = largeCosts(0.05);
   const baseline = evaluateClassification(large, answers(18, 80, { outcome: 'escalated' }), costs).report;
@@ -174,6 +211,8 @@ test('refuses a baseline that is damaged or from another dataset version', () =>
   const older = evaluateClassification({ ...large, version: 2 }, answers(18, 72), costs).report;
   const compare = (saved: unknown) => () => evaluateClassification(large, answers(18, 72), costs, saved);
   assert.throws(compare(older), /same dataset version/);
+  for (const change of [{ name: 'renamed' }, { version: 4 }, { digest: 'a'.repeat(64) }])
+    assert.throws(compare({ ...baseline, dataset: { ...baseline.dataset, ...change } }), /same dataset version/);
   assert.throws(compare({ ...baseline, classes: [...baseline.classes].reverse() }), /confusion matrix/);
   assert.throws(compare({ ...baseline, confusion: [[1, 2]] }), /confusion matrix/);
   assert.throws(compare({ ...baseline, confusion: [[0, 1, 0, 0], [0, 80, 0, 0]] }), /confusion matrix/);

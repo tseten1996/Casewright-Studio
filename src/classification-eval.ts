@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { checkSecrets } from './blueprint.js';
 
@@ -68,8 +69,10 @@ function parse<T>(schema: z.ZodType<T>, input: unknown, subject: string): T {
   if (result.success) return result.data;
   const [issue] = result.error.issues;
   if (issue.code === 'custom') throw new Error(issue.message);
-  // Zod can quote unknown keys, so name only the path.
-  throw new Error(`${[subject, issue.path.join('.')].filter(Boolean).join(' ')} is missing, unsupported or has an unknown field.`);
+  // Zod can quote unknown keys, so name only the path. The keys under errors come from the caller, so stop there.
+  const errors = issue.path.indexOf('errors');
+  const path = errors < 0 ? issue.path : issue.path.slice(0, errors + 1);
+  throw new Error(`${[subject, path.join('.')].filter(Boolean).join(' ')} is missing, unsupported or has an unknown field.`);
 }
 
 function validateDataset(input: unknown): ClassificationDataset {
@@ -171,7 +174,7 @@ export function compareClassificationBaselines(baselineInput: unknown, candidate
   const names = candidate.classes.map(entry => entry.name);
   const sameClasses = baseline.classes.length === names.length &&
     baseline.classes.every(({ name, support }, i) => name === names[i] && support === candidate.classes[i].support);
-  if (baseline.dataset.digest !== candidate.dataset.digest || !sameClasses)
+  if (!isDeepStrictEqual(baseline.dataset, candidate.dataset) || !sameClasses)
     throw new Error('Compare reports of the same dataset version. Evaluate the baseline again on this one.');
 
   // The saved scores may be edited or use older costs, so derive them again from the counts.
@@ -184,7 +187,11 @@ export function compareClassificationBaselines(baselineInput: unknown, candidate
     return gatedMetrics.map(metric => {
       const [from, to] = [before.classes[i][metric], after.classes[i][metric]];
       return { class: name, metric, baseline: from, candidate: to, drop: metric === 'costScore' ? to - from : from - to, maxDrop };
-    }).filter(({ drop }) => drop > maxDrop + 1e-9); // A drop of exactly the threshold passes despite rounding.
+    }).filter(entry => {
+      // Covers only floating-point rounding, so a drop of exactly the threshold passes and any real excess fails.
+      const rounding = 16 * Number.EPSILON * Math.max(entry.baseline, entry.candidate);
+      return entry.drop - maxDrop > rounding;
+    });
   });
   return { passed: !regressions.length, accuracyChange: after.accuracy - before.accuracy, regressions };
 }
