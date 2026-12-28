@@ -1,3 +1,4 @@
+import type { CassetteSession } from './cassette.js';
 import { copilotProvider } from './copilot-provider.js';
 import { claudeProvider } from './claude-provider.js';
 import { mockProvider } from './mock-provider.js';
@@ -16,6 +17,7 @@ export type AdapterOptions = {
   env?: NodeJS.ProcessEnv;
   load?: (specifier: string) => Promise<unknown>;
 };
+export type ProviderOptions = AdapterOptions & { cassette?: CassetteSession };
 
 function openAIConfigured(env: NodeJS.ProcessEnv): boolean {
   return env.CASEWRIGHT_AGENT_PROVIDER === 'openai' && !!env.OPENAI_API_KEY?.trim();
@@ -49,16 +51,25 @@ export async function listAdapters({ env = process.env, load }: AdapterOptions =
   ];
 }
 
-// Callers must dispatch through requestProposal to validate each reply.
-export async function createProvider(id?: unknown, { env = process.env, load }: AdapterOptions = {}): Promise<ProposalProvider> {
-  if (arguments.length === 0 || id === 'mock') return mockProvider();
+async function liveProvider(id: AdapterId, { env = process.env, load }: AdapterOptions): Promise<ProposalProvider> {
+  if (id === 'mock') return mockProvider();
   if (id === 'openai' && openAIConfigured(env)) return openAIProvider(env.OPENAI_API_KEY.trim());
   if (id === 'claude' || id === 'copilot') {
     const { info, sdk } = await optionalAdapter(id, env, load);
     if (info.available) return id === 'claude' ? claudeProvider(sdk, env) : copilotProvider(sdk, env);
   }
-  if (id === 'openai' || id === 'claude' || id === 'copilot') {
-    throw new Error('Agent adapter unavailable.');
-  }
-  throw new Error('Unknown agent adapter.');
+  throw new Error('Agent adapter unavailable.');
+}
+
+// Callers must dispatch through requestProposal to validate each reply.
+export async function createProvider(id?: unknown, { cassette, ...options }: ProviderOptions = {}): Promise<ProposalProvider> {
+  const adapter = arguments.length === 0 ? 'mock' : id;
+  if (adapter !== 'mock' && adapter !== 'openai' && adapter !== 'claude' && adapter !== 'copilot')
+    throw new Error('Unknown agent adapter.');
+  if (!cassette) return liveProvider(adapter, options);
+  // Replay never loads an SDK or needs a key.
+  const live = cassette.replaying ? undefined : await liveProvider(adapter, options);
+  return {
+    propose: (request, signal) => cassette.call('llm', adapter, request, () => live.propose(request, signal)),
+  };
 }
