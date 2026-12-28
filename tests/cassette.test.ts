@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1191,4 +1192,54 @@ test('decodes the HTML references that the contract names and no others', async 
     await assertUnchanged(text);
   // A name outside the contract cannot be read, so a URL that holds it is removed whole.
   await assertScrubbedAndRejected('https://example.org/&alpha;/demo', /example|demo/);
+});
+
+test('removes a rooted or protocol-relative path with an invalid percent escape and no query', async () => {
+  for (const url of ['/path%ZZ/demo', '//intranet/path%ZZ/demo', '/demo%'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, `<a href=${url}>Report</a>`, `[Report](${url})`, `/login?next=${url}`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /intranet|demo/);
+  for (const text of ['/path%25ZZ', '//intranet/path%25ZZ', '/100%25', '/caf%C3%A9', 'font: 12px/150% serif', '40/50% done', '// 50% done', '\\n50% done', 'Dates use %Y/%m/%d.'])
+    for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`, `Result: ${JSON.stringify({ text: JSON.stringify({ text }) })}`])
+      await assertUnchanged(response);
+});
+
+test('scrubs a signed JWT however long its spaced header is, and reads tokens and paths in linear time', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  for (const length of [10, 3_100, 40_000]) {
+    const body = `${encode(`{ "alg":"HS256","kid":"${'k'.repeat(length)}"}`)}.${encode('{"sub":"demo"}')}`;
+    const jwt = `${body}.${createHmac('sha256', 'synthetic').update(body).digest('base64url')}`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo-${jwt}`, `eyAi-${jwt}`, JSON.stringify({ text: jwt })])
+      await assertScrubbedAndRejected(text, new RegExp(jwt.slice(-20)));
+  }
+  async function fastest(text: string) {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const part of ['eyAi-', 'eyAgICAg', 'demo-eyAi-demo.', '/%?a=']) {
+    const small = await fastest(part.repeat(2_000) + '.demo.demo');
+    const large = await fastest(part.repeat(8_000) + '.demo.demo');
+    assert.ok(large < small * 8 + 50, `${part} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
+});
+
+test('tells the host of a protocol-relative URL from a package version', async () => {
+  for (const url of ['//qwertyuiop@1-prod/report', '//qwertyuiop@1-prod', '//qwertyuiop@1.2-prod', '//qwertyuiop@1.2.3-prod/report', '//qwertyuiop@1.2.3-prod:8443', '//qwertyuiop@1.2.3-prod?page=2'])
+    for (const text of [url, `Open ${url} now`, `(${url})`, `<a href="${url}">Report</a>`])
+      for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /qwertyu/);
+  for (const text of ['(//zod@4.1.2)', '[//zod@4]', '//zod@4.1.2, then //react@18.3.1.', '//zod@4.1.0-beta.2; pinned', '`//zod@4.1.2`', 'Is it //zod@4? Yes', '&quot;//zod@4.1.2&quot;', '//zod@^4.1.2'])
+    for (const request of [text, { text }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text: JSON.stringify({ text }) })}`]) {
+      await assertUnchanged(request);
+      const recorder = recordCassette();
+      await recorder.call('tool', 'read', request, async () => 'ok');
+      const replay = replayCassette(recorder.cassette());
+      assert.equal(await replay.call('tool', 'read', request, offline), 'ok');
+      replay.finish();
+    }
 });
