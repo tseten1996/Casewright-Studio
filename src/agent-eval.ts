@@ -6,6 +6,7 @@ import { type Blueprint, blueprintDigest, checkSecrets, reviewBlueprint, validat
 import type { CassetteSession } from './cassette.js';
 import { validateScenario } from './scenario.js';
 import { sensitiveSegment } from './sensitive.js';
+import { checkIdempotency, evaluateSupportPolicy, idempotencyKeysSchema, policyChecksSchema } from './support-eval.js';
 
 type SchemaCheck = Extract<ScenarioAssertion, { check: 'schema' }>;
 
@@ -27,6 +28,9 @@ const specSchema = z.strictObject({
     agent: id, tool: id, arguments: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
   })).max(100),
   limits: z.strictObject({ maxSteps: cap(1000), maxHops: z.int().min(0).max(50), maxTokens: cap(1_000_000_000) }),
+  // The arguments that identify one side effect of a tool, which must happen at most once.
+  idempotencyKeys: idempotencyKeysSchema.optional(),
+  policyChecks: policyChecksSchema.optional(),
 });
 export type AgentScenarioSpec = z.infer<typeof specSchema>;
 
@@ -54,6 +58,8 @@ export type AgentSource = {
   decide?: (request: AgentRequest, signal?: AbortSignal) => Promise<unknown>;
   tools?: Record<string, (args: Record<string, unknown>, signal?: AbortSignal) => unknown>;
   session?: CassetteSession & { finish?(): void };
+  // The state that the mocked tools leave behind. Read once, after the last decision.
+  state?: () => unknown;
 };
 
 // Holds agent and tool output as received, so scrub it before showing or saving it.
@@ -65,11 +71,13 @@ export type TrajectoryGraph = {
     status: 'refused' | 'failed' | 'completed'; output?: unknown; error?: string;
   }[];
   usage: Usage;
+  // Present only when a policy checks the final state.
+  state?: unknown;
 };
 
 export type AgentRule =
   | 'agent-error' | 'invalid-turn' | 'forbidden-tool' | 'input-contract' | 'missing-approval' | 'missing-mock' | 'output-contract'
-  | 'unknown-agent' | 'delegation-cycle' | 'max-hops' | 'max-steps' | 'max-tokens' | 'tool-selection' | 'cassette' | 'cancelled';
+  | 'unknown-agent' | 'delegation-cycle' | 'max-hops' | 'max-steps' | 'max-tokens' | 'tool-selection' | 'duplicate-action' | 'policy' | 'cassette' | 'cancelled';
 export type AgentViolation = { rule: AgentRule; message: string };
 export type AgentScenarioResult = { passed: boolean; violation?: AgentViolation; graph: TrajectoryGraph };
 
@@ -109,6 +117,21 @@ function snapshot(input: unknown, problem: Error): unknown {
   }
 }
 
+function checkPolicyReferences({ blueprint, idempotencyKeys = [], policyChecks = [] }: AgentScenarioSpec) {
+  const inputs = new Map(blueprint.servers.flatMap(server => server.tools).map(tool => [tool.id, tool.inputs.map(input => input.id)]));
+  const uses: [tool: string, names: string[]][] = idempotencyKeys.map(key => [key.tool, key.arguments]);
+  for (const check of policyChecks) {
+    if (check.check === 'final-state') continue;
+    uses.push([check.tool, check.check === 'requires' ? check.same : []]);
+    if (check.check === 'requires') uses.push([check.after.tool, check.same]);
+    if (check.check === 'escalates') uses.push(...check.when.map(({ tool }): [string, string[]] => [tool, []]));
+  }
+  if (uses.some(([tool, names]) => !inputs.has(tool) || names.some(name => !inputs.get(tool).includes(name))))
+    throw new Error('Agent specification policy names an unknown tool or argument.');
+  if (new Set(idempotencyKeys.map(key => key.tool)).size !== idempotencyKeys.length)
+    throw new Error('Give each tool one idempotency key.');
+}
+
 export function validateAgentSpec(input: unknown): AgentScenarioSpec {
   const approvals = snapshot((input as AgentScenarioSpec)?.approvals, new Error('Agent specification approvals must be JSON data.'));
   const result = specSchema.safeParse({ ...(input as AgentScenarioSpec), approvals });
@@ -136,6 +159,7 @@ export function validateAgentSpec(input: unknown): AgentScenarioSpec {
     [...spec.expectedTools, ...contracted, ...spec.approvals.map(approval => approval.tool)].some(name => !tools.has(name));
   if (unknown) throw new Error('Agent specification names an unknown agent or tool.');
   if (new Set(contracted).size !== contracted.length) throw new Error('Give each tool one output contract.');
+  checkPolicyReferences(spec);
   return spec;
 }
 
@@ -144,11 +168,12 @@ export function agentSpecDigest(input: unknown): string {
 }
 
 export async function runAgentScenario(
-  scenarioInput: unknown, specInput: unknown, { decide, tools = {}, session }: AgentSource, signal?: AbortSignal,
+  scenarioInput: unknown, specInput: unknown, { decide, tools = {}, session, state }: AgentSource, signal?: AbortSignal,
 ): Promise<AgentScenarioResult> {
   const scenario = validateScenario(scenarioInput);
   if (scenario.kind !== 'agent') throw new Error('Only an agent scenario has a trajectory to evaluate.');
-  const { blueprint, agent: entry, expectedTools, contracts, approvals, limits } = validateAgentSpec(specInput);
+  const { blueprint, agent: entry, expectedTools, contracts, approvals, limits, idempotencyKeys = [], policyChecks = [] } =
+    validateAgentSpec(specInput);
   if (scenario.blueprint?.digest !== blueprintDigest(blueprint))
     throw new Error('Link the scenario to the exact blueprint in its agent specification.');
   if (!decide && !session?.replaying) throw new Error('Provide a mocked agent or a replay cassette.');
@@ -228,6 +253,8 @@ export async function runAgentScenario(
     authorize(agent, request);
     if (!outputs.has(tool)) throw new Violation('output-contract', `${tool} has no output contract.`);
     if (!session?.replaying && !Object.hasOwn(tools, tool)) throw new Violation('missing-mock', `${tool} has no mock.`);
+    const duplicate = checkIdempotency(idempotencyKeys, graph.toolCalls, request);
+    if (duplicate) throw new Violation('duplicate-action', duplicate);
     if (node.effect === 'write' && !take(granted, request, item => item.run === run))
       throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
 
@@ -297,13 +324,29 @@ export async function runAgentScenario(
     }
   }
 
+  async function readState() {
+    if (!session?.replaying && !state) throw new Violation('missing-mock', 'The final-state policy has no mocked state.');
+    const invalid = new Violation('output-contract', 'The mocked state is not JSON data.');
+    try {
+      // No tool id has a space, so this cannot stand in for a recorded tool call.
+      graph.state = await call('tool', 'final state', {}, async () => snapshot(await state(), invalid));
+    } catch (error) {
+      if (error === invalid) throw invalid;
+      throw new Violation(session ? 'cassette' : 'missing-mock', errorText(error));
+    }
+    checkCancelled();
+  }
+
   try {
     await runAgent([entry], scenario.payload.prompt, null);
+    if (policyChecks.some(({ check }) => check === 'final-state')) await readState();
     try {
       session?.finish?.();
     } catch (error) {
       throw new Violation('cassette', errorText(error));
     }
+    const problem = evaluateSupportPolicy(policyChecks, graph.toolCalls, graph.state);
+    if (problem) throw new Violation('policy', problem);
     const used = graph.toolCalls.map(node => node.tool);
     if (used.join() !== expectedTools.join())
       throw new Violation('tool-selection', `Expected tools ${expectedTools.join(', ') || 'none'}, but the run used ${used.join(', ') || 'none'}.`);
