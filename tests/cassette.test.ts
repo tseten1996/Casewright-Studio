@@ -1128,3 +1128,15 @@ test('keeps the header policy for every value of a tuple', async () => {
   await assertUnchanged(ordinary);
   await assertUnchanged(JSON.stringify(ordinary));
 });
+
+test('scrubs a JWT whose header holds whitespace before its first name', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  const payload = encode('{"sub":"demo"}');
+  for (const header of ['{ "alg": "HS256" }', '{  "alg":"HS256"}', '{\n  "alg": "HS256"\n}', '{\r\n"alg":"HS256"}', '{\t"alg":"HS256"}', ' {"alg":"HS256"}', '\n{ "typ": "JWT", "alg": "RS256" }']) {
+    const jwt = `${encode(header)}.${payload}.qwertyuiop`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo.${jwt}`, `demo-${jwt}`, `https://example.org/open/${jwt}`])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text })])
+        await assertScrubbedAndRejected(response, new RegExp(`${payload}|qwertyu`));
+  }
+  for (const text of ['ewok.example.org', 'eyAi.demo.txt', 'City.names.csv', `${encode('{ "page": 2 }')}.${payload}.demo`]) await assertUnchanged(text);
+});

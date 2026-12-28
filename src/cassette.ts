@@ -15,7 +15,8 @@
  *   tuples and flat lists under a headers field, and header lines in text.
  * - URLs: the user and password before the host, and query values whose name privateName() accepts. Names such
  *   as `code` and `signature` are not on that list.
- * - Tokens: Bearer and Basic credentials, JWTs, private key blocks, and sk-, gh*_ and github_pat_ tokens.
+ * - Tokens: Bearer and Basic credentials, JWTs, including those with whitespace around the opening brace of the
+ *   header, private key blocks, and sk-, gh*_ and github_pat_ tokens.
  *   Tokens of other vendors are only removed under a sensitive name or as a configured secret.
  * - Email addresses, US social security numbers, and Visa, Mastercard, American Express, Discover, JCB and
  *   Diners Club numbers of 13 to 16 digits, as text or as numbers.
@@ -78,6 +79,9 @@ const bearer = /\bBearer(?:\s*[:=]\s*|\s+)(?:token(?:\s*[:=]\s*|\s+))?\\*["']?[\
 // Private keys, authorization headers and well-known token formats, matched whole like the shared scrubber does.
 const token = /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)|(?<=\bauthorization:[ \t]{0,64})Basic[ \t]+[\w.+/~=-]+|\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sk-[\w-]{12,}|gh[pousr]_[\w-]+|github_pat_[\w-]+)/gi;
 const basic = /\bBasic[ \t]+[\w.+/~=-]+/gi;
+// A possible JWT whose encoded JSON header has whitespace before or after its opening brace. The bounded
+// repeat keeps long input linear. The rest of the token is only looked at, so it can start another match.
+const spacedJwt = /\b(?:e[yw]|I[ACH]|C[ginQSX]|D[QSX])[\w-]{2,4096}(?=(\.[\w-]+\.[\w-]*))/g;
 // A query parameter in a URL. Escaped separators are found once the text around them is decoded.
 const query = /[?&]([^\s?&#="<>]+)=/g;
 const queryValue = /[^\s&#"<>]+/y;
@@ -312,6 +316,18 @@ function matches(text: string, pattern: RegExp): Span[] {
 function validCard(number: string) {
   const digits = Array.from(number.replace(/\D/g, ''), Number).reverse();
   return digits.reduce((sum, digit, i) => sum + (i % 2 ? digit * 2 - (digit > 4 ? 9 : 0) : digit), 0) % 10 === 0;
+}
+
+// Host and file names can look like these tokens, so the header must decode to JSON that names an algorithm.
+function spacedJwtSpans(text: string) {
+  const spans: Span[] = [];
+  for (const { 0: header, 1: rest, index } of text.matchAll(spacedJwt)) {
+    try {
+      if (typeof JSON.parse(Buffer.from(header, 'base64url').toString()).alg === 'string')
+        spans.push([index, index + header.length + rest.length]);
+    } catch { /* Not a JWT header. */ }
+  }
+  return spans;
 }
 
 function personalSpans(text: string) {
@@ -579,7 +595,7 @@ function privateSpans(layer: Decoded, original: string, secrets: string[]): Span
   return [
     ...secretSpans(text, secrets), ...labeledSpans(text), ...headerSpans(layer, original), ...embeddedSpans(text),
     ...querySpans(text), ...boundedQuerySpans(text, values), ...userSpans(text, values), ...unreadableSpans(layer, original, values),
-    ...matches(text, bearer), ...matches(text, token), ...personalSpans(text),
+    ...matches(text, bearer), ...matches(text, token), ...spacedJwtSpans(text), ...personalSpans(text),
     // "Basic" is also an ordinary word, so let the shared scrubber decide.
     ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
     // Existing markers take part, so a secret such as "RED" cannot split them.
