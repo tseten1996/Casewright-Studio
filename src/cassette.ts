@@ -1,3 +1,38 @@
+/*
+ * Scrubbing contract
+ *
+ * The recorder removes the data below before it returns a cassette. validateCassette applies the same rules
+ * and refuses a file that still holds any of it. Values are read as JSON, and text is also read with JSON,
+ * HTML, percent and form encoding undone.
+ *
+ * Guaranteed:
+ * - Configured secrets: every value in `secrets` and the keys Studio reads from the environment, matched as
+ *   exact text of any length.
+ * - Sensitive keys: values of fields, and of name and value pairs, whose name is a password, token, secret, key,
+ *   session, login or similar, as decided by privateName(). This includes well-formed JSON inside text.
+ * - HTTP headers: the whole value of Authorization, Cookie, Set-Cookie, their prefixed forms such as
+ *   X-Authorization, and X- headers that privateName() accepts, such as X-API-Key. One name policy covers maps,
+ *   tuples and flat lists under a headers field, and header lines in text.
+ * - URLs: the user and password before the host, and query values whose name privateName() accepts. Names such
+ *   as `code` and `signature` are not on that list.
+ * - Tokens: Bearer and Basic credentials, JWTs, private key blocks, and sk-, gh*_ and github_pat_ tokens.
+ *   Tokens of other vendors are only removed under a sensitive name or as a configured secret.
+ * - Email addresses, US social security numbers, and Visa, Mastercard, American Express, Discover, JCB and
+ *   Diners Club numbers of 13 to 16 digits, as text or as numbers.
+ * - Failing closed: numbers that are not finite are refused. A URL whose encoding cannot be read is removed
+ *   whole, and refused on import. Text that is nested or encoded too deeply is refused.
+ * - Time that grows in proportion to the length of the text, including hostile text.
+ *
+ * Not guaranteed, and left to human review:
+ * - Free text built to mislead the scrubber, such as malformed HTML or quotes left open across lines, spaces in
+ *   relative links, or numeric host forms such as 127.1. Detection there is best effort, not proof of zero leaks.
+ * - Text that reads as ordinary writing: a loopback address followed by a scoped package name is not a URL
+ *   password, and a list of table columns holds names, not values.
+ * - Private data with no known pattern or name, and anything inside images or video.
+ *
+ * A cassette is a local file. A person must review it before sharing or committing it, as with every other
+ * Studio artifact.
+ */
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { emptyReport, scrubHar, scrubText, type ScrubOptions, type ScrubReport } from './scrubber.js';
@@ -30,9 +65,13 @@ const marker = '[REDACTED]';
 const personalData = new RegExp([
   String.raw`[\p{L}\p{N}.!#$%&'*+/=?^_{|}~-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}{2,63}`,
   String.raw`\b\d{3}-\d{2}-\d{4}\b`,
-  String.raw`\b[2-6]\d{3}([ -]?)\d{4}\1\d{4}\1\d{4}\b`,
+  // Cards that start with 2 use 2221 to 2720. Other numbers of this size can be times in microseconds.
+  String.raw`\b(?:222[1-9]|22[3-9]\d|2[3-6]\d{2}|27[01]\d|2720|[3-6]\d{3})([ -]?)\d{4}\1\d{4}\1\d{4}\b`,
   String.raw`\b3[47]\d{2}[ -]?\d{6}[ -]?\d{5}\b`,
 ].join('|'), 'gu');
+// Visa with 13 digits and Diners Club with 14. Ordinary numbers are often this long, so the check digit must
+// match too. Times in milliseconds start with 4 only from the year 2096.
+const shortCard = /\b(?:4\d{3}([ -]?)\d{3}\1\d{3}\1\d{3}|3(?:0[0-5]|[689]\d)\d([ -]?)\d{6}\2\d{4})\b/g;
 
 // A bearer value of any length, including after the words "token" or "token:".
 const bearer = /\bBearer(?:\s*[:=]\s*|\s+)(?:token(?:\s*[:=]\s*|\s+))?\\*["']?[\w.+/~=-]+/gi;
@@ -49,17 +88,20 @@ const quotedQueryValue = /[^&#]+/y;
 const wholeQueryValue = /[^&#\r\n]+/y;
 // Text that starts as an absolute, rooted or relative URL.
 const leadingUrl = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]|(?:https?|wss?|ftp):|[\\/](?!>)|[^\s?#]*\?(?=\S))/i;
-// A query or form value, where a plus sign stands for a space.
-const formValue = /(?:^|[?&])[^\s?&#=]+=[^&#\r\n"<>]*/g;
+// A query or form value, where a plus sign stands for a space. A form body can follow a quote or a line break.
+const formValue = /(?:^|[?&\s"'`])[^\s?&#="'`]+=[^&#\r\n"<>]*/g;
 // The part of a URL before its path. Browsers accept any slashes, or none, after the schemes named here.
 const authority = /(?:\b(?:https?|wss?|ftp):[\\/]*|[\\/]{2,})((?:[^\s\\/?#"'<>]|'(?![,;:)\]}]))*)/gi;
 // A string that starts as a URL may hold spaces and quotes in its password. A host and port is not a
-// user and password when the last @ only gives a package version, as in "http://localhost:4387 runs zod@4".
-const leadingUser = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]{2,}|(?:https?|wss?|ftp):[\\/]*(?=\S)|[\\/]{2,})(?!(?:localhost|[^\s\\/?#"'<>:]*\.[^\s\\/?#"'<>:]*):\d*[\s"'<>][^\\/?#]*(?:\s@[\w.-]+\/[\w.-]+)?@\d{1,4}(?:\.\d{1,4}){0,2}(?:-[\w.-]+)?(?:[\s"'<>,;)\]}]|[.:!?](?:\s|$)|$)[^\\/?#@]*(?:[\\/?#]|$))(?=([^\t\r\n\\/?#"'<>:]*:[^\\/?#]*)@)/i;
+// user and password when the last @ only gives a package version, as in "http://localhost:4387 runs zod@4",
+// or when a loopback address is followed by a scoped package, as in "http://localhost:4387 runs @scope/name".
+const leadingUser = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]{2,}|(?:https?|wss?|ftp):[\\/]*(?=\S)|[\\/]{2,})(?!(?:localhost|127(?:\.\d{1,3}){3}):\d+\s(?:[^\\/?#]*\s)?@(?!localhost\/)[a-z\d][\w-]*\/[\w.-]+)(?!(?:localhost|[^\s\\/?#"'<>:]*\.[^\s\\/?#"'<>:]*):\d*[\s"'<>][^\\/?#]*(?:\s@[\w.-]+\/[\w.-]+)?@\d{1,4}(?:\.\d{1,4}){0,2}(?:-[\w.-]+)?(?:[\s"'<>,;)\]}]|[.:!?](?:\s|$)|$)[^\\/?#@]*(?:[\\/?#]|$))(?=([^\t\r\n\\/?#"'<>:]*:[^\\/?#]*)@)/i;
 // A quote, or a header that carries credentials. Its value can hold spaces, separators and quotes.
 const credentialHeader = /["'`]|(?<![\w-])((?:[\w-]+-)?(?:authorization|cookie2?)|x-[\w-]+)[ \t]*:[ \t]*/gi;
-// Header values that hold nothing private, or open a list or object on the lines below.
-const emptyHeader = /^\s*(?:(?:null|true|false|undefined)\s*(?:[,;}\]].*)?|[[{]\s*)?$/;
+// The start of a header value that holds nothing private, or opens a list or object on the lines below.
+const emptyHeader = /[^\S\r\n]*(?:(null|true|false|undefined)|[[{])?[^\S\r\n]*/y;
+// A cookie after an empty value, as in "Cookie: null; sid=...". Stopping at a colon reads each part of a line once.
+const laterCookie = /;[^=:\r\n"'`]*=/y;
 // A name with an optional closing quote, then a separator that may be percent-encoded.
 const label = /(?<![\w.-])([\w.-]+)(\\*["'])?(?:\s*[:=]\s*|%3[AD])/gi;
 // A quoted, escaped or bare value. JSON null, booleans, containers and a whole marker do not match.
@@ -71,6 +113,8 @@ const pairName = /^(?:name|key|id|field|header)$/i;
 const pairValue = /^values?$/i;
 // Fields that list header names and values, as one flat list or as a list of tuples.
 const headerList = /^(?:raw|request|response)?headers$/i;
+// A list of table columns holds only names, so a private name there has no value beside it.
+const columnList = /^columns?(?:names)?$/i;
 // A line break, and what follows it when another address starts on the next line.
 const lineBreaks = /[\t\r\n]+/g;
 const nextAddress = /[a-z][a-z\d+.-]{0,20}:[\\/]{2}/iy;
@@ -226,10 +270,13 @@ function plainName(name: string) {
   return decoded(name).replace(/[\t\r\n]/g, '');
 }
 
-// The one policy for names of fields, pairs, labels and query parameters.
+// Headers that carry credentials under any prefix, and the X- headers that hold a login or session.
+const credentialHeaderName = /^(?:(?:[\w-]+-)?(?:authorization|cookie2?)|x-(?:[\w-]+-)?(?:auth(?:-key)?|session(?:-?id)?|credentials?))$/i;
+
+// The one policy for names of fields, headers, pairs, labels and query parameters.
 function privateName(name: string) {
   const plain = plainName(name);
-  return sensitiveSegment(plain) || credentialName.test(plain) || /^(?:set-cookie|proxy-authorization)$/i.test(plain);
+  return sensitiveSegment(plain) || credentialName.test(plain) || credentialHeaderName.test(plain);
 }
 
 function privateField(name: string, numeric: boolean) {
@@ -246,7 +293,9 @@ function namesPrivateValue(fields: Array<[string, unknown]>) {
 // Which items of a list are values of a private name, such as ["X-API-Key", value]. Outside a field of
 // headers, only pairs inside another list count, because a plain list can hold just names.
 function privateItems(items: unknown[], field: string, nested: boolean) {
-  const headers = headerList.test(plainName(field).replace(/[^a-z]/gi, ''));
+  const list = plainName(field).replace(/[^a-z]/gi, '');
+  if (columnList.test(list)) return [];
+  const headers = headerList.test(list);
   return items.map((item, i) => {
     const name = items[nested ? 0 : i - 1];
     const isValue = nested ? i > 0 && (headers || items.length === 2) : headers && i % 2 === 1;
@@ -256,6 +305,16 @@ function privateItems(items: unknown[], field: string, nested: boolean) {
 
 function matches(text: string, pattern: RegExp): Span[] {
   return Array.from(text.matchAll(pattern), match => [match.index, match.index + match[0].length]);
+}
+
+// The Luhn check digit, which every payment card number has.
+function validCard(number: string) {
+  const digits = Array.from(number.replace(/\D/g, ''), Number).reverse();
+  return digits.reduce((sum, digit, i) => sum + (i % 2 ? digit * 2 - (digit > 4 ? 9 : 0) : digit), 0) % 10 === 0;
+}
+
+function personalSpans(text: string) {
+  return [...matches(text, personalData), ...matches(text, shortCard).filter(([start, end]) => validCard(text.slice(start, end)))];
 }
 
 // The shared scrubber skips secrets shorter than eight characters, so cassettes find them all here.
@@ -295,6 +354,7 @@ function headerSpans({ text, starts }: Decoded, original: string) {
   const spans: Span[] = [];
   const open = new Set<string>();
   const spelling = (at: number) => text[at] + original.slice(starts[at], starts[at + 1]);
+  const ends = (at: number) => at >= text.length || /[\r\n]/.test(text[at]) || (/["'`]/.test(text[at]) && open.has(spelling(at)));
   credentialHeader.lastIndex = 0;
   for (let match; (match = credentialHeader.exec(text)); ) {
     const { 1: name, index } = match;
@@ -304,11 +364,13 @@ function headerSpans({ text, starts }: Decoded, original: string) {
       if (!open.delete(quote) && !(text[index] === "'" && /\w/.test(text.charAt(index - 1)))) open.add(quote);
       continue;
     }
-    if (/^x-/i.test(name) && !/(?:authorization|cookie2?)$/i.test(name) && !privateName(name)) continue;
-    const start = credentialHeader.lastIndex;
-    let end = start;
-    while (end < text.length && !/[\r\n]/.test(text[end]) && !(/["'`]/.test(text[end]) && open.has(spelling(end)))) end++;
-    if (emptyHeader.test(text.slice(start, end))) continue;
+    if (!privateName(name)) continue;
+    const start = emptyHeader.lastIndex = credentialHeader.lastIndex;
+    const [empty, literal] = emptyHeader.exec(text);
+    let end = start + empty.length;
+    // Decide this before reading the rest of the line, so a line of empty headers is not read again for each one.
+    if (ends(end) || (literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end))) continue;
+    while (!ends(end)) end++;
     spans.push([start, end]);
     credentialHeader.lastIndex = end;
   }
@@ -516,7 +578,7 @@ function privateSpans(layer: Decoded, original: string, secrets: string[]): Span
   return [
     ...secretSpans(text, secrets), ...labeledSpans(text), ...headerSpans(layer, original), ...embeddedSpans(text),
     ...querySpans(text), ...boundedQuerySpans(text, values), ...userSpans(text, values), ...unreadableSpans(layer, original, values),
-    ...matches(text, bearer), ...matches(text, token), ...matches(text, personalData),
+    ...matches(text, bearer), ...matches(text, token), ...personalSpans(text),
     // "Basic" is also an ordinary word, so let the shared scrubber decide.
     ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
     // Existing markers take part, so a secret such as "RED" cannot split them.
@@ -570,7 +632,7 @@ function redactValue(value: unknown, shared: unknown, options: ScrubOptions, rep
   if (shared === marker || (hidden && (typeof value === 'string' || typeof value === 'number'))) return marker;
   if (typeof value === 'string') return redactText(value, options, report);
   if (typeof value === 'number' && (secretSpans(String(value), options.secrets).length ||
-    (Number.isSafeInteger(value) && matches(String(value), personalData).length))) return marker;
+    (Number.isSafeInteger(value) && personalSpans(String(value)).length))) return marker;
   if (!value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     const items = privateItems(value, field, nested);

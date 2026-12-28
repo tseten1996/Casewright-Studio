@@ -1013,3 +1013,88 @@ test('scrubs long runs of line breaks in linear time', async () => {
     assert.ok(elapsed < 5_000, `${JSON.stringify(text.slice(0, 24))} took ${Math.round(elapsed)} ms`);
   }
 });
+
+test('applies one credential header policy to maps, tuples, flat lists and lines', async () => {
+  const names = ['X-Authorization', 'x-authorization', 'X-Forwarded-Authorization', 'X-Cookie', 'X-Auth', 'X-Auth-Key', 'X-Session-Id', 'X-API-Key', 'Proxy-Authorization', 'Cookie2'];
+  for (const name of names) {
+    const responses = [
+      { headers: { [name]: 'qwertyuiop' } }, { headers: { [name]: ['qwertyuiop'] } }, { headers: [[name, 'qwertyuiop']] },
+      { headers: [{ name, value: 'qwertyuiop' }] }, { rawHeaders: ['Accept', 'b', name, 'qwertyuiop'] }, [[name, 'qwertyuiop']],
+    ];
+    for (const response of responses) {
+      await assertScrubbedAndRejected(response, /qwertyu/);
+      const json = JSON.stringify(response);
+      for (const text of [json, `Result: ${json}`]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+    }
+    for (const text of [`${name}: qwertyuiop`, `GET / HTTP/1.1\r\n${name}: ab qwertyuiop\r\nHost: example.org`, `Run curl -H '${name}: qwertyuiop' example.org`])
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  }
+  const ordinary = { 'X-Request-Id': 'ab 12', 'X-Cache-Key': 'home', 'X-RateLimit-Reset': '12', 'X-Author': 'Demo' };
+  await assertUnchanged({ headers: ordinary, rawHeaders: Object.entries(ordinary).flat() });
+  await assertUnchanged({ headers: Object.entries(ordinary), text: Object.entries(ordinary).map(header => header.join(': ')).join('\r\n') });
+});
+
+test('scrubs repeated empty headers in linear time without skipping a later credential', async () => {
+  async function fastest(text: string) {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const header of ['Cookie: null; ', 'Cookie: null, ', 'Authorization: undefined; ', '{Cookie: null} ']) {
+    await fastest(header.repeat(1_000));
+    const small = await fastest(header.repeat(4_000));
+    const large = await fastest(header.repeat(16_000));
+    // Linear work takes 4 times as long and quadratic work 16 times. The constant absorbs timer noise.
+    assert.ok(large < small * 8 + 50, `${header} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
+  for (const text of [
+    'Cookie: null; '.repeat(50) + 'Cookie: sid=qwertyuiop', 'Cookie: null; sid=qwertyuiop', 'Cookie: null; HttpOnly; sid=qwertyuiop',
+    'Cookie: null; Authorization: ApiKey qwertyuiop', '{Cookie: null, Authorization: qwertyuiop}', "curl -H 'Cookie: null' -H 'Cookie: sid=qwertyuiop'",
+  ]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  await assertUnchanged('Cookie: null; '.repeat(50));
+  await assertUnchanged("{ cookie: null, page: 2 }; count=3\nAuthorization: {\ncurl -H 'Cookie: null' and Cookie: null");
+});
+
+test('strict replay accepts identical requests that only resemble private data', async () => {
+  const requests = [
+    'http://localhost:4387 runs @playwright/test', 'http://127.0.0.1:4387 runs @playwright/test and @axe-core/playwright.',
+    { columns: [['token', 'count']] }, { columns: [['token', 'count'], ['password', 'quantity']] },
+    { createdAtMicros: 2000000000000000 }, { createdAtMicros: 1735300000000008, createdAtMillis: 1735300000000, text: '2000000000000000' },
+  ];
+  for (const request of requests) {
+    const text = typeof request === 'string' ? request : JSON.stringify(request);
+    for (const args of [request, { value: request }, text, `Result: ${text}`, `Result: ${JSON.stringify({ text })}`]) {
+      const recorder = recordCassette();
+      await recorder.call('tool', 'read', args, async () => args);
+      const cassette = recorder.cassette();
+      assert.deepEqual(cassette.entries, [{ kind: 'tool', name: 'read', request: args, response: args }]);
+      const replay = replayCassette(JSON.parse(JSON.stringify(cassette)));
+      assert.deepEqual(await replay.call('tool', 'read', args, offline), args);
+      replay.finish();
+    }
+  }
+  // The same shapes still lose real credentials.
+  for (const response of [
+    'http://localhost:123 qwertyuiop@localhost/status', 'http://localhost:123 qwertyuiop @localhost/status', 'http://user.name:123 qwertyuiop @db/app',
+    { rows: [['token', 'qwertyuiop']] }, [['apiKey', 'qwertyuiop']], { columns: [{ name: 'token', value: 'qwertyuiop' }] },
+  ]) await assertScrubbedAndRejected(response, /qwertyu/);
+});
+
+test('scrubs 13 and 14 digit payment cards but not timestamps or other numbers', async () => {
+  for (const card of ['4222222222222', '30569309025904', '38520000023237', '3056 930902 5904', '2221000000000009', '2720990000000007'])
+    for (const response of [card, { content: `Paid with ${card}.` }, `Result: {"content":"${card}"}`, ...(/\s/.test(card) ? [] : [{ content: Number(card) }, `{"content":${card}}`])])
+      await assertScrubbedAndRejected(response, new RegExp(card));
+  await assertUnchanged({ text: 'Orders 4222222222223 and 30569309025905 at 1735300000000', at: 1735300000000, later: 2000000000000, id: 4222222222223 });
+});
+
+test('scrubs a configured secret in the first field of a form body', async () => {
+  const secrets = ['café Bleu'];
+  for (const text of [
+    'Result: {"body":"q=caf%C3%A9+Bleu"}', "Result: {'body':'q=caf%C3%A9+Bleu'}", JSON.stringify({ body: 'q=caf%C3%A9+Bleu' }),
+    'POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nq=caf%C3%A9+Bleu',
+  ]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /Bleu/, secrets);
+});
