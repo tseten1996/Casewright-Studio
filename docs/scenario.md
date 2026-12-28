@@ -30,7 +30,7 @@ The scenario digest is a SHA-256 hash of the validated envelope. Key order does 
 
 ## Running a scenario
 
-`runScenario` in `src/scenario-runner.ts` is the shared entry point for every kind. It has no server route or MCP tool yet. Each kind has one `ScenarioRunner` in a `RunnerRegistry`.
+`runScenario` in `src/scenario-runner.ts` is the shared entry point for every kind. It has no server route or MCP tool yet. The [CI gate](#ci-regression-gate) runs it from the command line. Each kind has one `ScenarioRunner` in a `RunnerRegistry`.
 
 Pass the digest from the stored human approval as `approvedDigest`. Never compute it from the scenario being run. A missing digest throws `ApprovalRequiredError` and a different one throws `StaleApprovalError`, both before the runner starts. The caller still confirms a local application run, as described in the [runner guide](runner.md#local-application-runs).
 
@@ -40,6 +40,61 @@ Pass the digest from the stored human approval as `approvedDigest`. Never comput
 - **Proof:** pass `proofs` to save `verdict.json` and `scrub-report.json` as a [Proof Pack](runner.md#pr-proof-packs). It has no `summary.md` or trace, and counts toward the ten packs that Studio keeps.
 
 `browserRunner` runs `/demo` plans in the healthy demo and other plans on the configured local application. It refuses screenshot steps, which need a reviewed baseline, and data rows in the demo. Each demo runs in a separate process group, which is killed on cancellation or at the deadline. A trace still being saved at that point is discarded, for demo and local runs alike.
+
+## CI regression gate
+
+`src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
+
+```sh
+npm run build
+node dist/build/src/ci-gate.js --suite ci/suite.json --baseline ci/baseline.json > gate.json 2> gate.md
+```
+
+It prints a JSON report to standard output and a Markdown summary for a pull request to standard error. It exits with 0 only when there are no findings, and with 1 otherwise, including for unusable input. `npm run ci:gate -- --suite FILE --baseline FILE` builds first and does the same, but npm adds its own output.
+
+The suite holds the scenarios under test. Each `id` uses lowercase letters, digits, `-` and `_`. An agent scenario also needs its `spec` and a recorded `cassette`, as described under [Agent trajectories](#agent-trajectories). The optional [assertions](#assertions) check the scrubbed evidence of the run:
+
+```json
+{
+  "format": "casewright-ci-suite/v1",
+  "scenarios": [{ "id": "find-order", "scenario": {}, "assertions": [], "spec": {}, "cassette": {} }]
+}
+```
+
+The baseline holds the earlier version of each scenario and its assertions, the human approvals, and the limits:
+
+```json
+{
+  "format": "casewright-ci-baseline/v1",
+  "prices": { "inputPerMillion": 3, "outputPerMillion": 15 },
+  "tolerance": { "tokens": 0.1, "costUsd": 0.1, "latencyMs": 0.5 },
+  "budgets": { "tokens": 20000, "costUsd": 0.25, "latencyMs": 60000 },
+  "scenarios": [{
+    "id": "find-order", "scenario": {}, "assertions": [],
+    "approval": { "scenario": "...", "assertions": "...", "spec": "..." },
+    "metrics": { "input": 1200, "output": 150, "latencyMs": 40 }
+  }]
+}
+```
+
+`tolerance` is the share by which each metric of one scenario may rise, so `0.1` allows ten percent. `budgets` limit the whole suite. Prices are in US dollars for a million tokens and apply to every agent.
+
+| Finding | Reason |
+| --- | --- |
+| `unapproved` | The baseline has no approval, or the scenario, assertions or specification differ from the approved digests. The scenario does not run |
+| `weakened-assertion` | `guardScenario` found a weakening against the baseline version, even if the new version is approved. The scenario does not run |
+| `missing-scenario` | A baseline scenario is no longer in the suite |
+| `failed-scenario` | The run or one of its assertions failed, or the run reported no token counts |
+| `regression` | A metric rose past its tolerance, or the baseline has no metrics for the scenario |
+| `budget` | A suite total is over its budget |
+
+**Approving a version:** the report lists the `digests` and `metrics` of each scenario. After reviewing the scenario, assertions and specification, a person copies the digests to `approval` in the baseline. The gate never writes the baseline. Anyone who can change it can approve a scenario, so require review for that file and take it from the protected branch, for example with `git show origin/main:ci/baseline.json > baseline.json`. To accept a weaker assertion, also replace the baseline version. The guard does not compare agent specifications, so read their changes before approving them.
+
+**Cassette mode:** agent scenarios only replay their cassettes and make no network calls. Tokens and cost come from the recorded turns, so record again after changing a prompt or model. A cassette is not covered by the approval. Review it like any other recording. Latency is the time that the gate took to replay it, not the time that the model took.
+
+**Browser scenarios:** pass `--app-origin http://127.0.0.1:PORT` to allow them to run on an application that you have already started. That option is the confirmation for a local run. A `/demo` plan needs Studio at that address. Browser scenarios use no tokens, and their latency is the real duration.
+
+Pass `--proof-dir DIR` to save the scrubbed evidence of each run as a Proof Pack under `DIR/proof`. It keeps the ten latest packs.
 
 ## Agent trajectories
 

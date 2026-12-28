@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { z } from 'zod';
 import { agentSpecDigest } from './agent-eval.js';
 import { guardScenario } from './assertion-guard.js';
 import { evaluateAssertions, validateAssertions } from './assertions.js';
 import { replayCassette } from './cassette.js';
 import { localOrigin } from './local-runner.js';
-import type { proofStore } from './proof-store.js';
+import { proofStore } from './proof-store.js';
 import { scenarioDigest } from './scenario.js';
 import {
   agentRunner, ApprovalRequiredError, browserRunner, RunnerRegistry, runScenario, type ScenarioRunResult,
@@ -19,7 +23,7 @@ const tokenCount = z.int().min(0);
 const metricValues = z.strictObject({ tokens: amount, costUsd: amount, latencyMs: amount });
 // The scenario, assertions, specification and cassette are checked by their own modules.
 const scenarioEntry = {
-  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
   scenario: z.unknown(), assertions: z.unknown().default([]),
 };
 const entries = <T extends z.ZodType<{ id: string }>>(entry: T) => z.array(entry).min(1).max(1000)
@@ -219,4 +223,66 @@ export async function runCiGate(config: CiGateConfig): Promise<CiGateReport> {
   return {
     schema: 'casewright.ci-gate/v1', passed: !findings.length, totals: { passRate, ...spent }, budgets, scenarios, findings,
   };
+}
+
+// Encode ASCII punctuation so GitHub cannot interpret links, mentions or HTML in untrusted text.
+function plain(value: string) {
+  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, 300)
+    .replace(/[!-/:-@[-`{-~]/g, character => `&#${character.charCodeAt(0)};`);
+}
+
+export function ciGateMarkdown({ passed, totals, budgets, scenarios, findings }: CiGateReport): string {
+  const cells = (metrics?: Metrics) => metricNames.map(name => metrics ? shown(metrics[name]) : '—').join(' | ');
+  return [
+    `## Casewright CI gate: ${passed ? 'passed' : 'failed'}`, '',
+    '| Scenario | Result | Tokens | Cost (USD) | Latency (ms) |',
+    '| --- | --- | --- | --- | --- |',
+    ...scenarios.map(({ id, verdict, metrics }) => `| ${id} | ${verdict} | ${cells(metrics)} |`),
+    `| **Suite total** | ${shown(totals.passRate * 100)}% passed | ${cells(totals)} |`,
+    `| **Budget** | | ${cells(budgets)} |`,
+    ...findings.length ? ['', '### Findings', ''] : [],
+    ...findings.map(({ rule, scenario, message }) => `- **${rule}**${scenario ? ` ${scenario}` : ''}: ${plain(message)}`),
+  ].join('\n');
+}
+
+const usageText = 'Usage: node dist/build/src/ci-gate.js --suite FILE --baseline FILE [--app-origin http://127.0.0.1:PORT] [--proof-dir DIR]';
+
+function readOptions() {
+  const text = { type: 'string' } as const;
+  try {
+    const { values } = parseArgs({ options: { suite: text, baseline: text, 'app-origin': text, 'proof-dir': text } });
+    if (values.suite && values.baseline) return values;
+  } catch {
+    // Parser messages quote the arguments, so do not repeat them.
+  }
+  throw new Error(usageText);
+}
+
+async function readJson(path: string, name: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch {
+    // Parser messages quote the file, so do not repeat them.
+    throw new Error(`Could not read the ${name} as JSON.`);
+  }
+}
+
+async function main() {
+  const options = readOptions();
+  const stop = new AbortController();
+  for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => stop.abort());
+  const report = await runCiGate({
+    suite: await readJson(options.suite, 'suite'), baseline: await readJson(options.baseline, 'baseline'),
+    appOrigin: options['app-origin'], signal: stop.signal,
+    proofs: options['proof-dir'] ? proofStore(resolve(options['proof-dir'])) : undefined,
+  });
+  console.log(JSON.stringify(report, null, 2));
+  console.error(ciGateMarkdown(report));
+  if (report.passed) process.exitCode = 0;
+}
+
+// Resolve links first. Otherwise a linked path would skip the gate and still exit 0.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  process.exitCode = 1;
+  await main().catch(error => console.error(error.message));
 }

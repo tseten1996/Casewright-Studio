@@ -17,6 +17,7 @@
     "record": "npm run build && node dist/build/src/record.js",
     "package:mac": "npm run build && node desktop/package.js",
     "mcp": "npm run build && node dist/build/src/mcp.js",
+    "ci:gate": "npm run build && node dist/build/src/ci-gate.js",
     "package:win": "npm run build && node desktop/package-win.js",
     "package:linux": "npm run build && node desktop/package-linux.js",
     "build": "node build.js"
