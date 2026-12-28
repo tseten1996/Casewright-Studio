@@ -5,6 +5,7 @@ import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from '
 import { type Blueprint, blueprintDigest, checkSecrets, reviewBlueprint, validateBlueprint } from './blueprint.js';
 import type { CassetteSession } from './cassette.js';
 import { validateScenario } from './scenario.js';
+import { sensitiveSegment } from './sensitive.js';
 
 type SchemaCheck = Extract<ScenarioAssertion, { check: 'schema' }>;
 
@@ -82,16 +83,35 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 
 // Names the first mismatch without quoting the payload.
 function contractProblem(payload: unknown, schema: SchemaCheck['schema']): string | undefined {
+  const [{ diff: [first] }] = evaluateAssertions(payload, [{ check: 'schema', path: '', schema }]);
+  return first && `${first.path || 'value'}: ${first.expected}`;
+}
+
+function survivesJson(value: unknown) {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (value === null || typeof value !== 'object') return ['string', 'boolean', 'object'].includes(typeof value);
+  return Array.isArray(value) || [Object.prototype, null].includes(Object.getPrototypeOf(value));
+}
+
+// Reads the input once, so what is validated is also what is used. An undefined member is only a missing value.
+function snapshot(input: unknown, problem: Error): unknown {
+  function check(this: unknown, key: string, value: unknown) {
+    const missing = value === undefined && key !== '' && !Array.isArray(this);
+    // Zod drops __proto__, which would hide it from a strict contract.
+    if (key === '__proto__' || !(missing || survivesJson(value))) throw problem;
+    return value;
+  }
   try {
-    const [{ diff: [first] }] = evaluateAssertions(payload, [{ check: 'schema', path: '', schema }]);
-    return first && `${first.path || 'value'}: ${first.expected}`;
+    return JSON.parse(JSON.stringify(input, check));
   } catch {
-    return 'not JSON data';
+    // Unsupported, cyclic or too deep.
+    throw problem;
   }
 }
 
 export function validateAgentSpec(input: unknown): AgentScenarioSpec {
-  const result = specSchema.safeParse(input);
+  const approvals = snapshot((input as AgentScenarioSpec)?.approvals, new Error('Agent specification approvals must be JSON data.'));
+  const result = specSchema.safeParse({ ...(input as AgentScenarioSpec), approvals });
   if (!result.success) {
     // Zod can quote unknown keys, so name only the known path.
     const field = ['Agent specification', result.error.issues[0].path.join('.')].filter(Boolean).join(' ');
@@ -104,6 +124,10 @@ export function validateAgentSpec(input: unknown): AgentScenarioSpec {
     return { tool, schema: (check as SchemaCheck).schema };
   });
   checkSecrets(spec.approvals, ['approvals']);
+  // An ordinary-looking password has no pattern to detect, so judge it by its name, as assertions do.
+  const stated = spec.approvals.flatMap(approval => Object.entries(approval.arguments))
+    .some(([name, value]) => sensitiveSegment(name) && value !== '' && typeof value !== 'boolean');
+  if (stated) throw new Error('Agent specification approvals cannot state the value of a sensitive argument.');
 
   const agents = new Set(spec.blueprint.agents.map(agent => agent.id));
   const tools = new Set(spec.blueprint.servers.flatMap(server => server.tools.map(tool => tool.id)));
@@ -143,17 +167,20 @@ export async function runAgentScenario(
     if (signal?.aborted) throw new Violation('cancelled', 'The run was cancelled.');
   }
 
-  async function call(kind: 'llm' | 'tool', name: string, request: unknown, live: () => unknown): Promise<unknown> {
-    return session ? session.call(kind, name, request, async () => live()) : live();
+  async function call(kind: 'llm' | 'tool', name: string, request: unknown, live: () => Promise<unknown>): Promise<unknown> {
+    return session ? session.call(kind, name, request, live) : live();
   }
 
   async function nextTurn(request: AgentRequest): Promise<AgentTurn> {
     checkCancelled();
+    // Parser messages can quote the turn, so do not repeat them.
+    const invalid = new Violation('invalid-turn', `${request.agent} returned an unsupported decision or no token counts.`);
     let turn: unknown;
     try {
-      turn = await call('llm', request.agent, request, () => decide(structuredClone(request), signal));
+      turn = await call('llm', request.agent, request, async () => snapshot(await decide(structuredClone(request), signal), invalid));
     } catch (error) {
       checkCancelled();
+      if (error === invalid) throw invalid;
       throw new Violation('agent-error', errorText(error));
     }
     // A decision that arrives after cancellation must not take effect.
@@ -161,8 +188,7 @@ export async function runAgentScenario(
     try {
       return turnSchema.parse(turn);
     } catch {
-      // Parser messages can quote the turn, so do not repeat them.
-      throw new Violation('invalid-turn', `${request.agent} returned an unsupported decision or no token counts.`);
+      throw invalid;
     }
   }
 
@@ -206,20 +232,31 @@ export async function runAgentScenario(
       throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
 
     node.status = 'failed';
-    let output: unknown;
+    const invalid = new Violation('output-contract', `${tool} returned a result that is not JSON data.`);
+    let output: unknown, toolError: unknown;
     try {
-      output = await call('tool', tool, args, () => tools[tool](structuredClone(args), signal));
+      output = await call('tool', tool, args, async () => {
+        let result: unknown;
+        try {
+          result = await tools[tool](structuredClone(args), signal);
+        } catch (error) {
+          toolError = error;
+          throw error;
+        }
+        return snapshot(result, invalid);
+      });
     } catch (error) {
-      // An agent may recover from a tool error, so this alone does not fail the run.
+      if (error === invalid) throw invalid;
       node.error = errorText(error);
+      // Anything else came from the recorder, whose cassette is now incomplete.
+      if (!session?.replaying && error !== toolError) throw new Violation('cassette', node.error);
+      // An agent may recover from a tool error, so this alone does not fail the run.
       return { error: node.error };
     }
     const problem = contractProblem(output, outputs.get(tool));
     if (problem) throw new Violation('output-contract', `${tool} returned a result that does not match its contract (${problem}).`);
-    // A plain copy, so the mock cannot change the graph later and a live run matches its replay.
-    node.output = JSON.parse(JSON.stringify(output));
-    node.status = 'completed';
-    return { output: node.output };
+    Object.assign(node, { status: 'completed', output });
+    return { output };
   }
 
   async function delegate(run: number, path: string[], { agent, prompt }: Extract<Decision, { action: 'delegate' }>) {

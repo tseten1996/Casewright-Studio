@@ -353,3 +353,74 @@ test('repeats a trajectory with the shared eval runner', async () => {
   assert.equal(report.passes, 1);
   assert.equal(report.flaky, true);
 });
+
+const lookup = { expectedTools: ['find-order'] };
+
+test('recording an invalid tool result fails like an unrecorded run', async () => {
+  for (const output of [{ status: NaN }, new Map(), undefined, { status: 7 }]) {
+    for (const session of [undefined, recordCassette()]) {
+      const { source, requests } = scripted({ triage: [find, finish] });
+      source.tools['find-order'] = () => output;
+      const { passed, violation } = await runAgentScenario(scenario, { ...spec, ...lookup }, { ...source, session });
+      assert.equal(passed, false);
+      assert.equal(violation.rule, 'output-contract');
+      assert.equal(requests.length, 1);
+    }
+  }
+});
+
+test('a result that the recorder cannot scrub fails the run', async () => {
+  let deep = {};
+  for (let i = 0; i < 100; i++) deep = { deep };
+  const { source, requests } = scripted({ triage: [find, finish] });
+  source.tools['find-order'] = () => deep;
+  const { passed, violation } = await runAgentScenario(scenario,
+    { ...spec, ...lookup, contracts: [{ tool: 'find-order', schema: {} }] }, { ...source, session: recordCassette() });
+  assert.equal(passed, false);
+  assert.equal(violation.rule, 'cassette');
+  assert.equal(requests.length, 1);
+});
+
+test('an agent can recover from a tool error while recording and in replay', async () => {
+  const session = recordCassette();
+  const { source } = scripted({ triage: [find, finish] });
+  source.tools['find-order'] = () => { throw new Error('Not found'); };
+  const live = await runAgentScenario(scenario, { ...spec, ...lookup }, { ...source, session });
+  assert.equal(live.passed, true);
+  assert.deepEqual(await runAgentScenario(scenario, { ...spec, ...lookup }, { session: replayCassette(session.cassette()) }), live);
+});
+
+test('an approval cannot state the value of a sensitive argument', async () => {
+  for (const [name, value] of [['password', 'bluebird'], ['api-key', 'bluebird'], ['password', 4417]] as const) {
+    const approvals = [{ agent: 'refunds', tool: 'refund-order', arguments: { [name]: value } }];
+    assert.throws(() => agentSpecDigest({ ...spec, approvals }), (error: Error) => {
+      assert.match(error.message, /sensitive argument/);
+      assert.doesNotMatch(error.message, new RegExp(String(value)));
+      return true;
+    });
+  }
+});
+
+test('refuses a __proto__ key in agent turns and approvals', async () => {
+  const args = JSON.parse('{"order":7,"__proto__":true}');
+  for (const session of [undefined, recordCassette()]) {
+    const { source, calls } = scripted({});
+    source.decide = async () => ({ decision: { ...find, arguments: args }, usage: { input: 1, output: 1 } });
+    const { violation } = await runAgentScenario(scenario, spec, { ...source, session });
+    assert.equal(violation.rule, 'invalid-turn');
+    assert.deepEqual(calls, []);
+  }
+  const approvals = [{ agent: 'refunds', tool: 'refund-order', arguments: args }];
+  assert.throws(() => agentSpecDigest({ ...spec, approvals }), /approvals/);
+});
+
+test('validates and records one reading of a changing tool result', async () => {
+  let reads = 0;
+  const { source, requests } = scripted({ triage: [find, finish] });
+  source.tools['find-order'] = () => ({ get status() { return reads++ ? 7 : 'shipped'; } });
+  const { passed, graph } = await runAgentScenario(scenario, { ...spec, ...lookup }, source);
+  assert.equal(passed, true);
+  assert.equal(reads, 1);
+  assert.deepEqual(graph.toolCalls[0].output, { status: 'shipped' });
+  assert.deepEqual(requests[1].history[0].result, { output: { status: 'shipped' } });
+});

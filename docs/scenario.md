@@ -53,7 +53,7 @@ The scenario must link to a blueprint. A separate agent specification, `casewrig
 | `agent` | The agent that receives the scenario prompt |
 | `expectedTools` | Every tool call the run must make, in order, including calls that return an error |
 | `contracts` | One output `schema` per tool, in the subset described under [Assertions](#assertions). Calling a tool without one fails |
-| `approvals` | The write calls that the human reviewer grants, each with an `agent`, `tool` and exact `arguments`. Each entry allows one call |
+| `approvals` | The write calls that the human reviewer grants, each with an `agent`, `tool` and exact `arguments`. Each entry allows one call. It cannot state a value for a sensitive argument such as `password` |
 | `limits` | `maxSteps` up to 1,000 agent turns, `maxHops` up to 50 nested delegations, and `maxTokens` across all agents |
 
 The scenario digest does not cover the specification. Take `approvedSpecDigest` from a second stored human approval of `agentSpecDigest(spec)`. The runner refuses to start when it is missing or different.
@@ -72,7 +72,7 @@ The run stops at the first broken rule, before a refused tool is called:
 - **Approval:** the same agent run must ask for a write and be granted it, with the same arguments, before it makes the call. A denied agent may finish without the write.
 - **Delegation:** an agent cannot delegate to itself or to any agent that is waiting for it, and delegation cannot go deeper than `maxHops`.
 - **Budget:** a turn that passes `maxTokens` fails the run before its decision takes effect.
-- **Replay:** a cassette that differs or has unplayed calls fails the run.
+- **Cassettes:** a replay that differs or leaves unplayed calls fails the run, and so does a result that cannot be recorded.
 
 The evidence holds the broken `rule`, if any, and a `graph` of `agents`, `decisions`, `toolCalls` and total `usage`. Each agent run names its `parent` run. The scenario's `expected` text is for the reviewer and is not checked.
 
