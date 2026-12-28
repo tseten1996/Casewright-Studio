@@ -171,6 +171,58 @@ The comparison fails when the precision, recall, F1 or `costScore` of a high-cos
 
 Reports contain class names and counts, but no example text or ids. `recordClassification` saves one in the [metrics store](dashboard.md#metrics-store) and `classificationSeries` reads them back. Choose the baseline yourself. Always taking the latest run would let small drops add up unnoticed.
 
+## RAG evaluation
+
+`src/rag-eval.ts` scores retrieval and citations for an application that answers from retrieved text. It takes parsed JSON, makes no network calls, and has no screen, server route or command yet.
+
+The dataset is versioned. It lists the current version of every source, and the evidence that each question needs:
+
+```json
+{
+  "format": "casewright-rag-dataset/v1",
+  "name": "help-center",
+  "version": 1,
+  "sources": [{ "id": "refund-policy", "version": 2 }],
+  "cases": [{
+    "id": "refunds",
+    "question": "How long do refunds take?",
+    "evidence": [{ "source": "refund-policy", "quote": "Refunds take 14 days" }],
+    "conflicts": [["Refunds take 14 days", "Refunds take 30 days"]]
+  }]
+}
+```
+
+Each variant holds the results of one chunking or prompt setup. It answers every case once, with the retrieved chunks in rank order and the generated answer. The answer cites a chunk as `[chunk-id]`:
+
+```json
+[{
+  "name": "small-chunks",
+  "cases": [{
+    "id": "refunds",
+    "retrieved": [{ "id": "policy-1", "source": "refund-policy", "version": 2, "text": "Refunds take 14 days after approval." }],
+    "answer": "Refunds take 14 days [policy-1]."
+  }]
+}]
+```
+
+`evaluateRag(dataset, variants, { k })` returns a report with `scores` and `cases` for each variant. `k` is from 1 through 10. Every variant after the first also has a `change`, which is its scores minus those of the first. Likely secrets are refused in both inputs, so use synthetic text.
+
+- **Relevance:** a chunk is relevant when it comes from the evidence source and contains the quote. Case, spacing and most punctuation do not matter, but the sign of a number does. A quote that chunking splits in two is not found.
+- **`precisionAtK` and `recallAtK`:** the relevant chunks in the first `k` divided by `k`, and the share of the evidence found there. `mrr` averages 1 divided by the rank of the first relevant chunk in the whole list.
+- **`citationSupport`:** the share of sentences that have a citation and no bad one. An empty answer scores 0.
+- **`stale`:** retrieved chunks whose version is not the current one, or whose source is no longer listed.
+- **`conflicts`:** retrieved chunks that hold two statements from one `conflicts` entry, or different versions of one source.
+
+`verifyCitations(answer, chunks)` maps each sentence to the chunks it cites. A citation is `broken` when that chunk was not retrieved. It is `unsupported` when the chunk lacks a number from the claim or more than half of its longer words. Put each citation right after its claim, before or after the full stop. Separate several citations with nothing, a space, a comma or a semicolon. This check compares words, so it cannot see a missing "not" or a number written another way. Words are split at spaces and punctuation, so it does not suit languages written without spaces. Bullets and list numbers are ignored when the list starts at 1 and counts up. Any other number is read as part of the answer.
+
+### Groundedness judge
+
+Groundedness is null unless you pass a `judge` with an `ask` function, `maxTokens` for the whole run and `maxOutputTokens` for each call. `ask` receives `instructions`, `input` and `maxOutputTokens`, and returns `{ "supported": [true], "tokens": 120 }` with one verdict for each sentence and all the tokens it used. It must enforce `maxOutputTokens`. A remote judge receives the questions, chunks and answers, so a person must agree to that first.
+
+Before each call, the evaluator counts one token for every byte of the request, adds `maxOutputTokens`, and stops if the total could pass `maxTokens`. The report then has the judge status `budget-exceeded`. An error or invalid reply gives `failed`. Neither is retried, a variant that was not fully judged has no groundedness score, and all offline results are kept.
+
+`recordRag` saves the scores without cases or chunk ids in the [metrics store](dashboard.md#metrics-store), and `ragSeries` reads them back.
+
 ## Assertions
 
 `evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
