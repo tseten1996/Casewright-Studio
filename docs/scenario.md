@@ -55,6 +55,8 @@ The scenario must link to a blueprint. A separate agent specification, `casewrig
 | `contracts` | One output `schema` per tool, in the subset described under [Assertions](#assertions). Calling a tool without one fails |
 | `approvals` | The write calls that the human reviewer grants, each with an `agent`, `tool` and exact `arguments`. Each entry allows one call. It cannot state a value for a sensitive argument such as `password` |
 | `limits` | `maxSteps` up to 1,000 agent turns, `maxHops` up to 50 nested delegations, and `maxTokens` across all agents |
+| `idempotencyKeys` | Optional. For each `tool`, the `arguments` that identify one side effect. See [Support policies](#support-policies) |
+| `policyChecks` | Optional. Rules for the finished run. See [Support policies](#support-policies) |
 
 The scenario digest does not cover the specification. Take `approvedSpecDigest` from a second stored human approval of `agentSpecDigest(spec)`. The runner refuses to start when it is missing or different.
 
@@ -76,9 +78,54 @@ The run stops at the first broken rule, before a refused tool is called:
 
 The evidence holds the broken `rule`, if any, and a `graph` of `agents`, `decisions`, `toolCalls` and total `usage`. Each agent run names its `parent` run. The scenario's `expected` text is for the reviewer and is not checked.
 
+### Support policies
+
+`src/support-eval.ts` checks customer support agents. The agent specification holds the rules, so its approval covers them:
+
+```json
+{
+  "idempotencyKeys": [{ "tool": "refund-order", "arguments": ["order"] }],
+  "policyChecks": [
+    { "check": "requires", "tool": "refund-order", "after": { "tool": "find-order", "assertions": [] }, "same": ["order"] },
+    { "check": "arguments", "tool": "refund-order", "assertions": [{ "check": "threshold", "path": "/amount", "op": "<=", "value": 100 }] },
+    { "check": "escalates", "tool": "escalate-case", "when": [{ "tool": "find-order", "assertions": [{ "check": "threshold", "path": "/total", "op": ">", "value": 100 }] }] },
+    { "check": "final-state", "assertions": [{ "check": "equals", "path": "/refunds", "value": [{ "order": 7, "amount": 40 }] }] }
+  ]
+}
+```
+
+- **Idempotency:** a second call with the same key arguments fails with the rule `duplicate-action` before the tool runs, even if a person approved it twice. A call that returned an error also counts, because it may have taken effect.
+- **`requires`:** each call needs an earlier completed `after` call whose result passes its assertions, with equal values for the `same` arguments.
+- **`arguments`:** every call's arguments must pass the assertions.
+- **`escalates`:** once any `when` result occurs, the tool must complete. Calling it before then also fails, and an escalation cannot be its own reason.
+- **`final-state`:** return the state that the mocks leave behind from `state` in `source`. It is read once after the last decision, saved in the graph and recorded in a cassette.
+
+Policy checks run after the last decision and fail with the rule `policy`. Messages name the tool or path, not the value.
+
+### Importing a support ticket
+
+`sanitizeTicketImport` turns an exported ticket into a draft `agent` scenario. It reads local JSON and does not connect to a help desk:
+
+```json
+{
+  "subject": "Refund request",
+  "customer": { "name": "Ada Lovelace", "email": "ada@example.org" },
+  "messages": [
+    { "from": "customer", "text": "Order 7 arrived broken. Please refund it." },
+    { "from": "support", "text": "I refunded order 7." }
+  ]
+}
+```
+
+The prompt keeps every turn up to the last customer message, in order. Later support replies become `expected`. The result also counts what was `removed`.
+
+The optional `customer` fields are `name`, `email`, `phone` and `address`. Their values are removed from the text and never copied. Email addresses, IP addresses, common street addresses, tokens, and phone, card and social security numbers are also replaced with labels such as `[email]`. Any digit sequence of nine digits or more counts as such a number, so a long order number is replaced too. The import refuses unknown fields and text that still looks like a secret, such as a labelled password.
+
+Other names, dates of birth and private details with no known pattern can remain. Read the draft before you approve it, then link it to a blueprint to run it.
+
 ## Assertions
 
-`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. The runners do not call it yet, and assertions are not part of the scenario envelope or its digest. A caller that stores them must bind them to the approval itself.
+`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
 
 Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/latency/p95`, and an empty path means the whole payload. A missing value fails every check.
 
