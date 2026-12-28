@@ -178,7 +178,8 @@ that reach them. Links come from the last workspace index and do not prove cover
 
 ## Metrics store
 
-Studio writes two local tables in `projects.sqlite` after approved actions.
+Studio writes two local tables in `projects.sqlite` after approved actions. A third holds
+[classification reports](scenario.md#classification-datasets) that a caller saves.
 Each insert and its retention cleanup commit together. If storage fails, Studio
 still returns the original result. Reads skip invalid rows and show newest first.
 
@@ -195,9 +196,14 @@ still returns the original result. Reads skip invalid rows and show newest first
   `GET /api/dashboard/activity` reads the latest 500 results, groups agent history
   by kind, provider, acceptance and decision, and counts verdicts from up to ten
   retained Proof Packs. Recent proofs include only timestamps and verdicts.
+- `classification_runs` keeps 500 reports. Each row records the timestamp, whether the
+  run passed its baseline comparison (null without a baseline) and the report: the
+  dataset name, version and digest, class names, confusion matrix and scores.
+  `classificationSeries` in `src/metrics-store.ts` reads the latest 200. The dashboard does not show them yet.
 
-Neither table stores titles, URLs, steps, selectors, requirements, notes,
-proposals, traces, file paths, Proof Pack IDs, approval tokens or confirmations.
+No table stores titles, URLs, steps, selectors, requirements, notes,
+proposals, traces, file paths, Proof Pack IDs, approval tokens, confirmations or
+dataset examples.
 Existing workflow counters stay separate.
 
 ## Offline build and CSP

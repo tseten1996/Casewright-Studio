@@ -123,6 +123,54 @@ The optional `customer` fields are `name`, `email`, `phone` and `address`. Their
 
 Other names, dates of birth and private details with no known pattern can remain. Read the draft before you approve it, then link it to a blueprint to run it.
 
+## Classification datasets
+
+`src/classification-eval.ts` scores an AI classifier against labeled examples and compares the run with a saved baseline. It takes parsed JSON, calls no model, and has no screen, server route or command yet. It is separate from the scenario kinds above.
+
+The dataset is versioned. Every class needs at least one example, and likely secrets are refused, so use synthetic text:
+
+```json
+{
+  "format": "casewright-classification-dataset/v1",
+  "name": "support-intent",
+  "version": 1,
+  "classes": ["fraud", "other"],
+  "examples": [
+    { "id": "e1", "input": "I did not make this payment", "label": "fraud" },
+    { "id": "e2", "input": "What are your opening hours?", "label": "other" }
+  ]
+}
+```
+
+Predictions are a list with one entry for each example. A prediction is `classified` with a `label`, `abstained` or `escalated`. A missing, repeated or unknown entry stops the evaluation:
+
+```json
+[{ "id": "e1", "outcome": "classified", "label": "fraud" }, { "id": "e2", "outcome": "escalated" }]
+```
+
+The cost matrix prices every wrong class, abstention and escalation for each actual class. `maxDrop` marks a high-cost class, and at least one class needs it. It is the most that a score may worsen, so `0.05` allows five percentage points:
+
+```json
+{
+  "format": "casewright-class-costs/v1",
+  "classes": [
+    { "name": "fraud", "errors": { "other": 100 }, "abstained": 10, "escalated": 5, "maxDrop": 0.05 },
+    { "name": "other", "errors": { "fraud": 1 }, "abstained": 1, "escalated": 1 }
+  ]
+}
+```
+
+`evaluateClassification(dataset, predictions, costs, baseline)` returns a `report` and a `comparison`. The comparison is null without a baseline.
+
+- **Confusion matrix:** rows are the actual classes in dataset order. Columns are the predicted classes, then abstained and escalated.
+- **Accuracy and recall:** an abstention or escalation counts as not correct. Micro F1 differs from accuracy only when some examples were left unclassified. A class that is never predicted has a precision of 0.
+- **`costWeightedF1`:** averages the F1 of each class, weighted by its most expensive outcome. The number of examples does not matter, so a rare expensive class still counts.
+- **`costScore`:** the cost of the run as a share of the worst possible cost, for each class and overall. Lower is better.
+
+The comparison fails when the precision, recall, F1 or `costScore` of a high-cost class worsens by more than its `maxDrop`, even if accuracy rises. A drop of exactly `maxDrop` passes. `compareClassificationBaselines(baseline, candidate, costs)` compares two saved reports. It works out the scores again from both confusion matrices with the costs you pass, and refuses reports from different dataset content.
+
+Reports contain class names and counts, but no example text or ids. `recordClassification` saves one in the [metrics store](dashboard.md#metrics-store) and `classificationSeries` reads them back. Choose the baseline yourself. Always taking the latest run would let small drops add up unnoticed.
+
 ## Assertions
 
 `evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
