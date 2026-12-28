@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1097,4 +1098,186 @@ test('scrubs a configured secret in the first field of a form body', async () =>
     'Result: {"body":"q=caf%C3%A9+Bleu"}', "Result: {'body':'q=caf%C3%A9+Bleu'}", JSON.stringify({ body: 'q=caf%C3%A9+Bleu' }),
     'POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nq=caf%C3%A9+Bleu',
   ]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /Bleu/, secrets);
+});
+
+test('validates a JSON header tuple in time proportional to its length', () => {
+  function fastest(count: number) {
+    // The header name and the number of values grow together, so judging the name once per value is quadratic.
+    const response = JSON.stringify({ headers: [['a'.repeat(3 * count), ...Array(count).fill(1)]] });
+    const cassette = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const started = performance.now();
+      validateCassette(cassette);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  fastest(1_000);
+  const small = fastest(2_000);
+  const large = fastest(8_000);
+  // Linear work takes 4 times as long and quadratic work 16 times. The constant absorbs timer noise.
+  assert.ok(large < small * 8 + 50, `took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+});
+
+test('keeps the header policy for every value of a tuple', async () => {
+  for (const response of [{ headers: [['X-API-Key', 'qwertyuiop', 'qwertyu']] }, { headers: [['X-Total-Tokens', 12, 'qwertyuiop']] }]) {
+    await assertScrubbedAndRejected(response, /qwertyu/);
+    await assertScrubbedAndRejected(JSON.stringify(response), /qwertyu/);
+  }
+  const ordinary = { headers: [['Accept', 'text/html', 'text/plain'], ['X-Total-Tokens', 12, 34], []] };
+  await assertUnchanged(ordinary);
+  await assertUnchanged(JSON.stringify(ordinary));
+});
+
+test('scrubs a JWT whose header holds whitespace before its first name', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  const payload = encode('{"sub":"demo"}');
+  for (const header of ['{ "alg": "HS256" }', '{  "alg":"HS256"}', '{\n  "alg": "HS256"\n}', '{\r\n"alg":"HS256"}', '{\t"alg":"HS256"}', ' {"alg":"HS256"}', '\n{ "typ": "JWT", "alg": "RS256" }']) {
+    const jwt = `${encode(header)}.${payload}.qwertyuiop`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo.${jwt}`, `demo-${jwt}`, `https://example.org/open/${jwt}`])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text })])
+        await assertScrubbedAndRejected(response, new RegExp(`${payload}|qwertyu`));
+  }
+  for (const text of ['ewok.example.org', 'eyAi.demo.txt', 'City.names.csv', `${encode('{ "page": 2 }')}.${payload}.demo`]) await assertUnchanged(text);
+});
+
+test('scrubs the user part of a protocol-relative URL', async () => {
+  for (const url of ['//qwertyuiop@intranet/report', '//qwertyuiop@intranet', '//qwertyuiop@10.0.0.1/report', '//qwertyuiop@intranet:8443/report?page=2'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, `[Report](${url})`, `/login?next=${url}`, `/login?next=${encodeURIComponent(url)}`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /qwertyu/);
+  for (const text of ['//intranet/report', '//cdn.example.org/npm/zod@4', 'lib//demo@1', '//zod@4.1.2 is pinned', '//@playwright/test', 'See https://example.org//demo@1/readme'])
+    for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
+});
+
+test('removes a URL whose path holds an invalid percent escape', async () => {
+  for (const url of ['https://example.org/path%ZZ?q=demo', 'https://example.org/path%ZZ', 'https://example.org/a%2/demo', 'https://example.org/demo%', 'https://example.org/path&#37;ZZ?q=demo', '/path%ZZ?q=demo'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /example|demo/);
+  for (const text of [
+    'https://example.org/100%25', 'https://example.org/path%25ZZ?q=demo', 'https://example.org/path%2525ZZ', 'https://example.org/caf%C3%A9?q=demo',
+    'https://example.org/path?q=100%', 'https://example.org/path#50%', 'https://example.org/path is 50% done', 'Saved 50% of /path at 100%.',
+  ]) for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
+});
+
+test('scrubs a credential header line whose value is a boolean word, as header maps do', async () => {
+  for (const name of ['X-Authorization', 'Authorization', 'X-API-Key'])
+    for (const value of ['true', 'false']) {
+      const recorder = recordCassette();
+      const line = `${name}: ${value}`;
+      const text = `GET / HTTP/1.1\r\n${line}\r\nHost: example.org`;
+      const response = { headers: { [name]: value }, line, text, command: `curl -H '${line}' example.org`, json: JSON.stringify({ line }) };
+      await recorder.call('tool', 'read', {}, async () => response);
+      const hidden = `${name}: [REDACTED]`;
+      assert.deepEqual(recorder.cassette().entries[0], { kind: 'tool', name: 'read', request: {}, response: {
+        headers: { [name]: '[REDACTED]' }, line: hidden, text: text.replace(line, hidden),
+        command: `curl -H '${hidden}' example.org`, json: JSON.stringify({ line: hidden }),
+      } });
+      for (const raw of Object.values(response))
+        assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response: raw }] }),
+          { message: 'Cassette contains unscrubbed data. Record it again.' }, JSON.stringify(raw));
+      validateCassette(recorder.cassette());
+    }
+  // A JSON boolean and an object property are settings, not header values.
+  for (const text of ['X-Request-Id: true', '{ authorization: true, page: 2 }', '{"X-Authorization":true}', 'X-Authorization: null', 'X-Authorization:'])
+    await assertUnchanged(text);
+});
+
+test('decodes the HTML references that the contract names and no others', async () => {
+  for (const reference of ['&#61;', '&#x3d;', '&equals;'])
+    await assertScrubbedAndRejected(`https://example.org/?key${reference}qwertyuiop`, /qwertyu/);
+  for (const text of ['Tom &amp; Jerry &lt;3 &gt; &quot;a&quot; &apos;b&apos;', 'Caf&eacute; &alpha; &beta;', '&alpha;=0.05'])
+    await assertUnchanged(text);
+  // A name outside the contract cannot be read, so a URL that holds it is removed whole.
+  await assertScrubbedAndRejected('https://example.org/&alpha;/demo', /example|demo/);
+});
+
+test('removes a rooted or protocol-relative path with an invalid percent escape and no query', async () => {
+  for (const url of ['/path%ZZ/demo', '//intranet/path%ZZ/demo', '/demo%'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, `<a href=${url}>Report</a>`, `[Report](${url})`, `/login?next=${url}`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /intranet|demo/);
+  for (const text of ['/path%25ZZ', '//intranet/path%25ZZ', '/100%25', '/caf%C3%A9', 'font: 12px/150% serif', '40/50% done', '// 50% done', '\\n50% done', 'Dates use %Y/%m/%d.'])
+    for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`, `Result: ${JSON.stringify({ text: JSON.stringify({ text }) })}`])
+      await assertUnchanged(response);
+});
+
+test('scrubs a signed JWT however long its spaced header is, and reads tokens and paths in linear time', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  for (const length of [10, 3_100, 40_000]) {
+    const body = `${encode(`{ "alg":"HS256","kid":"${'k'.repeat(length)}"}`)}.${encode('{"sub":"demo"}')}`;
+    const jwt = `${body}.${createHmac('sha256', 'synthetic').update(body).digest('base64url')}`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo-${jwt}`, `eyAi-${jwt}`, JSON.stringify({ text: jwt })])
+      await assertScrubbedAndRejected(text, new RegExp(jwt.slice(-20)));
+  }
+  async function fastest(text: string) {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const part of ['eyAi-', 'eyAgICAg', 'demo-eyAi-demo.', '/%?a=']) {
+    const small = await fastest(part.repeat(2_000) + '.demo.demo');
+    const large = await fastest(part.repeat(8_000) + '.demo.demo');
+    assert.ok(large < small * 8 + 50, `${part} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
+});
+
+test('tells the host of a protocol-relative URL from a package version', async () => {
+  for (const url of ['//qwertyuiop@1-prod/report', '//qwertyuiop@1-prod', '//qwertyuiop@1.2-prod', '//qwertyuiop@1.2.3-prod/report', '//qwertyuiop@1.2.3-prod:8443', '//qwertyuiop@1.2.3-prod?page=2'])
+    for (const text of [url, `Open ${url} now`, `(${url})`, `<a href="${url}">Report</a>`])
+      for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /qwertyu/);
+  for (const text of ['(//zod@4.1.2)', '[//zod@4]', '//zod@4.1.2, then //react@18.3.1.', '//zod@4.1.0-beta.2; pinned', '`//zod@4.1.2`', 'Is it //zod@4? Yes', '&quot;//zod@4.1.2&quot;', '//zod@^4.1.2'])
+    for (const request of [text, { text }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text: JSON.stringify({ text }) })}`]) {
+      await assertUnchanged(request);
+      const recorder = recordCassette();
+      await recorder.call('tool', 'read', request, async () => 'ok');
+      const replay = replayCassette(recorder.cassette());
+      assert.equal(await replay.call('tool', 'read', request, offline), 'ok');
+      replay.finish();
+    }
+});
+
+test('recognizes a JWT by the parsed algorithm of its header', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  for (const header of [
+    String.raw`{ "\u0061lg":"HS256"}`, String.raw`{ "kid":"a\"}{\\", "crit":["b64"], "jwk":{"kty":"oct"}, "\u0061\u006cg":"HS256" }`, '{ "kid":"caf\u00e9 {", "alg":"HS256"}',
+  ]) {
+    const body = `${encode(header)}.${encode('{"sub":"demo"}')}`;
+    const jwt = `${body}.${createHmac('sha256', 'synthetic').update(body).digest('base64url')}`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo-${jwt}`, `eyAi-${jwt}`, JSON.stringify({ text: jwt })])
+      await assertScrubbedAndRejected(text, new RegExp(jwt.slice(-20)));
+  }
+  for (const header of ['{ "sort":"alg" }', '{ "jwk":{"alg":"HS256"} }', '{ "alg":256 }', '{ "alg" }', '[ {"alg":"HS256"} ]']) {
+    const request = `${encode(header)}.demo.txt`;
+    const recorder = recordCassette();
+    await recorder.call('tool', 'read', request, async () => request);
+    const cassette = recorder.cassette();
+    assert.deepEqual(cassette.entries, [{ kind: 'tool', name: 'read', request, response: request }]);
+    const replay = replayCassette(cassette);
+    assert.equal(await replay.call('tool', 'read', request, offline), request);
+    replay.finish();
+  }
+  // Text full of possible starts, each followed by the end of an object.
+  async function fastest(part: string, count: number) {
+    const text = `${encode(part.repeat(count) + '"}')}.demo.demo`;
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const part of ['{ "', '{ "a":', '\\\\\\"', '{ "alg":"a", "b":']) {
+    const small = await fastest(part, 4_000);
+    const large = await fastest(part, 16_000);
+    assert.ok(large < small * 8 + 50, `${part} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
 });
