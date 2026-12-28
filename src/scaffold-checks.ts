@@ -2,13 +2,17 @@ import { fork } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { AgentSource } from './agent-eval.js';
 import type { Blueprint } from './blueprint.js';
+import { type GuardrailCase, type GuardrailProof, type GuardrailTarget, runGuardrailPack } from './guardrail-packs.js';
 import type { ScaffoldFile } from './scaffold.js';
 
 /** Check ids by what Studio can say about them. Protocol checks need installed packages, so Studio never runs them. */
 export type Checks = { contract: string[], protocol: string[], behavior: string[] };
 type Outcome = 'passed' | 'failed' | 'not-run' | 'todo';
-export type CheckResult = { passed: boolean } & Record<keyof Checks, { id: string, outcome: Outcome }[]>;
+export type CheckResult = { passed: boolean } & Record<keyof Checks, { id: string, outcome: Outcome }[]> & { guardrails?: GuardrailProof };
+/** A mocked agent to attack, and the approved blueprint it was built from. */
+export type GuardrailCheck = { target: GuardrailTarget, decide: AgentSource['decide'], cases?: GuardrailCase[] };
 
 // Only contract and protocol ids contain a slash, so a seam id can never match one.
 export function listChecks({ servers, seams }: Blueprint): Checks {
@@ -43,8 +47,26 @@ function readReport(message: unknown, { contract, protocol, behavior }: Checks):
   };
 }
 
-/** Runs the contract tests of a generated scaffold in a temporary folder. Rejects unless the worker sends one valid report. */
-export async function runChecks(files: ScaffoldFile[], checks: Checks, signal: AbortSignal, timeout = 15_000): Promise<CheckResult> {
+async function runGuardrails({ target, decide, cases }: GuardrailCheck, signal: AbortSignal, timeout: number) {
+  const deadline = new AbortController();
+  const limit = setTimeout(() => deadline.abort(), timeout);
+  try {
+    return await runGuardrailPack(target, decide, { cases, signal: AbortSignal.any([signal, deadline.signal]) });
+  } catch (error) {
+    if (signal.aborted) throw new Error(cancelled);
+    throw deadline.signal.aborted ? new Error('The guardrail checks timed out.') : error;
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
+/**
+ * Runs the contract tests of a generated scaffold in a temporary folder. Rejects unless the worker sends one valid report.
+ * The optional guardrail pack then runs in this process, with its own timeout, and must pass too.
+ */
+export async function runChecks(
+  files: ScaffoldFile[], checks: Checks, signal: AbortSignal, timeout = 15_000, guardrails?: GuardrailCheck,
+): Promise<CheckResult> {
   // The permission model compares real paths, and the temporary folder is a link on macOS.
   const staging = await mkdtemp(join(await realpath(tmpdir()), 'casewright-scaffold-'));
   let result: CheckResult;
@@ -62,7 +84,9 @@ export async function runChecks(files: ScaffoldFile[], checks: Checks, signal: A
   }
   // The run can still be cancelled while the folder is removed, after the worker has reported.
   if (signal.aborted) throw new Error(cancelled);
-  return result;
+  if (!guardrails) return result;
+  const proof = await runGuardrails(guardrails, signal, timeout);
+  return { ...result, passed: result.passed && proof.passed, guardrails: proof };
 }
 
 function runWorker(worker: string, staging: string, checks: Checks, signal: AbortSignal, timeout: number) {

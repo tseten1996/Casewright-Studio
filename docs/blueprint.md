@@ -145,6 +145,8 @@ A pass covers the generated contracts only. It does not mean that a handler, a b
 
 A blueprint with no `scaffold` servers has no contract or protocol checks. Its run passes once every seam is reported as **To implement**, and Studio shows **No contract checks to run** instead of a passed result.
 
+Code that calls `runChecks` can also attach a mocked agent, which adds a [guardrail pack](scenario.md#guardrail-pack) proof to the result. The checks then pass only if the proof does. The mocked agent runs in the calling process, outside the worker's limits, with its own 15-second timeout. Studio's page and server route do not use this option.
+
 A pass is recorded with the current approval, in memory. An edit or restart makes it unusable, and starting another run clears it. A run that is cancelled before Studio has removed the folder records no pass.
 
 ## Save the scaffold
