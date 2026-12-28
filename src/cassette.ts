@@ -332,6 +332,30 @@ function validCard(number: string) {
   return digits.reduce((sum, digit, i) => sum + (i % 2 ? digit * 2 - (digit > 4 ? 9 : 0) : digit), 0) % 10 === 0;
 }
 
+// Where the object that ends the text starts. Reading back from its last brace leaves one possible start.
+function lastObjectStart(text: string) {
+  let depth = 0, quoted = false;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const char = text[i];
+    if (char === '"') {
+      const quote = i;
+      while (text[i - 1] === '\\') i--;
+      // An odd number of backslashes escapes the quote.
+      if ((quote - i) % 2 === 0) quoted = !quoted;
+    } else if (!quoted && /[}\]]/.test(char)) depth++;
+    else if (!quoted && /[{[]/.test(char) && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function namesAlgorithm(header: string) {
+  try {
+    return typeof JSON.parse(header).alg === 'string';
+  } catch {
+    return false;
+  }
+}
+
 // Find JWTs by their decoded header, which can hold whitespace around its opening brace. Host and file names can
 // look like a token, so the header must be an object that names an algorithm. Other text can run into its start.
 // Four characters encode three bytes, so decoding from each of four offsets reads every start in linear time.
@@ -340,8 +364,9 @@ function jwtSpans(text: string) {
   for (const { 0: segment, 1: rest, index } of text.matchAll(jwtSegment))
     for (let offset = 0; offset < 4; offset++) {
       const header = Buffer.from(segment.slice(offset), 'base64url').toString('latin1').trimEnd();
-      const brace = header.search(/\{\s*"/);
-      if (brace < 0 || !header.endsWith('}') || !header.includes('"alg"', brace)) continue;
+      if (!header.endsWith('}')) continue;
+      const brace = lastObjectStart(header);
+      if (brace < 0 || !namesAlgorithm(header.slice(brace))) continue;
       const start = header.slice(0, brace).trimEnd().length;
       spans.push([index + offset + Math.floor(start / 3) * 4, index + segment.length + rest.length]);
     }

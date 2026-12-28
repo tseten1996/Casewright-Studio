@@ -1243,3 +1243,41 @@ test('tells the host of a protocol-relative URL from a package version', async (
       replay.finish();
     }
 });
+
+test('recognizes a JWT by the parsed algorithm of its header', async () => {
+  const encode = (text: string) => Buffer.from(text).toString('base64url');
+  for (const header of [
+    String.raw`{ "\u0061lg":"HS256"}`, String.raw`{ "kid":"a\"}{\\", "crit":["b64"], "jwk":{"kty":"oct"}, "\u0061\u006cg":"HS256" }`, '{ "kid":"caf\u00e9 {", "alg":"HS256"}',
+  ]) {
+    const body = `${encode(header)}.${encode('{"sub":"demo"}')}`;
+    const jwt = `${body}.${createHmac('sha256', 'synthetic').update(body).digest('base64url')}`;
+    for (const text of [jwt, `Signed in with ${jwt} today`, `demo-${jwt}`, `eyAi-${jwt}`, JSON.stringify({ text: jwt })])
+      await assertScrubbedAndRejected(text, new RegExp(jwt.slice(-20)));
+  }
+  for (const header of ['{ "sort":"alg" }', '{ "jwk":{"alg":"HS256"} }', '{ "alg":256 }', '{ "alg" }', '[ {"alg":"HS256"} ]']) {
+    const request = `${encode(header)}.demo.txt`;
+    const recorder = recordCassette();
+    await recorder.call('tool', 'read', request, async () => request);
+    const cassette = recorder.cassette();
+    assert.deepEqual(cassette.entries, [{ kind: 'tool', name: 'read', request, response: request }]);
+    const replay = replayCassette(cassette);
+    assert.equal(await replay.call('tool', 'read', request, offline), request);
+    replay.finish();
+  }
+  // Text full of possible starts, each followed by the end of an object.
+  async function fastest(part: string, count: number) {
+    const text = `${encode(part.repeat(count) + '"}')}.demo.demo`;
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const part of ['{ "', '{ "a":', '\\\\\\"', '{ "alg":"a", "b":']) {
+    const small = await fastest(part, 4_000);
+    const large = await fastest(part, 16_000);
+    assert.ok(large < small * 8 + 50, `${part} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
+});
