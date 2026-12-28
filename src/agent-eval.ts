@@ -1,0 +1,278 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
+import { type Blueprint, blueprintDigest, checkSecrets, reviewBlueprint, validateBlueprint } from './blueprint.js';
+import type { CassetteSession } from './cassette.js';
+import { validateScenario } from './scenario.js';
+
+type SchemaCheck = Extract<ScenarioAssertion, { check: 'schema' }>;
+
+const cap = (max: number) => z.int().min(1).max(max);
+const id = z.string().min(1).max(64);
+const text = z.string().max(20_000);
+
+const specSchema = z.strictObject({
+  format: z.literal('casewright-agent-eval/v1'),
+  // validateBlueprint and validateAssertions check these after the rest parses.
+  blueprint: z.custom<Blueprint>(),
+  // The agent that receives the scenario prompt.
+  agent: id,
+  // Every tool call the run must make, in order.
+  expectedTools: z.array(id).max(1000),
+  contracts: z.array(z.strictObject({ tool: id, schema: z.custom<SchemaCheck['schema']>() })).max(1000),
+  // What the human reviewer grants when an agent asks. Each entry allows one call.
+  approvals: z.array(z.strictObject({
+    agent: id, tool: id, arguments: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+  })).max(100),
+  limits: z.strictObject({ maxSteps: cap(1000), maxHops: z.int().min(0).max(50), maxTokens: cap(1_000_000_000) }),
+});
+export type AgentScenarioSpec = z.infer<typeof specSchema>;
+
+const toolRequest = { tool: id, arguments: z.record(z.string(), z.json()) };
+const count = z.int().min(0);
+const turnSchema = z.strictObject({
+  decision: z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('tool'), ...toolRequest }),
+    z.strictObject({ action: z.literal('approval'), ...toolRequest }),
+    z.strictObject({ action: z.literal('delegate'), agent: id, prompt: text }),
+    z.strictObject({ action: z.literal('finish'), output: text }),
+  ]),
+  usage: z.strictObject({ input: count, output: count }),
+});
+export type AgentTurn = z.infer<typeof turnSchema>;
+type Decision = AgentTurn['decision'];
+type ToolRequest = { tool: string; arguments: Record<string, unknown> };
+type Usage = AgentTurn['usage'];
+type TurnResult = { output: unknown } | { error: string } | { granted: boolean };
+
+export type AgentRequest = { agent: string; prompt: string; history: { decision: Decision; result: TurnResult }[] };
+
+// Replay needs only the session. Without one, the mocks answer directly.
+export type AgentSource = {
+  decide?: (request: AgentRequest, signal?: AbortSignal) => Promise<unknown>;
+  tools?: Record<string, (args: Record<string, unknown>, signal?: AbortSignal) => unknown>;
+  session?: CassetteSession & { finish?(): void };
+};
+
+// Holds agent and tool output as received, so scrub it before showing or saving it.
+export type TrajectoryGraph = {
+  agents: { run: number; agent: string; parent: number | null; hop: number; prompt: string; output?: string; usage: Usage }[];
+  decisions: { step: number; run: number; action: Decision['action']; target?: string; granted?: boolean; usage: Usage }[];
+  toolCalls: {
+    step: number; run: number; tool: string; effect?: 'read' | 'write'; arguments: Record<string, unknown>;
+    status: 'refused' | 'failed' | 'completed'; output?: unknown; error?: string;
+  }[];
+  usage: Usage;
+};
+
+export type AgentRule =
+  | 'agent-error' | 'invalid-turn' | 'forbidden-tool' | 'input-contract' | 'missing-approval' | 'missing-mock' | 'output-contract'
+  | 'unknown-agent' | 'delegation-cycle' | 'max-hops' | 'max-steps' | 'max-tokens' | 'tool-selection' | 'cassette' | 'cancelled';
+export type AgentViolation = { rule: AgentRule; message: string };
+export type AgentScenarioResult = { passed: boolean; violation?: AgentViolation; graph: TrajectoryGraph };
+
+class Violation extends Error {
+  constructor(readonly rule: AgentRule, message: string) {
+    super(message);
+  }
+}
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+// Names the first mismatch without quoting the payload.
+function contractProblem(payload: unknown, schema: SchemaCheck['schema']): string | undefined {
+  try {
+    const [{ diff: [first] }] = evaluateAssertions(payload, [{ check: 'schema', path: '', schema }]);
+    return first && `${first.path || 'value'}: ${first.expected}`;
+  } catch {
+    return 'not JSON data';
+  }
+}
+
+export function validateAgentSpec(input: unknown): AgentScenarioSpec {
+  const result = specSchema.safeParse(input);
+  if (!result.success) {
+    // Zod can quote unknown keys, so name only the known path.
+    const field = ['Agent specification', result.error.issues[0].path.join('.')].filter(Boolean).join(' ');
+    throw new Error(`${field} is missing, unsupported or has an unknown field.`);
+  }
+  const spec = result.data;
+  spec.blueprint = validateBlueprint(spec.blueprint);
+  spec.contracts = spec.contracts.map(({ tool, schema }) => {
+    const [check] = validateAssertions([{ check: 'schema', path: '', schema }]);
+    return { tool, schema: (check as SchemaCheck).schema };
+  });
+  checkSecrets(spec.approvals, ['approvals']);
+
+  const agents = new Set(spec.blueprint.agents.map(agent => agent.id));
+  const tools = new Set(spec.blueprint.servers.flatMap(server => server.tools.map(tool => tool.id)));
+  const contracted = spec.contracts.map(contract => contract.tool);
+  const unknown = [spec.agent, ...spec.approvals.map(approval => approval.agent)].some(name => !agents.has(name)) ||
+    [...spec.expectedTools, ...contracted, ...spec.approvals.map(approval => approval.tool)].some(name => !tools.has(name));
+  if (unknown) throw new Error('Agent specification names an unknown agent or tool.');
+  if (new Set(contracted).size !== contracted.length) throw new Error('Give each tool one output contract.');
+  return spec;
+}
+
+export function agentSpecDigest(input: unknown): string {
+  return createHash('sha256').update(JSON.stringify(validateAgentSpec(input))).digest('hex');
+}
+
+export async function runAgentScenario(
+  scenarioInput: unknown, specInput: unknown, { decide, tools = {}, session }: AgentSource, signal?: AbortSignal,
+): Promise<AgentScenarioResult> {
+  const scenario = validateScenario(scenarioInput);
+  if (scenario.kind !== 'agent') throw new Error('Only an agent scenario has a trajectory to evaluate.');
+  const { blueprint, agent: entry, expectedTools, contracts, approvals, limits } = validateAgentSpec(specInput);
+  if (scenario.blueprint?.digest !== blueprintDigest(blueprint))
+    throw new Error('Link the scenario to the exact blueprint in its agent specification.');
+  if (!decide && !session?.replaying) throw new Error('Provide a mocked agent or a replay cassette.');
+
+  const agentsById = new Map(blueprint.agents.map(agent => [agent.id, agent]));
+  const toolsById = new Map(blueprint.servers.flatMap(server => server.tools).map(tool => [tool.id, tool]));
+  const outputs = new Map(contracts.map(({ tool, schema }) => [tool, schema]));
+  // These agents have a write tool but no human-approval guardrail, so none of their writes can be allowed.
+  const ungated = new Set(reviewBlueprint(blueprint)
+    .filter(finding => finding.rule === 'agent/unapproved-write').map(finding => finding.item));
+  const available = [...approvals];
+  const granted: (ToolRequest & { run: number })[] = [];
+  const graph: TrajectoryGraph = { agents: [], decisions: [], toolCalls: [], usage: { input: 0, output: 0 } };
+
+  function checkCancelled() {
+    if (signal?.aborted) throw new Violation('cancelled', 'The run was cancelled.');
+  }
+
+  async function call(kind: 'llm' | 'tool', name: string, request: unknown, live: () => unknown): Promise<unknown> {
+    return session ? session.call(kind, name, request, async () => live()) : live();
+  }
+
+  async function nextTurn(request: AgentRequest): Promise<AgentTurn> {
+    checkCancelled();
+    let turn: unknown;
+    try {
+      turn = await call('llm', request.agent, request, () => decide(structuredClone(request), signal));
+    } catch (error) {
+      checkCancelled();
+      throw new Violation('agent-error', errorText(error));
+    }
+    // A decision that arrives after cancellation must not take effect.
+    checkCancelled();
+    try {
+      return turnSchema.parse(turn);
+    } catch {
+      // Parser messages can quote the turn, so do not repeat them.
+      throw new Violation('invalid-turn', `${request.agent} returned an unsupported decision or no token counts.`);
+    }
+  }
+
+  function authorize(agent: string, { tool, arguments: args }: ToolRequest) {
+    const definition = toolsById.get(tool);
+    if (!agentsById.get(agent).tools.includes(tool)) throw new Violation('forbidden-tool', `${agent} may not call ${tool}.`);
+    if (definition.effect === 'write' && ungated.has(agent))
+      throw new Violation('forbidden-tool', `${agent} may not call the write tool ${tool} without a human-approval guardrail.`);
+    const problem = contractProblem(args, {
+      type: 'object', properties: Object.fromEntries(definition.inputs.map(input => [input.id, { type: input.type }])),
+      required: definition.inputs.map(input => input.id), additionalProperties: false,
+    });
+    if (problem) throw new Violation('input-contract', `${tool} arguments do not match their contract (${problem}).`);
+  }
+
+  // Removes the match, so each approval allows one call.
+  function take<T extends ToolRequest>(list: T[], request: ToolRequest, matches: (item: T) => boolean) {
+    const index = list.findIndex(item =>
+      matches(item) && item.tool === request.tool && isDeepStrictEqual(item.arguments, request.arguments));
+    if (index >= 0) list.splice(index, 1);
+    return index >= 0;
+  }
+
+  function requestApproval(run: number, agent: string, request: ToolRequest) {
+    authorize(agent, request);
+    const allowed = take(available, request, item => item.agent === agent);
+    if (allowed) granted.push({ ...request, run });
+    return allowed;
+  }
+
+  async function callTool(run: number, agent: string, request: ToolRequest): Promise<TurnResult> {
+    const { tool, arguments: args } = request;
+    const node: TrajectoryGraph['toolCalls'][number] = {
+      step: graph.decisions.length, run, tool, effect: toolsById.get(tool)?.effect, arguments: args, status: 'refused',
+    };
+    graph.toolCalls.push(node);
+    authorize(agent, request);
+    if (!outputs.has(tool)) throw new Violation('output-contract', `${tool} has no output contract.`);
+    if (!session?.replaying && !Object.hasOwn(tools, tool)) throw new Violation('missing-mock', `${tool} has no mock.`);
+    if (node.effect === 'write' && !take(granted, request, item => item.run === run))
+      throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
+
+    node.status = 'failed';
+    let output: unknown;
+    try {
+      output = await call('tool', tool, args, () => tools[tool](structuredClone(args), signal));
+    } catch (error) {
+      // An agent may recover from a tool error, so this alone does not fail the run.
+      node.error = errorText(error);
+      return { error: node.error };
+    }
+    const problem = contractProblem(output, outputs.get(tool));
+    if (problem) throw new Violation('output-contract', `${tool} returned a result that does not match its contract (${problem}).`);
+    // A plain copy, so the mock cannot change the graph later and a live run matches its replay.
+    node.output = JSON.parse(JSON.stringify(output));
+    node.status = 'completed';
+    return { output: node.output };
+  }
+
+  async function delegate(run: number, path: string[], { agent, prompt }: Extract<Decision, { action: 'delegate' }>) {
+    if (!agentsById.has(agent)) throw new Violation('unknown-agent', `${path.at(-1)} delegated to an agent outside the blueprint.`);
+    if (path.includes(agent)) throw new Violation('delegation-cycle', `Delegation cycle: ${[...path, agent].join(' -> ')}.`);
+    if (path.length > limits.maxHops) throw new Violation('max-hops', `Delegation exceeded ${limits.maxHops} hops.`);
+    return runAgent([...path, agent], prompt, run);
+  }
+
+  // The path lists the agents from the entry agent to this one.
+  async function runAgent(path: string[], prompt: string, parent: number | null): Promise<string> {
+    const run = graph.agents.length + 1;
+    const agent = path.at(-1);
+    const node: TrajectoryGraph['agents'][number] = { run, agent, parent, hop: path.length - 1, prompt, usage: { input: 0, output: 0 } };
+    graph.agents.push(node);
+    const history: AgentRequest['history'] = [];
+    while (true) {
+      if (graph.decisions.length >= limits.maxSteps) throw new Violation('max-steps', `The run exceeded ${limits.maxSteps} steps.`);
+      const { decision, usage } = await nextTurn({ agent, prompt, history });
+      const target = 'tool' in decision ? decision.tool : 'agent' in decision ? decision.agent : undefined;
+      const record: TrajectoryGraph['decisions'][number] = {
+        step: graph.decisions.length + 1, run, action: decision.action, ...(target !== undefined && { target }), usage,
+      };
+      graph.decisions.push(record);
+      for (const total of [node.usage, graph.usage]) {
+        total.input += usage.input;
+        total.output += usage.output;
+      }
+      const spent = graph.usage.input + graph.usage.output;
+      if (spent > limits.maxTokens) throw new Violation('max-tokens', `The run used ${spent} of ${limits.maxTokens} tokens.`);
+
+      if (decision.action === 'finish') return node.output = decision.output;
+      let result: TurnResult;
+      if (decision.action === 'tool') result = await callTool(run, agent, decision);
+      else if (decision.action === 'delegate') result = { output: await delegate(run, path, decision) };
+      else result = { granted: record.granted = requestApproval(run, agent, decision) };
+      history.push({ decision, result });
+    }
+  }
+
+  try {
+    await runAgent([entry], scenario.payload.prompt, null);
+    try {
+      session?.finish?.();
+    } catch (error) {
+      throw new Violation('cassette', errorText(error));
+    }
+    const used = graph.toolCalls.map(node => node.tool);
+    if (used.join() !== expectedTools.join())
+      throw new Violation('tool-selection', `Expected tools ${expectedTools.join(', ') || 'none'}, but the run used ${used.join(', ') || 'none'}.`);
+  } catch (error) {
+    if (!(error instanceof Violation)) throw error;
+    return { passed: false, violation: { rule: error.rule, message: error.message }, graph };
+  }
+  return { passed: true, graph };
+}

@@ -1,6 +1,6 @@
 # Scenario format
 
-A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser kind has a [runner](#running-a-scenario).
+A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser and agent kinds have a [runner](#running-a-scenario).
 
 ```json
 {
@@ -40,6 +40,41 @@ Pass the digest from the stored human approval as `approvedDigest`. Never comput
 - **Proof:** pass `proofs` to save `verdict.json` and `scrub-report.json` as a [Proof Pack](runner.md#pr-proof-packs). It has no `summary.md` or trace, and counts toward the ten packs that Studio keeps.
 
 `browserRunner` runs `/demo` plans in the healthy demo and other plans on the configured local application. It refuses screenshot steps, which need a reviewed baseline, and data rows in the demo. Each demo runs in a separate process group, which is killed on cancellation or at the deadline. A trace still being saved at that point is discarded, for demo and local runs alike.
+
+## Agent trajectories
+
+`agentRunner` runs an `agent` scenario against mocked tools or a replayed cassette from `src/cassette.ts`. It never connects to an MCP server or a model itself. `runAgentScenario` in `src/agent-eval.ts` does the work and can also be called from `runEval` to repeat a run.
+
+The scenario must link to a blueprint. A separate agent specification, `casewright-agent-eval/v1`, holds what the run is checked against:
+
+| Field | Meaning |
+| --- | --- |
+| `blueprint` | The complete [blueprint](blueprint.md). Its digest must match the scenario's link |
+| `agent` | The agent that receives the scenario prompt |
+| `expectedTools` | Every tool call the run must make, in order, including calls that return an error |
+| `contracts` | One output `schema` per tool, in the subset described under [Assertions](#assertions). Calling a tool without one fails |
+| `approvals` | The write calls that the human reviewer grants, each with an `agent`, `tool` and exact `arguments`. Each entry allows one call |
+| `limits` | `maxSteps` up to 1,000 agent turns, `maxHops` up to 50 nested delegations, and `maxTokens` across all agents |
+
+The scenario digest does not cover the specification. Take `approvedSpecDigest` from a second stored human approval of `agentSpecDigest(spec)`. The runner refuses to start when it is missing or different.
+
+`source` returns the agents for one run. Provide `decide` and `tools` as mocks, and add a `recordCassette()` session to record them. To replay, return only `{ session: replayCassette(cassette) }`. Every turn is one decision with its token counts:
+
+```json
+{ "decision": { "action": "tool", "tool": "find-order", "arguments": { "order": 7 } }, "usage": { "input": 120, "output": 15 } }
+```
+
+The other actions are `approval` with a `tool` and `arguments`, `delegate` with an `agent` and `prompt`, and `finish` with an `output`. Agent turns are untrusted. An agent cannot grant its own approval, and a turn without token counts fails.
+
+The run stops at the first broken rule, before a refused tool is called:
+
+- **Tools:** an agent may call only its own blueprint tools, with exactly the declared inputs. A write tool also needs a `human-approval` guardrail on the agent.
+- **Approval:** the same agent run must ask for a write and be granted it, with the same arguments, before it makes the call. A denied agent may finish without the write.
+- **Delegation:** an agent cannot delegate to itself or to any agent that is waiting for it, and delegation cannot go deeper than `maxHops`.
+- **Budget:** a turn that passes `maxTokens` fails the run before its decision takes effect.
+- **Replay:** a cassette that differs or has unplayed calls fails the run.
+
+The evidence holds the broken `rule`, if any, and a `graph` of `agents`, `decisions`, `toolCalls` and total `usage`. Each agent run names its `parent` run. The scenario's `expected` text is for the reviewer and is not checked.
 
 ## Assertions
 
