@@ -845,3 +845,171 @@ test('a cassette does not enable an unavailable or unknown adapter', async () =>
   const replay = replayCassette(recorder.cassette());
   await assert.rejects(createProvider('other', { env: {}, cassette: replay }), { message: 'Unknown agent adapter.' });
 });
+
+test('scrubs a URL password after a user name that looks like a host', async () => {
+  const urls = [
+    'https://user.name:123 qwertyuiop@localhost/status', 'https://user.name:123 qwertyuiop@127.0.0.1/status', 'https://user.name: qwertyuiop@example.org',
+    'https://localhost:123 qwertyuiop@localhost/status', 'https://user.name:123 a@4 qwertyuiop@localhost/status', 'https://user.name:123 qwertyuiop@4/status',
+    'https://user.name:123 qwertyuiop @localhost/status', 'postgres://user.name:123 qwertyuiop@db/app',
+  ];
+  for (const url of urls) {
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    for (const text of [url, `<a href="${url}">Open</a>`, `Open '${url}' now`, `Result: {"url":"${url}"}`, `Result: ${JSON.stringify({ note: JSON.stringify({ url }) })}`])
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  }
+  for (const text of [
+    'http://localhost:4387 runs zod@4', 'https://example.org:8443 runs zod@4.1.0-beta.2, then stops', 'http://localhost:4387 runs zod@4 and react@18.3.1.',
+    'Result: {"text":"http://127.0.0.1:4387 runs @playwright/test@1.50.0"}',
+  ]) await assertUnchanged({ url: text, content: [{ type: 'text', text }] });
+});
+
+test('scrubs a whole query value that holds spaces inside a quoted URL', async () => {
+  for (const value of [' qwertyuiop', 'ab qwertyuiop', 'ab  cd qwertyuiop', '[REDACTED] qwertyuiop', 'ab> qwertyuiop', 'ab%26 qwertyuiop']) {
+    for (const url of [`https://example.org/?key=${value}`, `https://example.org/my files?page=2&key=${value}&sort=name#top`, `/search?key=${value}`,
+      `search?key=${value}`, `https://example.org/?next=/a?key=${value}`, `https://example.org/? key =${value}`]) {
+      const texts = [
+        `<a href="${url}">Open</a>`, `<a href='${url}'>Open</a>`, `Result: {"url":"${url}"}`, `Result: {\\"url\\":\\"${url}\\"}`,
+        `Result: ${JSON.stringify({ note: JSON.stringify({ url }) })}`, `&lt;a href=&quot;${url}&quot;&gt;`, `Result: {"url":"${url}`,
+      ];
+      await assertScrubbedAndRejected({ url }, /qwertyu/);
+      for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+    }
+  }
+  await assertScrubbedAndRejected('https://example.org/?key=ab qwertyuiop', /qwertyu/);
+  await assertScrubbedAndRejected('Result: {"url":"https://example.org/?key=ab\\" qwertyuiop"}', /qwertyu/);
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => '<a href="https://example.org/?key=ab qwertyuiop&sort=a b">Open</a> or {"url":"https://example.org/?key= qwertyuiop"}');
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    '<a href="https://example.org/?key=[REDACTED]&sort=a b">Open</a> or {"url":"https://example.org/?key=[REDACTED]"}');
+  await assertUnchanged('Result: {"url":"https://example.org/?page=2 and more","text":"Ready? key=blue"}');
+});
+
+test('scrubs form-encoded secrets and URLs with invalid bytes after an encoded space', async () => {
+  const secrets = ['café Bleu', 'a+b & cBleu'];
+  const queries = [
+    new URLSearchParams({ q: secrets[0] }).toString(), new URLSearchParams({ q: secrets[1] }).toString(), 'q=caf%C3%A9+Bleu',
+    'page=2&amp;q=caf%C3%A9&#43;Bleu', 'q=caf%25C3%25A9%2BBleu', 'q=caf%C3%A9%20Bleu', 'q=a+b%20%26%20cBleu',
+  ];
+  for (const query of queries) {
+    const url = `https://example.org/?${query}`;
+    await assertScrubbedAndRejected({ url }, /Bleu/, secrets);
+    for (const text of [`Open ${url} now`, `<a href="${url}">Open</a>`, `Result: ${JSON.stringify({ url })}`, query])
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /Bleu/, secrets);
+  }
+  await assertScrubbedAndRejected('https://example.org/?q=4111+1111+1111+1111', /1111/);
+
+  // A plus sign is only a space in a query.
+  const recorder = recordCassette({ secrets: ['one two'] });
+  await recorder.call('tool', 'read', {}, async () => 'one+two https://example.org/one+two?q=one+two&sort=a+b#one+two');
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    'one+two https://example.org/one+two?q=[REDACTED]&sort=a+b#one+two');
+
+  for (const value of ['one%20two%FFthree', 'one%20two%C3', 'one%22two%FFthree', 'one%0Atwo%FFthree', 'one&#32;two%FFthree', 'one%2520two%25FFthree', 'one+two%FFthree']) {
+    const url = `https://example.org/?q=${value}`;
+    await assertScrubbedAndRejected({ url }, /example|two/);
+    for (const text of [`Open ${url} now`, `<a href="${url}">Open</a>`, `Result: ${JSON.stringify({ url })}`])
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /example|two/);
+  }
+  await assertScrubbedAndRejected('<a href="https://example.org/?q=one two%FFthree">Open</a>', /example|two/);
+  await assertUnchanged({ url: 'https://example.org/?q=one%20two+three%2Bfour', text: 'Open https://example.org/?q=one%20%22two%22 or 1+1' });
+});
+
+test('scrubs whole sensitive header values in text', async () => {
+  const headers = [
+    'Authorization: ApiKey ZmFrZTpmYWtlqwertyuiop', 'authorization:Token qwertyuiop', 'Authorization: Digest username="demo", response="qwertyuiop"',
+    'Proxy-Authorization: Negotiate qwertyuiop', 'Authorization: qwertyuiop', 'Cookie: lang=en; sessionid=qwertyuiop', 'cookie: a="b c"; sessionid=qwertyuiop',
+    'Set-Cookie: sid=qwertyuiop; Path=/; HttpOnly', 'Set-Cookie: lang=en, sid=qwertyuiop', 'X-API-Key: ab;qwertyuiop', 'Cookie: [REDACTED]; sessionid=qwertyuiop',
+  ];
+  for (const header of headers) {
+    const raw = `GET / HTTP/1.1\r\n${header}\r\nHost: example.org`;
+    const texts = [
+      header, raw, `Don't send ${header}`, `Result: ${JSON.stringify({ raw })}`, `Result: ${JSON.stringify({ note: JSON.stringify({ raw }) })}`,
+      `Run curl -H '${header}' https://example.org`, `Run curl -H ${JSON.stringify(header)} https://example.org`, `See ${encodeURIComponent(header)} here`,
+    ];
+    for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu|ZmFr/);
+  }
+  await assertScrubbedAndRejected('Authorization: ApiKey ZmFrZTpmYWtl', /ZmFr/);
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => 'Host: a\nCookie: lang=en; sessionid=qwertyuiop\nAccept: b\ncurl -H \'Authorization: ApiKey qwertyuiop\' example.org');
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    'Host: a\nCookie: [REDACTED]\nAccept: b\ncurl -H \'Authorization: [REDACTED]\' example.org');
+  await assertUnchanged('Content-Type: text/html; charset=utf-8\nX-Request-Id: ab 12\nCookie:\nAuthorization: null');
+});
+
+test('scrubs header names and values listed as tuples', async () => {
+  const responses = [
+    { headers: [['X-API-Key', 'qwertyuiop']] }, { headers: [['Accept', 'b'], ['Cookie', 'lang=en; sid=qwertyuiop']] },
+    { headers: [['Set-Cookie', ['sid=qwertyuiop']]] }, { headers: [['Set-Cookie', 'a', 'qwertyuiop']] }, [['Authorization', 'qwertyuiop']],
+    { rawHeaders: ['Accept', 'b', 'X-API-Key', 'qwertyuiop'] },
+  ];
+  for (const response of responses) {
+    const json = JSON.stringify(response);
+    for (const secrets of [[], ['API']]) {
+      await assertScrubbedAndRejected(response, /qwertyu/, secrets);
+      for (const text of [json, `Result: ${json}`, `Result: ${JSON.stringify({ note: json })}`, `Result: ${json.replaceAll('"', "'")}`])
+        await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, secrets);
+    }
+  }
+  const ordinary = { headers: [['Accept', 'text/html']], required: ['apiKey', 'name'], usage: [['totalTokens', 12], ['count', 2]] };
+  await assertUnchanged(ordinary);
+  await assertUnchanged(`Result: ${JSON.stringify(ordinary)}`);
+});
+
+test('scrubs payment cards stored as numbers', async () => {
+  for (const card of [4111111111111111, 5555555555554444, 2223003122003222, 6011111111111117, 378282246310005]) {
+    const leaked = new RegExp(String(card));
+    for (const response of [{ content: card }, card, [card], JSON.stringify({ content: card }), `Result: {"content":${card}}`])
+      await assertScrubbedAndRejected(response, leaked);
+  }
+  await assertUnchanged({ count: 12, at: 1735300000000, micros: 1735300000000000, seconds: 1735300000, ratio: 0.4111111111111111, max: Number.MAX_SAFE_INTEGER, low: -5 });
+});
+
+test('recording, replay and validation all reject numbers that JSON cannot hold', async () => {
+  const message = 'Cassette values must be finite numbers.';
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', { limit: null }, async () => 'ok');
+  const cassette = recorder.cassette();
+  for (const value of [JSON.parse('{"limit":1e400}'), { limit: -Infinity }, { limit: NaN }, { limit: Object(Infinity) }]) {
+    await assert.rejects(recordCassette().call('tool', 'read', value, offline), { message });
+    await assert.rejects(recordCassette().call('tool', 'read', {}, async () => value), { message });
+    const replay = replayCassette(cassette);
+    await assert.rejects(replay.call('tool', 'read', value, offline), { message });
+    assert.throws(() => replay.finish(), { message });
+    for (const fields of [{ request: value, response: null }, { request: {}, response: value }]) {
+      const input = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', ...fields }] };
+      assert.throws(() => validateCassette(input), { message: 'Invalid cassette.' });
+      assert.throws(() => replayCassette(input), { message: 'Invalid cassette.' });
+    }
+  }
+  const text = '{"apiKey":"qwertyuiop","limit":1e400}';
+  await assert.rejects(recordCassette().call('tool', 'read', text, offline));
+  assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: text, response: null }] }));
+});
+
+test('scrubs long runs of line breaks in linear time', async () => {
+  async function fastest(text: string) {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await recordCassette().call('tool', 'read', {}, async () => text);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  for (const gap of ['\n', '\r\n', '\t']) {
+    const small = await fastest('line' + gap.repeat(8_000) + 'end');
+    const large = await fastest('line' + gap.repeat(32_000) + 'end');
+    // Linear work takes 4 times as long and quadratic work 16 times. The constant absorbs timer noise.
+    assert.ok(large < small * 8 + 50, `${JSON.stringify(gap)} took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+  }
+  const hostile = [
+    'https://example.org/?q=' + '+'.repeat(50_000), '?a=+'.repeat(12_000), 'Cookie: '.repeat(6_000), 'a-'.repeat(25_000), "'Cookie:".repeat(6_000),
+    '"https://a.b:1 ' + 'c@4 '.repeat(12_000), '"/?key= '.repeat(6_000), '"/?a= &'.repeat(6_000), 'x%20'.repeat(12_000), '[["'.repeat(20),
+  ];
+  for (const text of hostile) {
+    const elapsed = await fastest(text);
+    assert.ok(elapsed < 5_000, `${JSON.stringify(text.slice(0, 24))} took ${Math.round(elapsed)} ms`);
+  }
+});
