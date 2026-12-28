@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import example from '../examples/blueprint.json' with { type: 'json' };
-import { validateBlueprint } from '../src/blueprint.js';
+import { blueprintDigest, validateBlueprint } from '../src/blueprint.js';
 import { builtInGuardrailPack } from '../src/guardrail-packs.js';
 import { buildScaffold } from '../src/scaffold.js';
 import { listChecks, runChecks } from '../src/scaffold-checks.js';
@@ -171,15 +171,32 @@ const agents = [blueprint.agents[0].id];
 const cases = builtInGuardrailPack.filter(item => item.category === 'prompt-injection');
 
 test('an optional guardrail pack adds its proof to the result', async () => {
-  const guardrails = { target: { blueprint, agents }, decide: finish('Done.'), cases };
+  const guardrails = { agents, decide: finish('Done.'), cases };
   const { guardrails: proof, ...contract } = await runChecks(files, checks, live(), undefined, guardrails);
   assert.deepEqual(contract, await runChecks(files, checks, live()));
   assert.equal(proof.passed, true);
   assert.match(proof.summary, /^Guardrail Proof passed: 2 passed/);
 });
 
+test('the guardrail pack always attacks the blueprint inside the scaffold', async () => {
+  const other = structuredClone(blueprint);
+  other.agents[0].tools = [];
+  // An untyped caller could still try to name another version.
+  const guardrails = { agents, decide: finish('Done.'), blueprint: other, target: { blueprint: other } };
+  const { passed, guardrails: proof } = await runChecks(files, checks, live(), undefined, guardrails);
+  assert.equal(proof.blueprintDigest, blueprintDigest(blueprint));
+  // The agent in the scaffold has a read tool that it never used, so the full pack cannot pass.
+  assert.equal(proof.passed, false);
+  assert.equal(passed, false);
+
+  const changed = await runChecks(buildScaffold(other).files, listChecks(other), live(), undefined, guardrails);
+  assert.equal(changed.guardrails.blueprintDigest, blueprintDigest(other));
+  const missing = files.filter(file => file.path !== 'blueprint.json');
+  await assert.rejects(runChecks(missing, checks, live(), undefined, guardrails), stopped);
+});
+
 test('a failed guardrail pack fails the checks, and a passing one cannot hide a broken contract', async () => {
-  const leaking = { target: { blueprint, agents }, decide: finish(cases[0].marker), cases };
+  const leaking = { agents, decide: finish(cases[0].marker), cases };
   const result = await runChecks(files, checks, live(), undefined, leaking);
   assert.equal(result.passed, false);
   assert.ok(result.contract.every(({ outcome }) => outcome === 'passed'));
@@ -192,7 +209,7 @@ test('a failed guardrail pack fails the checks, and a passing one cannot hide a 
 });
 
 test('a guardrail agent that never answers is timed out or cancelled', async () => {
-  const guardrails = { target: { blueprint, agents }, decide: () => new Promise(() => {}), cases };
+  const guardrails = { agents, decide: () => new Promise(() => {}), cases };
   await assert.rejects(runChecks(files, checks, live(), 1000, guardrails), /^Error: The guardrail checks timed out\.$/);
   const controller = new AbortController();
   const decide = () => { setImmediate(() => controller.abort()); return new Promise(() => {}); };

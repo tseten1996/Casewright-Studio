@@ -11,8 +11,8 @@ import type { ScaffoldFile } from './scaffold.js';
 export type Checks = { contract: string[], protocol: string[], behavior: string[] };
 type Outcome = 'passed' | 'failed' | 'not-run' | 'todo';
 export type CheckResult = { passed: boolean } & Record<keyof Checks, { id: string, outcome: Outcome }[]> & { guardrails?: GuardrailProof };
-/** A mocked agent to attack, and the approved blueprint it was built from. */
-export type GuardrailCheck = { target: GuardrailTarget, decide: AgentSource['decide'], cases?: GuardrailCase[] };
+/** A mocked agent to attack. The blueprint always comes from the scaffold, so a proof cannot cover another version. */
+export type GuardrailCheck = Omit<GuardrailTarget, 'blueprint'> & { decide: AgentSource['decide'], cases?: GuardrailCase[] };
 
 // Only contract and protocol ids contain a slash, so a seam id can never match one.
 export function listChecks({ servers, seams }: Blueprint): Checks {
@@ -47,7 +47,12 @@ function readReport(message: unknown, { contract, protocol, behavior }: Checks):
   };
 }
 
-async function runGuardrails({ target, decide, cases }: GuardrailCheck, signal: AbortSignal, timeout: number) {
+async function runGuardrails(
+  files: ScaffoldFile[], { agents, scenario, decide, cases }: GuardrailCheck, signal: AbortSignal, timeout: number,
+) {
+  // The contract tests have already read this file, so it exists.
+  const { content } = files.find(file => file.path === 'blueprint.json');
+  const target = { blueprint: JSON.parse(content), agents, scenario };
   const deadline = new AbortController();
   const limit = setTimeout(() => deadline.abort(), timeout);
   try {
@@ -85,7 +90,7 @@ export async function runChecks(
   // The run can still be cancelled while the folder is removed, after the worker has reported.
   if (signal.aborted) throw new Error(cancelled);
   if (!guardrails) return result;
-  const proof = await runGuardrails(guardrails, signal, timeout);
+  const proof = await runGuardrails(files, guardrails, signal, timeout);
   return { ...result, passed: result.passed && proof.passed, guardrails: proof };
 }
 
