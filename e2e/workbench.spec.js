@@ -268,10 +268,13 @@ test.describe('touch', () => {
       await page.locator('[data-edit="1"]').click();
       expect(await undersized(page, 44)).toEqual([]);
       await page.goto('/dashboard');
-      for (const name of ['Evals', 'Activity', 'Runs', 'Connections']) {
+      for (const name of ['Evals', 'Activity', 'Runs', 'Coverage', 'Connections']) {
         await page.getByRole('tab', { name }).click();
         expect(await undersized(page, 44), name).toEqual([]);
       }
+      await page.setViewportSize({ width: 320, height: 812 });
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+      expect(await undersized(page, 44)).toEqual([]);
     });
   }
 
