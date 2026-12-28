@@ -56,14 +56,25 @@ type Span = [start: number, end: number];
 // Decoded text. The character at index i starts at starts[i] in the text it was decoded from.
 type Decoded = { text: string; starts: Uint32Array };
 
-const entities: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', equals: '=', quest: '?' };
+const entities: Record<string, string> = {
+  amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', equals: '=', quest: '?', colon: ':', comma: ',', percnt: '%', bsol: '\\',
+  lowbar: '_', lcub: '{', lbrace: '{', rcub: '}', rbrace: '}', lsqb: '[', lbrack: '[', rsqb: ']', rbrack: ']',
+};
 const controls: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
-// Only ASCII matters here, because credential names and separators use nothing else.
+
+// HTML allows any number of leading zeros and replaces numbers that are not characters.
+function codePoint(code: number) {
+  return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
+}
+
+// Named references cover only ASCII, because credential names and separators use nothing else.
+// Numbers and the oldest names also count without the semicolon, as they do in HTML.
 const decoders: Array<[pattern: RegExp, decode: (match: RegExpMatchArray) => string]> = [
   [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, unicode, hex, char]) =>
     char ? controls[char] ?? char : String.fromCharCode(parseInt(unicode ?? hex, 16))],
-  [/&(?:#(\d{1,3})|#x([\da-f]{1,2})|(amp|quot|apos|lt|gt|equals|quest));/gi, ([, decimal, hex, name]) =>
-    name ? entities[name.toLowerCase()] : String.fromCharCode(decimal ? Number(decimal) : parseInt(hex, 16))],
+  [new RegExp(`&(?:#(\\d+);?|#x([\\da-f]+);?|(${Object.keys(entities).join('|')});|(amp|quot|lt|gt))`, 'gi'),
+    ([, decimal, hex, name, legacy]) =>
+      name || legacy ? entities[(name ?? legacy).toLowerCase()] : codePoint(decimal ? Number(decimal) : parseInt(hex, 16))],
   [/%([0-7][\da-f])/gi, ([, hex]) => String.fromCharCode(parseInt(hex, 16))],
 ];
 
@@ -76,8 +87,10 @@ function decodeWith([pattern, decode]: typeof decoders[number], text: string): D
   }
   for (const match of text.matchAll(pattern)) {
     copy(match.index);
-    starts[output.length] = match.index;
+    const start = output.length;
     output += decode(match);
+    // One character can take two places, such as an emoji.
+    starts.fill(match.index, start, output.length);
     end = match.index + match[0].length;
   }
   if (!end) return;
@@ -179,7 +192,7 @@ function querySpans(text: string) {
 }
 
 // A list, object or value found in text that need not be valid JSON. Reading continues at next.
-type Loose = { start: number; end: number; next: number; closed: boolean; value?: unknown; fields?: Array<[name: string, child: Loose]> };
+type Loose = { start: number; end: number; next: number; closed: boolean; value?: unknown; fields?: Array<[name: string, child: Loose, key?: Loose]> };
 
 const looseString = /"[^"\\]*(?:\\[^][^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\[^][^'\\]*)*(?:'|\\?$)/y;
 const looseName = /(?:\[REDACTED\]|[^\s"'{}[\],;:=])(?:\[REDACTED\]|[^\s"{}[\],;:=])*/y;
@@ -195,9 +208,11 @@ function readLoose(text: string, start: number, bare: RegExp, depth: number): Lo
   if ((text[start] === '{' || text[start] === '[') && !text.startsWith(marker, start)) return readContainer(text, start, depth);
   const quoted = matchAt(looseString, text, start);
   if (quoted) {
-    const closed = quoted.length > 1 && quoted.endsWith(quoted[0]);
+    const ended = quoted.length > 1 && quoted.endsWith(quoted[0]);
     const next = start + quoted.length;
-    return { start: start + 1, end: closed ? next - 1 : next, next, closed, value: quoted.slice(1, closed ? -1 : undefined) };
+    // Text right after the closing quote means that the quote belonged to something inside the string.
+    const closed = ended && /^[\s,;:=}\]]?$/.test(text.charAt(next));
+    return { start: start + 1, end: ended ? next - 1 : next, next, closed, value: quoted.slice(1, ended ? -1 : undefined) };
   }
   const raw = matchAt(bare, text, start)?.trimEnd();
   if (!raw) return;
@@ -209,12 +224,13 @@ function readContainer(text: string, start: number, depth = 1): Loose {
   // The shared scrubber has the same limit.
   if (depth > 63) throw new Error('Artifact too deep.');
   const fields: Loose['fields'] = [];
-  let at = start + 1;
+  let at = start + 1, closed = true;
   while (at < text.length) {
-    if (text[at] === '}' || text[at] === ']') return { start, end: at + 1, next: at + 1, closed: true, fields };
+    if (text[at] === '}' || text[at] === ']') return { start, end: at + 1, next: at + 1, closed, fields };
     const item = /[\s,;]/.test(text[at]) ? undefined : readLoose(text, at, looseName, depth + 1);
     at = item?.next ?? at + 1;
     if (!item) continue;
+    closed &&= item.closed;
     const separator = item.fields ? undefined : matchAt(looseSeparator, text, at);
     if (!separator) {
       fields.push([String(fields.length), item]);
@@ -223,7 +239,8 @@ function readContainer(text: string, start: number, depth = 1): Loose {
     at += separator.length;
     const child = readLoose(text, at, looseValue, depth + 1);
     if (!child) continue;
-    fields.push([decoded(String(item.value)), child]);
+    closed &&= child.closed;
+    fields.push([decoded(String(item.value)), child, item]);
     at = child.next;
   }
   return { start, end: at, next: at, closed: false, fields };
@@ -239,6 +256,16 @@ function toValue({ value, fields }: Loose): unknown {
 // Apply the rules for whole fields to JSON inside other text, such as Result: {"name":"apiKey","value":"..."}.
 function embeddedSpans(text: string): Span[] {
   const spans: Span[] = [];
+  const scanned = new Set<number>();
+  // A string can hold JSON of its own, with or without escapes. Its text is always shorter than the
+  // text around it, and is read once however often that text is, so this ends quickly.
+  function scanString({ start, value }: Loose) {
+    if (typeof value !== 'string' || scanned.has(start)) return;
+    scanned.add(start);
+    const inner = decodeWith(decoders[0], value);
+    const found = inner ? toOriginal(embeddedSpans(inner.text), inner) : embeddedSpans(value);
+    for (const [from, to] of found) spans.push([start + from, start + to]);
+  }
   function visit(node: Loose, shared: unknown, hidden: boolean) {
     const { start, end, value, fields } = node;
     if (shared === marker || (hidden && (typeof value === 'string' || typeof value === 'number'))) {
@@ -246,18 +273,18 @@ function embeddedSpans(text: string): Span[] {
       return;
     }
     if (!fields) {
-      // A string can hold JSON of its own.
-      const inner = typeof value === 'string' && decodeWith(decoders[0], value);
-      if (inner) spans.push(...toOriginal(embeddedSpans(inner.text), inner).map(([from, to]): Span => [start + from, start + to]));
+      scanString(node);
       return;
     }
     const pair = namesPrivateValue(fields.map(([name, child]) => [name, child.value]));
-    for (const [name, child] of fields)
+    for (const [name, child, key] of fields) {
+      if (key) scanString(key);
       visit(child, shared?.[scrubText(name, emptyReport())],
         hidden || privateField(name, typeof child.value === 'number') || (pair && pairValue.test(name)));
+    }
   }
-  // An unclosed bracket or quote can swallow later JSON, so look again right after it. The limit
-  // keeps text with many of them fast.
+  // An unclosed bracket or misplaced quote can swallow later JSON, so look again right after it.
+  // The limit keeps text with many of them fast.
   let retries = 64;
   const open = /\{|\[(?!REDACTED\])/g;
   for (let match; (match = open.exec(text)); ) {

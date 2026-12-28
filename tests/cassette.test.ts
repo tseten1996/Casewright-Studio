@@ -302,6 +302,83 @@ test('keeps a credential name tied to its value in JSON inside prose', async () 
   }
 });
 
+test('applies the query parameter policy behind any spelling of an HTML character reference', async () => {
+  const base = 'https://example.org/search?page=2';
+  const separators = [
+    '&#x0026;', '&#x00026;', '&#X26;', '&#0038;', '&#000038;', '&#38;', `&#${'0'.repeat(500)}38;`, `&#x${'0'.repeat(500)}26;`,
+    // HTML also reads these references without the semicolon.
+    '&#x0026', '&#0038', '&#38', '&amp', '&AMP;',
+  ];
+  const urls = [
+    ...separators.map(separator => `${base}${separator}key=qwertyuiop`),
+    `${base}&#x0026;key&#x003d;qwertyuiop`,
+    `${base}&#0038;k&#x00065;y&#0061;qwertyuiop`,
+    `${base}&#x0026;k&#0037;65y=qwertyuiop`,
+    `${base}&amp;#x0026;key=qwertyuiop`,
+    `${base}&k&percnt;65y&equals;qwertyuiop`,
+  ];
+  for (const url of urls) {
+    const text = `<a href="${url}">Open</a>`;
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ url, content: [{ type: 'text', text }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, ['ke']);
+  }
+  await assertScrubbedAndRejected('Result: &#x007b;&#0034;name&#0034;:&#0034;apiKey&#0034;,&#0034;value&#0034;:&#0034;qwertyuiop&#0034;}', /qwertyu/);
+  await assertScrubbedAndRejected('Result: &lcub;&quot;name&quot;&colon;&quot;apiKey&quot;&comma;&quot;value&quot;&colon;&quot;qwertyuiop&quot;&rcub;', /qwertyu/);
+
+  // Characters of any width, and numbers that are not characters, keep the value in its place.
+  for (const other of ['&#x1F600;', '&#128512;', '&#0;', '&#xD800;', '&#x110000;', `&#${'9'.repeat(500)};`, '&#x20AC']) {
+    const recorder = recordCassette();
+    await recorder.call('tool', 'read', {}, async () => `${other} ${base}&#x0026;key=qwertyuiop&#0038;sort=name ${other}`);
+    assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+      `${other} ${base}&#x0026;key=[REDACTED]&#0038;sort=name ${other}`);
+  }
+});
+
+test('keeps a credential name tied to its value in JSON inside quoted strings', async () => {
+  const double = '{"name":"apiKey","value":"qwertyuiop"}';
+  const single = "{'name':'apiKey','value':'qwertyuiop'}";
+  const texts = [
+    `Result: ['${double}']`,
+    `Result: {"note":"${single}"}`,
+    `Result: ["${single}"]`,
+    `Result: {'note':'${double}'}`,
+    `Result: [1, ['ok', {"items":['first', 'Saw ${double} here']}]]`,
+    `Result: {"note":"[{'headers':[${single}]}]"}`,
+    `Result: ['{"value":"qwertyuiop","key":"x-api-key"}']`,
+    `Result: ['{"credentials":{"user":"qwertyuiop"}}']`,
+    `Result: ['${double}'`,
+    `Result: ['${double}`,
+    // The quoted text is a name.
+    `Result: {"${single}":1}`,
+    // Each level is quoted inside the one before it.
+    `Result: ['${JSON.stringify({ note: double })}']`,
+    `Result: ['${JSON.stringify({ note: JSON.stringify([single]) })}']`,
+    `Result: {"note":"['{\\"name\\":\\"apiKey\\",\\"value\\":\\"qwertyuiop\\"}']"}`,
+    // The inner quotes are not escaped, so they end the outer string early.
+    `Result: {"note":"${double}"}`,
+    `Result: ['${single}']`,
+    `Result: ['''${double}''']`,
+  ];
+  for (const text of texts) {
+    for (const secrets of [[], ['api'], ['Key']]) {
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, secrets);
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text: JSON.stringify({ text }) }] }, /qwertyu/, secrets);
+    }
+  }
+
+  // This is how the leak looked on disk.
+  const entries = [{ kind: 'tool', name: 'read', request: {}, response: `Result: ['{"name":"[REDACTED]Key","value":"qwertyuiop"}']` }];
+  for (const secrets of [[], ['api']])
+    assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries }, { secrets }), /unscrubbed data/);
+
+  const recorder = recordCassette({ secrets: ['api'] });
+  await recorder.call('tool', 'read', {}, async () => `Result: ['${double}', '{"name":"color","value":"blue"}', "it's [ok]"]`);
+  assert.equal(await replayCassette(recorder.cassette(), { secrets: ['api'] }).call('tool', 'read', {}, offline),
+    `Result: ['{"name":"[REDACTED]Key","value":"[REDACTED]"}', '{"name":"color","value":"blue"}', "it's [ok]"]`);
+});
+
 test('keeps ordinary JSON and encoded URLs inside prose unchanged', async () => {
   const texts = [
     'Result: {"name":"color","value":"blue","usage":{"totalTokens":12}} [1] {id}',
