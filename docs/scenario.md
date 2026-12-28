@@ -92,7 +92,7 @@ The baseline holds the earlier version of each scenario and its assertions, the 
 
 **Cassette mode:** agent scenarios only replay their cassettes and make no network calls. Tokens and cost come from the recorded turns, so record again after changing a prompt or model. A cassette is not covered by the approval. Review it like any other recording. Latency is the time that the gate took to replay it, not the time that the model took.
 
-**Browser scenarios:** pass `--app-origin http://127.0.0.1:PORT` to allow them to run on an application that you have already started. That option is the confirmation for a local run. A `/demo` plan needs Studio at that address. Browser scenarios use no tokens, and their latency is the real duration.
+**Browser scenarios:** pass `--app-origin http://127.0.0.1:PORT` to allow them to run on an application that you have already started. That option is the confirmation for a local run. Plans need an absolute URL on that origin, and requests to other origins are blocked. A relative `/demo` plan is refused. Browser scenarios use no tokens, and their latency is the real duration.
 
 Pass `--proof-dir DIR` to save the scrubbed evidence of each run as a Proof Pack under `DIR/proof`. It keeps the ten latest packs.
 

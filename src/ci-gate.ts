@@ -11,7 +11,7 @@ import { evaluateAssertions, validateAssertions } from './assertions.js';
 import { replayCassette } from './cassette.js';
 import { localOrigin } from './local-runner.js';
 import { proofStore } from './proof-store.js';
-import { scenarioDigest } from './scenario.js';
+import { scenarioDigest, toPlan } from './scenario.js';
 import {
   agentRunner, ApprovalRequiredError, browserRunner, RunnerRegistry, runScenario, type ScenarioRunResult,
   StaleApprovalError,
@@ -115,9 +115,12 @@ function runnersFor({ spec, cassette }: SuiteEntry, approvedSpecDigest: string |
     if (cassette === undefined) throw new Error('Add a recorded cassette for this agent scenario.');
     return { session: replayCassette(cassette) };
   } }));
-  registry.register(appOrigin ? browserRunner({ demoOrigin: appOrigin, appOrigin }) : {
-    kind: 'browser', run: async () => { throw new Error('Pass --app-origin to run browser scenarios on a local application.'); },
-  });
+  registry.register({ kind: 'browser', async run(scenario, context) {
+    if (!appOrigin) throw new Error('Pass --app-origin to run browser scenarios on a local application.');
+    // The demo worker does not block requests to other origins, as the local runner does.
+    if (toPlan(scenario).url === '/demo') throw new Error('Use an absolute URL on the --app-origin application instead of /demo.');
+    return browserRunner({ demoOrigin: '', appOrigin }).run(scenario, context);
+  } });
   return registry;
 }
 
@@ -193,7 +196,9 @@ async function checkScenario(
   return { report, findings };
 }
 
-export async function runCiGate(config: CiGateConfig): Promise<CiGateReport> {
+export async function runCiGate(input: CiGateConfig): Promise<CiGateReport> {
+  // Copy the input before the first await, so later changes by the caller cannot replace what was approved.
+  const config = { ...input, suite: structuredClone(input.suite), baseline: structuredClone(input.baseline) };
   const suite = parse(suiteSchema, config.suite, 'CI suite');
   const baseline = parse(baselineSchema, config.baseline, 'CI baseline');
   if (config.appOrigin !== undefined && !localOrigin(config.appOrigin))

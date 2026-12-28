@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -196,6 +197,42 @@ test('an approved browser scenario runs on the configured application', async t 
   assert.deepEqual(report.findings, []);
   assert.equal(report.totals.tokens, 0);
   assert.ok(report.totals.latencyMs > 0);
+});
+
+test('a relative demo plan is refused before it can contact any origin', async t => {
+  const requests = { app: 0, other: 0 };
+  const listen = async (name: keyof typeof requests, body: () => string) => {
+    const server = createServer((_, response) => {
+      requests[name]++;
+      response.setHeader('content-type', 'text/html').end(body());
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => server.close());
+    return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  };
+  const other = await listen('other', () => '');
+  const appOrigin = await listen('app', () => `<h1>Ready</h1><img src="${other}/pixel">`);
+  const browser = { id: 'demo', scenario: fromPlan({
+    title: 'Demo', url: '/demo', steps: [{ action: 'visible', locator: { by: 'role', role: 'heading', name: 'Ready' } }],
+  }) };
+  const report = await runCiGate({
+    suite: { ...suite, scenarios: [browser] }, appOrigin,
+    baseline: { ...baseline, scenarios: [{ ...browser, approval: approvalDigests(browser), metrics: approved.metrics }] },
+  });
+  assert.deepEqual(requests, { app: 0, other: 0 });
+  assert.deepEqual(rules(report), ['failed-scenario']);
+  assert.match(report.findings[0].message, /absolute URL/);
+});
+
+test('changing the input during a run cannot change what is checked', async () => {
+  const strict = { ...entry, assertions: [{ check: 'equals', path: '/graph/toolCalls/0/output/status', value: 'lost' }] };
+  const input = structuredClone({
+    suite: suiteWith(strict), baseline: baselineWith({ assertions: strict.assertions, approval: approvalDigests(strict) }),
+  });
+  const run = runCiGate(input);
+  input.suite.scenarios[0].assertions.length = 0;
+  input.baseline.budgets.tokens = 0;
+  assert.deepEqual((await run).findings.map(({ message }) => message), ['Assertion failed: equals /graph/toolCalls/0/output/status']);
 });
 
 test('malformed and duplicate input is refused without quoting it', async () => {
