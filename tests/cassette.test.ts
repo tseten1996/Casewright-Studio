@@ -379,6 +379,185 @@ test('keeps a credential name tied to its value in JSON inside quoted strings', 
     `Result: ['{"name":"[REDACTED]Key","value":"[REDACTED]"}', '{"name":"color","value":"blue"}', "it's [ok]"]`);
 });
 
+async function assertUnchanged(response: unknown) {
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => response);
+  assert.deepEqual(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline), response);
+}
+
+test('ignores the tabs and line breaks that URL parsing removes', async () => {
+  const base = 'https://example.org/search?page=2';
+  const breaks = ['&#9;', '&#10;', '&#13;', '&Tab;', '&NewLine;', '&#x9;', '&#xA;', '&#x0000d;', '&#0009;', '&#9', '&amp;#9;', '\t', '\n', '\r\n'];
+  const urls = breaks.flatMap(gap => [
+    `${base}&k${gap}ey=qwertyuiop`,
+    `${base}&${gap}key${gap}=${gap}qwertyuiop`,
+    `${base}&key=ab${gap}qwertyuiop`,
+    `https://demo:ab${gap}qwertyuiop@localhost:8443/status`,
+  ]);
+  for (const url of urls) {
+    const text = `<a href="${url}">Open</a>`;
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    for (const secrets of [[], ['ke']]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/, secrets);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Result: ${JSON.stringify({ url })}` }] }, /qwertyu/);
+  }
+  await assertScrubbedAndRejected(`Open ${base}&k\ney=qwertyuiop now`, /qwertyu/);
+  await assertScrubbedAndRejected(`Open ${base}&k&#9;ey=qwertyuiop now`, /qwertyu/);
+  await assertScrubbedAndRejected('Mail jane@exam&#10;ple.org now', /jane|ple\.org/);
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => `Open ${base}&k&#9;ey=qwertyuiop&sort=name\nThen ${base}&key=qwertyuiop\nand stop`);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    `Open ${base}&k&#9;ey=[REDACTED]&sort=name\nThen ${base}&key=[REDACTED]\nand stop`);
+});
+
+test('applies one credential name policy to fields, pairs, prose and URLs', async () => {
+  for (const name of ['accessKey', 'access_key', 'access-key', 'AccessKey', 'awsAccessKey', 'privateKey', 'apiKey', 'passphrase']) {
+    const pair = JSON.stringify({ name, value: 'qwertyuiop' });
+    const responses = [
+      { [name]: 'qwertyuiop' }, { [name]: { nested: ['qwertyuiop'] } }, { name, value: 'qwertyuiop' },
+      ...[
+        JSON.stringify({ [name]: 'qwertyuiop' }), `Result: {"${name}":"qwertyuiop"}`, `Result: {"${name}":{"nested":["qwertyuiop"]}}`,
+        `Result: {\\"${name}\\":\\"qwertyuiop\\"}`, `Set "${name}": "qwertyuiop"`, `Set ${name}=qwertyuiop`, `/search?${name}=qwertyuiop`,
+        `Result: ${pair}`, `Result: ['${pair}']`, `Result: ${JSON.stringify({ note: pair })}`, `Result: {"note":"${pair}"}`,
+      ].map(text => ({ content: [{ type: 'text', text }] })),
+    ];
+    for (const response of responses)
+      for (const secrets of [[], ['api'], ['access'], ['Key']]) await assertScrubbedAndRejected(response, /qwertyu/, secrets);
+  }
+});
+
+test('recognizes name and value pairs whose own field names are encoded', async () => {
+  const pairs = [
+    { name: 'accessKey', 'v%61lue': 'qwertyuiop' }, { 'n&#x61;me': 'accessK&#101;y', 'v&#x61;lue': 'qwertyuiop' },
+    { 'na\u0000me': 'accessKey', 'val\nue': 'qwertyuiop' },
+  ];
+  for (const pair of pairs) {
+    const text = JSON.stringify(pair);
+    for (const response of [pair, text, `Result: ${text}`, JSON.stringify({ note: text }), `Result: ${JSON.stringify({ note: text })}`])
+      for (const secrets of [[], ['access']]) await assertScrubbedAndRejected({ content: [{ type: 'text', text: response }] }, /qwertyu/, secrets);
+  }
+});
+
+test('scrubs credentials in the user part of a URL', async () => {
+  const urls = [
+    'https://demo:qwertyuiop@localhost:8443/status',
+    'https://demo:qwertyuiop@127.0.0.1/status',
+    'https://demo:qwertyuiop@[::1]:8443/status',
+    'https://demo:qwertyuiop@example.org',
+    'postgres://demo:qwertyuiop@db/app',
+    '//demo:qwertyuiop@localhost/status',
+    // Tokens are often sent as the user name.
+    'https://qwertyuiop@localhost/status',
+    'https://qwertyuiop:x-oauth-basic@localhost/status',
+    'https://demo:ab@qwertyuiop@localhost/status',
+    "https://demo:ab'qwertyuiop@localhost/status",
+    // Browsers accept any number of slashes, in either direction.
+    'https:demo:qwertyuiop@localhost/status',
+    'https:\\\\demo:qwertyuiop@localhost/status',
+    'https:\\/\\/demo:qwertyuiop@localhost\\/status',
+    'https://demo%3Aqwertyuiop%40localhost/status',
+    'https://demo:ab%2Fqwertyuiop@localhost/status',
+    'https%3A%2F%2Fdemo%3Aqwertyuiop%40localhost%2Fstatus',
+    'https&colon;&sol;&sol;demo&#58;qwertyuiop&commat;localhost/status',
+    'https://demo:ab&#9;qwertyuiop@localhost/status',
+    'ht&Tab;tps:/&NewLine;/demo:qwertyuiop@localhost/status',
+  ];
+  for (const url of urls) {
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Open ${url} now` }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Result: ${JSON.stringify({ url })}` }] }, /qwertyu/, ['demo']);
+  }
+  // A whole string can hold characters that would end a URL in prose.
+  for (const url of ['https://demo:ab qwertyuiop@localhost/', 'https://demo:ab"qwertyuiop@localhost/', 'https://demo:ab<qwertyuiop@localhost/'])
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => `Open ${urls[0]} now`);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline), 'Open https://[REDACTED]@localhost:8443/status now');
+});
+
+test('scrubs personal data written with HTML character references', async () => {
+  const ats = ['&commat;', '&#64;', '&#x40;', '&#X0040;', '&#00064', '&amp;commat;', '%40', '\\u0040'];
+  const dots = ['&period;', '&#46;', '&#x2e;', '&#x002E;', '&amp;period;'];
+  const emails = [
+    ...ats.map(at => `jane${at}example.org`), ...dots.map(dot => `jane@example${dot}org`),
+    'jane&period;doe&commat;example&period;org', '&#106;ane&commat;example&period;org', 'jane&commat;ex&shy;ample.org', 'jane@ex\u200bample.org',
+  ];
+  for (const email of emails) {
+    await assertScrubbedAndRejected({ email: { value: email } }, /jane|ample/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Mail ${email} now` }] }, /jane|ample/);
+  }
+  await assertScrubbedAndRejected('SSN 123&#45;45&#x2d;6789', /6789/);
+});
+
+test('removes a URL or credential whose encoding cannot be read', async () => {
+  const urls = [
+    'https://example.org/search?page=2&p&unknown;ssword=qwertyuiop',
+    'https://example.org/search?page=2&k&#xzz;ey=qwertyuiop',
+    'https://example.org/search?page=2&k&#;ey=qwertyuiop',
+    'https://example.org/search?page=2&k&#0;ey=qwertyuiop',
+    'https://example.org/search?page=2&k\u0000ey=qwertyuiop',
+    'https://example.org/search?page=2&p\u0007ssword=qwertyuiop',
+    'https://example.org/search?page=2&p%00ssword=qwertyuiop',
+    'https://example.org/search?q=a%20b&p%1Fssword=qwertyuiop',
+    'https://example.org/search?page=2&k%zzey=qwertyuiop',
+    '/search?page=2&p&constructor;ssword=qwertyuiop',
+  ];
+  for (const url of urls) {
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `<a href="${url}">Open</a>` }] }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Open ${url} now` }] }, /qwertyu/, ['7']);
+  }
+  const texts = [
+    'Set pass&unknown;word=qwertyuiop', 'Set api\u0000Key: qwertyuiop', 'Set password=ab&unknown;qwertyuiop',
+    'Set pass\u001b[1mword\u001b[0m=qwertyuiop', 'Result: {"access&unknown;Key":"qwertyuiop"}', 'Mail qwertyuiop&unknown;@example.org',
+  ];
+  for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  await assertScrubbedAndRejected({ 'access\u0000Key': 'qwertyuiop' }, /qwertyu/);
+
+  // Encoded too many times to read at all.
+  const deep = `https://example.org/?k%${'25'.repeat(40)}65y=qwertyuiop`;
+  const message = 'Cassette text is encoded too many times to scrub.';
+  await assert.rejects(recordCassette().call('tool', 'read', {}, async () => deep), { message });
+  const entries = [{ kind: 'tool', name: 'read', request: {}, response: deep }];
+  assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries }), { message });
+});
+
+test('keeps ordinary text, URLs and character references unchanged', async () => {
+  const texts = [
+    'Fish &amp; chips&nbsp;&mdash; caf&eacute; &copy; 2026, &alpha;=0.05, AT&T; 100% done',
+    'Ready?\nkey=blue\tnext\r\nstatus: ok',
+    'One\u0000two\u0007three, \u{1F468}\u200d\u{1F469}\u200d\u{1F467}',
+    'https://example.org/a\nhttps://example.org/b?page=2\nhttps://localhost:8443/c',
+    'Open https://example.org/a?page=2&copy=1&#top, https://example.org/caf%C3%A9?q=100%25&sort=name or http://localhost:3000/@demo/react@18.3.1',
+    '<p>See <a href="https://example.org/?a=1&amp;b=2">caf&eacute;&nbsp;&rarr;</a>&nbsp;https://example.org/b&nbsp;&hellip;</p>',
+    '\u001b[32mhttps://localhost:3000/\u001b[0m ready',
+    'Ready at http://localhost:4387\nzod@4 installed',
+    'http://localhost:4387 runs zod@4',
+    'Use npm:react@18.3.1 and C:\\build\\file.txt',
+    '{"public":{"name":"color","value":"blue"},"url":"https://example.org/?page=2"}',
+  ];
+  for (const text of texts) await assertUnchanged({ url: text, content: [{ type: 'text', text }] });
+});
+
+test('scrubs long hostile text in reasonable time', async () => {
+  const size = 50_000;
+  const texts = [
+    '&#' + '0'.repeat(size) + '9;', '&'.repeat(size), '?'.repeat(size), '&#'.repeat(size), '&unknown;'.repeat(5_000), 'https:'.repeat(size / 5),
+    '://'.repeat(size / 3), '/'.repeat(size), '&\n'.repeat(size / 2), '"\n'.repeat(size / 2), '%'.repeat(size), '\u0000'.repeat(size),
+    'a@'.repeat(size / 2), '\u001b['.repeat(size / 2), '{"a":"b"}'.repeat(2_000), `{"a":'"`.repeat(2_000),
+  ];
+  for (const text of texts) {
+    const started = performance.now();
+    try {
+      await recordCassette().call('tool', 'read', {}, async () => 'https://example.org/?page=2&' + text);
+    } catch (error) {
+      assert.match(error.message, /too deep|too many times/);
+    }
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 5_000, `${JSON.stringify(text.slice(0, 12))} took ${Math.round(elapsed)} ms`);
+  }
+});
+
 test('keeps ordinary JSON and encoded URLs inside prose unchanged', async () => {
   const texts = [
     'Result: {"name":"color","value":"blue","usage":{"totalTokens":12}} [1] {id}',

@@ -42,6 +42,10 @@ const basic = /\bBasic[ \t]+[\w.+/~=-]+/gi;
 // A query parameter in a URL. Escaped separators are found once the text around them is decoded.
 const query = /[?&]([^\s?&#="<>]+)=/g;
 const queryValue = /[^\s&#"<>]+/y;
+// The part of a URL before its path. Browsers accept any slashes, or none, after the schemes named here.
+const authority = /(?:\b(?:https?|wss?|ftp):[\\/]*|[\\/]{2,})((?:[^\s\\/?#"'<>]|'(?![,;:)\]}]))*)/gi;
+// A string that starts as a URL may hold spaces and quotes in its password. A host and port is not a password.
+const leadingUser = /^\s*[a-z][a-z\d+.-]*:[\\/]{2,}(?=([^\s\\/?#"'<>:]*:(?!\d*[\s"'<>])[^\\/?#]*)@)/i;
 // A name with an optional closing quote, then a separator that may be percent-encoded.
 const label = /(?<![\w.-])([\w.-]+)(\\*["'])?(?:\s*[:=]\s*|%3[AD])/gi;
 // A quoted, escaped or bare value. JSON null, booleans, containers and a whole marker do not match.
@@ -56,10 +60,27 @@ type Span = [start: number, end: number];
 // Decoded text. The character at index i starts at starts[i] in the text it was decoded from.
 type Decoded = { text: string; starts: Uint32Array };
 
-const entities: Record<string, string> = {
-  amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', equals: '=', quest: '?', colon: ':', comma: ',', percnt: '%', bsol: '\\',
-  lowbar: '_', lcub: '{', lbrace: '{', rcub: '}', rbrace: '}', lsqb: '[', lbrack: '[', rsqb: ']', rbrack: ']',
-};
+// Every HTML name for ASCII text, then every name for Latin-1 and a few common symbols, so that
+// ordinary writing next to a URL can be read. Any other name counts as unreadable.
+const entities = new Map(Object.entries({
+  tab: '\t', newline: '\n', excl: '!', quot: '"', num: '#', dollar: '$', percnt: '%', amp: '&', apos: "'", lpar: '(', rpar: ')',
+  ast: '*', midast: '*', plus: '+', comma: ',', period: '.', sol: '/', colon: ':', semi: ';', lt: '<', equals: '=', gt: '>',
+  quest: '?', commat: '@', lsqb: '[', lbrack: '[', bsol: '\\', rsqb: ']', rbrack: ']', hat: '^', lowbar: '_', underbar: '_',
+  grave: '`', diacriticalgrave: '`', lcub: '{', lbrace: '{', verbar: '|', vert: '|', verticalline: '|', rcub: '}', rbrace: '}',
+  fjlig: 'fj', ensp: ' ', emsp: ' ', thinsp: ' ', ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
+  bull: '•', hellip: '…', euro: '€', trade: '™', larr: '←', rarr: '→', zwnj: '\u200c', zwj: '\u200d', zerowidthspace: '\u200b',
+}));
+for (const [i, name] of (`nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3
+  acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil
+  Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc
+  Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml
+  eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml`).split(/\s+/).entries())
+  entities.set(name, String.fromCharCode(160 + i));
+
+function entity(name: string) {
+  return entities.get(name) ?? entities.get(name.toLowerCase());
+}
+
 const controls: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
 
 // HTML allows any number of leading zeros and replaces numbers that are not characters.
@@ -67,18 +88,28 @@ function codePoint(code: number) {
   return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
 }
 
-// Named references cover only ASCII, because credential names and separators use nothing else.
+type Decoder = [pattern: RegExp, decode: (match: RegExpMatchArray) => string];
+const backslashes: Decoder = [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, unicode, hex, char]) =>
+  char ? controls[char] ?? char : String.fromCharCode(parseInt(unicode ?? hex, 16))];
+// What is left once every known encoding is undone: a named or numeric reference that means nothing,
+// a control character, or the replacement for a character that does not exist.
+const unreadable = /&([a-z][a-z\d]{1,31});|&#(?!\d+;|x[\da-f]+;)\w{0,32};|\x1b(?!\[[\d;]*m)|[\0-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f\ufffd]/gi;
+const encodedControl = /%(?:0[0-8bcef]|1[\da-f]|7f)/i;
+const brokenPercent = /%(?![\da-f]{2})/i;
 // Numbers and the oldest names also count without the semicolon, as they do in HTML.
-const decoders: Array<[pattern: RegExp, decode: (match: RegExpMatchArray) => string]> = [
-  [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, unicode, hex, char]) =>
-    char ? controls[char] ?? char : String.fromCharCode(parseInt(unicode ?? hex, 16))],
-  [new RegExp(`&(?:#(\\d+);?|#x([\\da-f]+);?|(${Object.keys(entities).join('|')});|(amp|quot|lt|gt))`, 'gi'),
+const decoders: Decoder[] = [
+  // Terminal colors and invisible characters, which a reader does not see and host names ignore.
+  [/\x1b\[[\d;]*m|\p{Cf}/gu, () => ''],
+  backslashes,
+  [new RegExp(`&(?:#(\\d+);?|#x([\\da-f]+);?|(${[...entities.keys()].join('|')});|(amp|quot|lt|gt))`, 'gi'),
     ([, decimal, hex, name, legacy]) =>
-      name || legacy ? entities[(name ?? legacy).toLowerCase()] : codePoint(decimal ? Number(decimal) : parseInt(hex, 16))],
+      name || legacy ? entity(name ?? legacy) : codePoint(decimal ? Number(decimal) : parseInt(hex, 16))],
   [/%([0-7][\da-f])/gi, ([, hex]) => String.fromCharCode(parseInt(hex, 16))],
+  // Last, so a name or value is also checked without anything unreadable inside it.
+  [unreadable, () => ''],
 ];
 
-function decodeWith([pattern, decode]: typeof decoders[number], text: string): Decoded | undefined {
+function decodeWith([pattern, decode]: Decoder, text: string): Decoded | undefined {
   let output = '', end = 0;
   const starts = new Uint32Array(text.length + 1);
   function copy(to: number) {
@@ -120,13 +151,41 @@ function toOriginal(spans: Span[], { starts }: Decoded) {
   return spans.map(([start, end]): Span => [starts[start], starts[end]]);
 }
 
+// URL parsing drops tabs and line breaks, but in prose they also end a URL. Drop each encoded one,
+// and a plain one only where the text around it shows that the URL goes on.
+function joinLines({ text, starts }: Decoded, original: string): Decoded | undefined {
+  if (!/[\t\r\n]/.test(text)) return;
+  const joined = new Uint8Array(text.length);
+  for (const { 0: chunk, index } of text.matchAll(/[^ "'<>]+/g)) {
+    if (!/[\t\r\n]/.test(chunk)) continue;
+    const end = index + chunk.length;
+    // A URL that fills a string or a quoted attribute.
+    if (text[end] !== ' ' && text[index - 1] === text[end] && /^\s*(?:[a-z][a-z\d+.-]*:|[\\/?])/i.test(chunk)) joined.fill(1, index, end);
+    // A parameter name, or a user part that is not a host and port. A question that ends a sentence is not a URL.
+    const first = chunk.search(/[\\/:&]/);
+    for (const part of chunk.matchAll(/[?&][^?&#=]*=|:[\\/]{2,}[^\\/?#:]*:(?!\d*[\t\r\n])[^\\/?#]*@/g))
+      if (first >= 0 && first <= part.index) joined.fill(1, index + part.index, index + part.index + part[0].length);
+  }
+  // Another address on the next line is a list.
+  for (const { 0: gap, index } of text.matchAll(/[\t\r\n]+(?=[a-z][a-z\d+.-]{0,20}:[\\/]{2})/gi))
+    joined.fill(0, index, index + gap.length);
+  const view = decodeWith([/[\t\r\n]/g, ({ 0: gap, index }) =>
+    joined[index] || /[&%]/.test(original[starts[index]]) ? '' : gap], text);
+  return view && { text: view.text, starts: view.starts.map(at => starts[at]) };
+}
+
 function decoded(text: string) {
   return decodeLayers(text).at(-1)?.text ?? text;
 }
 
+function plainName(name: string) {
+  return decoded(name).replace(/[\t\r\n]/g, '');
+}
+
+// The one policy for names of fields, pairs, labels and query parameters.
 function privateName(name: string) {
-  const plain = decoded(name);
-  return sensitiveSegment(plain) || /^(?:set-cookie|proxy-authorization)$/i.test(plain);
+  const plain = plainName(name);
+  return sensitiveSegment(plain) || credentialName.test(plain) || /^(?:set-cookie|proxy-authorization)$/i.test(plain);
 }
 
 function privateField(name: string, numeric: boolean) {
@@ -136,7 +195,7 @@ function privateField(name: string, numeric: boolean) {
 
 // An imported name may already have a configured secret cut from it, so judge what is left.
 function namesPrivateValue(fields: Array<[string, unknown]>) {
-  return fields.some(([key, value]) => pairName.test(key) && typeof value === 'string' &&
+  return fields.some(([key, value]) => pairName.test(plainName(key)) && typeof value === 'string' &&
     privateName(value.replaceAll(marker, '')));
 }
 
@@ -161,7 +220,7 @@ function labeledSpans(text: string) {
     // Look back a little for names with a space, such as "api key".
     const credential = credentialName.test(text.slice(Math.max(0, match.index - 8), match.index + name.length));
     // Continue right after an ordinary label, because its value can hold another one.
-    if (!sensitiveSegment(name) && (quote || !credential)) continue;
+    if (!privateName(name) && (quote || !credential)) continue;
     const valueStart = labelValue.lastIndex = label.lastIndex;
     const value = labelValue.exec(text)?.[0];
     if (!value) continue;
@@ -182,11 +241,39 @@ function querySpans(text: string) {
   for (let match; (match = query.exec(text)); ) {
     // Continue right after an ordinary parameter, because its value can hold another URL.
     // The last name counts when an encoded address is part of the match, such as "next%3D/a%3Fkey".
-    if (!privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
+    if (!brokenPercent.test(match[1]) && !privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
     const start = queryValue.lastIndex = query.lastIndex;
     if (!queryValue.test(text)) continue;
     query.lastIndex = queryValue.lastIndex;
     spans.push([start, query.lastIndex]);
+  }
+  return spans;
+}
+
+// Either part can hold a token, so remove both. The last @ ends them, as it does in URL parsing.
+function userSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  const leading = leadingUser.exec(text);
+  if (leading) spans.push([leading[0].length, leading[0].length + leading[1].length]);
+  for (const { 0: match, 1: part, index } of text.matchAll(authority)) {
+    const start = index + match.length - part.length;
+    const user = part.slice(0, Math.max(0, part.lastIndexOf('@')));
+    // Without a scheme, two slashes can also be part of a path such as "lib//demo@1".
+    if (user && (user.includes(':') || /:[\\/]*$/.test(text.slice(Math.max(0, start - 8), start)))) spans.push([start, start + user.length]);
+  }
+  return spans;
+}
+
+// Parts of a URL that cannot be read could hide anything, so remove the whole URL.
+function unreadableSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  for (const { 0: chunk, index } of text.matchAll(/[^ \t\r\n\u00a0"'<>]+/g)) {
+    const scheme = chunk.search(/[a-z][a-z\d+.-]{0,20}:[\\/]{2}|\b(?:https?|wss?|ftp):/i);
+    const query = chunk.indexOf('?');
+    if (scheme < 0 && (query < 0 || !chunk.includes('=', query))) continue;
+    const url = chunk.slice(Math.max(0, scheme));
+    if (encodedControl.test(url) || Array.from(url.matchAll(unreadable)).some(([, name]) => !name || !entity(name)))
+      spans.push([index + chunk.length - url.length, index + chunk.length]);
   }
   return spans;
 }
@@ -262,7 +349,7 @@ function embeddedSpans(text: string): Span[] {
   function scanString({ start, value }: Loose) {
     if (typeof value !== 'string' || scanned.has(start)) return;
     scanned.add(start);
-    const inner = decodeWith(decoders[0], value);
+    const inner = decodeWith(backslashes, value);
     const found = inner ? toOriginal(embeddedSpans(inner.text), inner) : embeddedSpans(value);
     for (const [from, to] of found) spans.push([start + from, start + to]);
   }
@@ -280,7 +367,7 @@ function embeddedSpans(text: string): Span[] {
     for (const [name, child, key] of fields) {
       if (key) scanString(key);
       visit(child, shared?.[scrubText(name, emptyReport())],
-        hidden || privateField(name, typeof child.value === 'number') || (pair && pairValue.test(name)));
+        hidden || privateField(name, typeof child.value === 'number') || (pair && pairValue.test(plainName(name))));
     }
   }
   // An unclosed bracket or misplaced quote can swallow later JSON, so look again right after it.
@@ -298,6 +385,7 @@ function embeddedSpans(text: string): Span[] {
 function privateSpans(text: string, secrets: string[]): Span[] {
   return [
     ...secretSpans(text, secrets), ...labeledSpans(text), ...querySpans(text), ...embeddedSpans(text),
+    ...userSpans(text), ...unreadableSpans(text),
     ...matches(text, bearer), ...matches(text, token), ...matches(text, personalData),
     // "Basic" is also an ordinary word, so let the shared scrubber decide.
     ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
@@ -309,10 +397,9 @@ function privateSpans(text: string, secrets: string[]): Span[] {
 // Find everything in the original text before replacing any of it. Replacing one match first could
 // rename a label or split a credential or secret, and leave the rest of it behind.
 function redactFragments(text: string, options: ScrubOptions, report: ScrubReport) {
-  const spans = [
-    ...privateSpans(text, options.secrets),
-    ...decodeLayers(text).flatMap(layer => toOriginal(privateSpans(layer.text, options.secrets), layer)),
-  ].sort((a, b) => a[0] - b[0]);
+  const layers = [{ text, starts: Uint32Array.from({ length: text.length + 1 }, (_, i) => i) }, ...decodeLayers(text)];
+  const spans = layers.flatMap(layer => [layer, joinLines(layer, text)]).filter(Boolean)
+    .flatMap(layer => toOriginal(privateSpans(layer.text, options.secrets), layer)).sort((a, b) => a[0] - b[0]);
   let output = '', end = 0;
   for (const [start, stop] of spans) {
     if (!end || start >= end) output += text.slice(end, start) + marker;
@@ -366,7 +453,7 @@ function redactValue(value: unknown, shared: unknown, options: ScrubOptions, rep
     // Judge the name before configured secrets are cut from it. An imported key may already be cut,
     // such as "[REDACTED]Key", so judge what is left. An email used as a key is not a label.
     const original = redactFragments(key, { secrets: [] }, report).replaceAll(marker, '');
-    const isPrivate = privateField(original, typeof child === 'number') || (pair && pairValue.test(key));
+    const isPrivate = privateField(original, typeof child === 'number') || (pair && pairValue.test(plainName(key)));
     return [name, redactValue(child, shared?.[scrubText(key, emptyReport())], options, report, hidden || isPrivate)];
   }));
 }
