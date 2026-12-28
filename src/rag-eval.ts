@@ -144,13 +144,23 @@ function scoreRetrieval(evidence: RagCase['evidence'], retrieved: Chunk[], k: nu
 const citation = String.raw`\[${chunkId}\](?!\()`;
 const separator = '[ ,;]{0,3}';
 const citationGroup = new RegExp(`((?:${citation}${separator})+)`, 'u');
-const loneCitations = new RegExp(String.raw`\n(?=(?:${citation}${separator})+(?:\n|$))`, 'gu');
+const onlyCitations = String.raw`(?:${citation}${separator})*(?:\n|$)`;
+const loneCitations = new RegExp(String.raw`\n(?=${onlyCitations})`, 'gu');
+// With only citations after it, the number is the answer.
+const listNumber = new RegExp(String.raw`^(\d{1,3})[.)] (?!${onlyCitations})`, 'gmu');
 // A citation right after the full stop belongs to that sentence. A lowercase letter means an abbreviation such as "e.g.".
 const sentenceEnd = new RegExp(String.raw`\n|(?! \p{Ll}| ${citation})(?<=[.!?]["'”’)]{0,3}(?:${separator}${citation})*[,;]?) `, 'u');
 
 function splitSentences(answer: string): string[] {
+  let item = 0;
   return answer.replace(/\s+/g, gap => gap.includes('\n') ? '\n' : ' ')
-    .replace(/^(?:[-*#>]+|\d{1,3}[.)]) /gm, '')
+    .replace(/^[-*#>]+ /gm, '')
+    // A list starts at 1 and counts up. Any other number could be part of the answer.
+    .replace(listNumber, (marker, number) => {
+      if (+number !== 1 && +number !== item + 1) return marker;
+      item = +number;
+      return '';
+    })
     .replace(loneCitations, ' ')
     .split(sentenceEnd).filter(sentence => words(sentence).length);
 }

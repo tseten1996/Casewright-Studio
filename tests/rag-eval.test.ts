@@ -126,7 +126,7 @@ test('splits answers into sentences without losing a citation', () => {
   assert.deepEqual(count('[policy-1]'), [1]);
   assert.deepEqual(count(' ...\n'), []);
   const started = performance.now();
-  for (const hostile of [' ', '[', '.', '[a]', '. [a', '"', '1.\n', '[a] ', '[a],', ', ', '. [a], X ', '-'])
+  for (const hostile of [' ', '[', '.', '[a]', '. [a', '"', '1.\n', '1. [a] ', '1. x\n', '[a] ', '[a],', ', ', '. [a], X ', '-'])
     verifyCitations(hostile.repeat(20_000 / hostile.length), [policy]);
   assert.ok(performance.now() - started < 2000);
 });
@@ -142,6 +142,25 @@ test('keeps an uncited sentence apart from any group of citations before it', as
     assert.deepEqual([scores.citationSupport, scores.uncitedSentences, scores.groundedness, sent[0].length], [0.5, 1, 0.5, 2], group);
   }
   assert.deepEqual(verifyCitations('Refunds take 14 days.\n[a], [b]\nShipping is free.', [a, b]).map(entry => entry.supported), [true, false]);
+});
+
+test('keeps an answer that is only a number', async () => {
+  const run = async (answer: string) => {
+    let sent: string[];
+    const { variants: [{ scores }] } = await evaluateRag({ ...dataset, cases: [refunds] },
+      [{ name: 'base', cases: [{ id: 'refunds', retrieved: [chunk('a', 'refund-policy', 'Refunds take 14 days.', 2)], answer }] }],
+      judging(async ({ input }) => { sent = JSON.parse(input).sentences; return { supported: sent.map(() => true), tokens: 1 }; }));
+    return [scores.citationSupport, sent];
+  };
+  assert.deepEqual(await run('14 [a].'), [1, ['14 [a].']]);
+  assert.deepEqual(await run('14. [a]'), [1, ['14. [a]']]);
+  assert.deepEqual(await run('30. [a]'), [0, ['30. [a]']]);
+  assert.deepEqual(await run('1. [a], [a]'), [0, ['1. [a], [a]']]);
+  assert.deepEqual(await run('14. '), [0, ['14.']]);
+  // Only 1 or the next number in order starts a list item.
+  assert.deepEqual(await run('14. [a] Shipping is free.'), [0.5, ['14. [a]', 'Shipping is free.']]);
+  assert.deepEqual(await run('1. [a] Refunds take 14 days.\n2. Refunds take 30 days [a].\n1) Shipping is free.'),
+    [1 / 3, ['[a] Refunds take 14 days.', 'Refunds take 30 days [a].', 'Shipping is free.']]);
 });
 
 test('tells opposite numbers apart in retrieval, citations and conflicts', async () => {
