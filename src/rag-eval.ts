@@ -34,9 +34,10 @@ const datasetSchema = z.strictObject({
   cases: z.array(caseSchema).min(1).max(1000),
 });
 
+// Has no space or bracket, so an answer can cite it as [id].
+const chunkId = String.raw`[\p{L}\p{N}][\p{L}\p{N}_.:#\/\-]{0,127}`;
 const chunkSchema = z.strictObject({
-  // Has no space or bracket, so an answer can cite it as [id].
-  id: z.string().regex(/^[\p{L}\p{N}][\p{L}\p{N}_.:#/-]{0,127}$/u),
+  id: z.string().regex(new RegExp(`^${chunkId}$`, 'u')),
   source: sourceId, version, text,
 });
 type Chunk = z.infer<typeof chunkSchema>;
@@ -69,6 +70,11 @@ function validateDataset(input: unknown) {
   const sources = new Set(dataset.sources.map(source => source.id));
   if (dataset.cases.some(entry => entry.evidence.some(({ source }) => !sources.has(source))))
     throw new Error('The RAG dataset has evidence from an unknown source.');
+  for (const statements of dataset.cases.flatMap(entry => entry.conflicts)) {
+    const phrases = statements.map(phrase);
+    if (phrases.some((a, i) => phrases.some((b, j) => i !== j && a.includes(b))))
+      throw new Error('A conflicting statement in the RAG dataset contains another one.');
+  }
   return dataset;
 }
 
@@ -102,15 +108,91 @@ function scoreRetrieval(evidence: RagCase['evidence'], retrieved: Chunk[], k: nu
   };
 }
 
-function evaluateCase({ id, evidence }: RagCase, { retrieved }: Answer, k: number) {
-  return { id, ...scoreRetrieval(evidence, retrieved, k) };
+// A Markdown link is not a citation.
+const citation = String.raw`\[${chunkId}\](?!\()`;
+const citationGroup = new RegExp(String.raw`((?:${citation}[ ,;]*)+)`, 'u');
+const loneCitations = new RegExp(String.raw`\n(?=(?:${citation} ?)+(?:\n|$))`, 'gu');
+// A citation right after the full stop belongs to that sentence. A lowercase letter means an abbreviation such as "e.g.".
+const sentenceEnd = new RegExp(String.raw`\n|(?<=[.!?]["'”’)]{0,3}(?: ?${citation}){0,10}) (?!\p{Ll}|${citation})`, 'u');
+
+function splitSentences(answer: string): string[] {
+  return answer.replace(/\s+/g, gap => gap.includes('\n') ? '\n' : ' ')
+    .replace(/^(?:[-*#>]+|\d{1,3}[.)]) /gm, '')
+    .replace(loneCitations, ' ')
+    .split(sentenceEnd).filter(sentence => words(sentence).length);
+}
+
+const isNumber = (word: string) => /^\p{N}/u.test(word);
+// Short words such as "the" appear in any chunk.
+const keyWords = (claim: string) => [...new Set(words(claim).filter(word => word.length > 3 || isNumber(word)))];
+
+function supports(claim: string, sentence: string, chunk: string) {
+  const keys = [keyWords(claim), keyWords(sentence), words(sentence)].find(list => list.length) ?? [];
+  const known = new Set(words(chunk));
+  const found = keys.filter(word => known.has(word));
+  return found.length > 0 && found.length >= keys.length / 2 && keys.every(word => !isNumber(word) || known.has(word));
+}
+
+/** Maps each sentence of the answer to the chunks it cites. This compares words, so it cannot see a changed meaning. */
+export function verifyCitations(answer: string, retrieved: Pick<Chunk, 'id' | 'text'>[]) {
+  const chunks = new Map(retrieved.map(chunk => [chunk.id, chunk.text]));
+  return splitSentences(answer).map(sentence => {
+    // Claims and citation groups alternate. The text after the last group belongs to the last claim.
+    const parts = sentence.split(citationGroup);
+    const claims = parts.filter((_, i) => i % 2 === 0);
+    const rest = claims.pop();
+    const whole = [...claims, rest].join(' ');
+    const citations = claims.flatMap((text, i) => {
+      const claim = i === claims.length - 1 ? `${text} ${rest}` : text;
+      return Array.from(parts[2 * i + 1].matchAll(/\[([^\]]+)\]/g), ([, chunk]) => {
+        if (!chunks.has(chunk)) return { chunk, status: 'broken' as const };
+        return { chunk, status: supports(claim, whole, chunks.get(chunk)) ? 'supported' as const : 'unsupported' as const };
+      });
+    });
+    return { supported: citations.length > 0 && citations.every(({ status }) => status === 'supported'), citations };
+  });
+}
+
+function findConflicts(statements: RagCase['conflicts'], retrieved: Chunk[]) {
+  const texts = retrieved.map(chunk => phrase(chunk.text));
+  const contradictions = statements.flatMap(group => {
+    const found = group.map(phrase).filter(statement => texts.some(content => content.includes(statement)));
+    if (found.length < 2) return [];
+    const chunks = retrieved.filter((_, i) => found.some(statement => texts[i].includes(statement)));
+    return [{ kind: 'statements' as const, chunks: chunks.map(chunk => chunk.id) }];
+  });
+  const mixed = [...Map.groupBy(retrieved, chunk => chunk.source).values()]
+    .filter(chunks => new Set(chunks.map(chunk => chunk.version)).size > 1)
+    .map(chunks => ({ kind: 'versions' as const, chunks: chunks.map(chunk => chunk.id) }));
+  return [...contradictions, ...mixed];
+}
+
+function evaluateCase({ id, evidence, conflicts }: RagCase, { retrieved, answer }: Answer, versions: Map<string, number>, k: number) {
+  const sentences = verifyCitations(answer, retrieved);
+  return {
+    id, ...scoreRetrieval(evidence, retrieved, k),
+    // An empty answer supports nothing, so it scores zero.
+    citationSupport: sentences.length ? mean(sentences.map(sentence => +sentence.supported)) : 0,
+    sentences,
+    // A chunk whose source was removed is stale too.
+    stale: retrieved.filter(chunk => versions.get(chunk.source) !== chunk.version).map(chunk => chunk.id),
+    conflicts: findConflicts(conflicts, retrieved),
+  };
 }
 
 function summarize(cases: ReturnType<typeof evaluateCase>[]) {
+  const sentences = cases.flatMap(entry => entry.sentences);
+  const statuses = sentences.flatMap(sentence => sentence.citations.map(({ status }) => status));
   return {
     precisionAtK: mean(cases.map(entry => entry.precisionAtK)),
     recallAtK: mean(cases.map(entry => entry.recallAtK)),
     mrr: mean(cases.map(entry => entry.reciprocalRank)),
+    citationSupport: mean(cases.map(entry => entry.citationSupport)),
+    unsupportedCitations: statuses.filter(status => status === 'unsupported').length,
+    brokenCitations: statuses.filter(status => status === 'broken').length,
+    uncitedSentences: sentences.filter(({ citations }) => !citations.length).length,
+    staleChunks: cases.flatMap(entry => entry.stale).length,
+    conflicts: cases.flatMap(entry => entry.conflicts).length,
   };
 }
 type Scores = ReturnType<typeof summarize>;
@@ -123,8 +205,9 @@ function compare(baseline: Scores, scores: Scores) {
 export async function evaluateRag(datasetInput: unknown, variantsInput: unknown, options: { k: unknown }) {
   const k = validateK(options.k);
   const dataset = validateDataset(datasetInput);
+  const versions = new Map(dataset.sources.map(source => [source.id, source.version]));
   const results = validateVariants(variantsInput, dataset.cases).map(({ name, answers }) => {
-    const cases = dataset.cases.map((entry, i) => evaluateCase(entry, answers[i], k));
+    const cases = dataset.cases.map((entry, i) => evaluateCase(entry, answers[i], versions, k));
     return { name, scores: summarize(cases), cases };
   });
   return {
