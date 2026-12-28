@@ -36,6 +36,8 @@ const variant = (name: string, refund = [policy, card], answer = 'Refunds take 1
   ],
 });
 
+const judging = (ask: RagJudge['ask'], maxTokens = 100_000) => ({ k: 2, judge: { ask, maxTokens, maxOutputTokens: 100 } });
+
 test('scores precision at k, recall at k and reciprocal rank against the evidence', async () => {
   const { variants: [{ cases, scores }] } = await evaluateRag(dataset, [variant('base', [post, policy, card])], { k: 2 });
   assert.deepEqual([cases[0].precisionAtK, cases[0].recallAtK, cases[0].reciprocalRank], [0.5, 0.5, 0.5]);
@@ -124,9 +126,41 @@ test('splits answers into sentences without losing a citation', () => {
   assert.deepEqual(count('[policy-1]'), [1]);
   assert.deepEqual(count(' ...\n'), []);
   const started = performance.now();
-  for (const hostile of [' ', '[', '.', '[a]', '. [a', '"', '1.\n'])
+  for (const hostile of [' ', '[', '.', '[a]', '. [a', '"', '1.\n', '[a] ', '[a],', ', ', '. [a], X ', '-'])
     verifyCitations(hostile.repeat(20_000 / hostile.length), [policy]);
   assert.ok(performance.now() - started < 2000);
+});
+
+test('keeps an uncited sentence apart from any group of citations before it', async () => {
+  const [a, b] = ['a', 'b'].map(id => chunk(id, 'refund-policy', 'Refunds take 14 days', 2));
+  const many = Array.from({ length: 12 }, () => '[a]').join(' ');
+  for (const group of ['[a] [b]', '[a], [b]', '[a],[b]', '[a]; [b]', '[a][b],', many]) {
+    const sent: string[][] = [];
+    const { variants: [{ scores }] } = await evaluateRag({ ...dataset, cases: [refunds] },
+      [{ name: 'base', cases: [{ id: 'refunds', retrieved: [a, b], answer: `Refunds take 14 days. ${group} Shipping is free.` }] }],
+      judging(async ({ input }) => { sent.push(JSON.parse(input).sentences); return { supported: [true, false], tokens: 1 }; }));
+    assert.deepEqual([scores.citationSupport, scores.uncitedSentences, scores.groundedness, sent[0].length], [0.5, 1, 0.5, 2], group);
+  }
+  assert.deepEqual(verifyCitations('Refunds take 14 days.\n[a], [b]\nShipping is free.', [a, b]).map(entry => entry.supported), [true, false]);
+});
+
+test('tells opposite numbers apart in retrieval, citations and conflicts', async () => {
+  const run = async (stated: string, retrieved: string) => {
+    const statement = `Temperature is ${stated} degrees`;
+    const cold = { ...shipping, evidence: [{ source: 'shipping', quote: statement }], conflicts: [[statement, `Temperature is ${retrieved} degrees`]] };
+    const chunks = [chunk('t1', 'shipping', `Temperature is ${retrieved} degrees`), chunk('t2', 'blog', statement)];
+    const { variants: [{ scores }] } = await evaluateRag({ ...dataset, cases: [cold] },
+      [{ name: 'base', cases: [{ id: 'shipping', retrieved: chunks, answer: `${statement} [t1].` }] }], { k: 1 });
+    return [scores.precisionAtK, scores.recallAtK, scores.mrr, scores.citationSupport, scores.unsupportedCitations, scores.conflicts];
+  };
+  for (const [a, b] of [['-10', '10'], ['10', '-10'], ['\u221210', '10'], ['-$10', '$10'], ['-.5', '.5']])
+    assert.deepEqual(await run(a, b), [0, 0, 0, 0, 1, 1], `${a} and ${b}`);
+  const supported = (answer: string, content: string) => verifyCitations(`${answer} [t].`, [{ id: 't', text: content }])[0].supported;
+  assert.ok(supported('Temperature is -10 degrees', 'Temperature is \u221210 degrees'));
+  assert.ok(supported('The fee is -$10', 'A fee of $-10 applies'));
+  // A hyphen inside a range or a name is not a sign.
+  assert.ok(supported('Refunds take 5 to 10 days', 'Refunds take 5-10 days'));
+  assert.ok(supported('Refunds take 5 to 10 days', 'Refunds take 5\u201310 days'));
 });
 
 test('scores citation support for each variant and counts the problems', async () => {
@@ -165,8 +199,6 @@ test('flags contradictory statements and mixed versions of one source', async ()
   await assert.rejects(evaluateRag({ ...dataset, cases: [{ ...refunds, conflicts: [['take 14 days', 'Refunds take 14 days']] }, shipping] },
     [variant('base')], { k: 1 }), /contains another/);
 });
-
-const judging = (ask: RagJudge['ask'], maxTokens = 100_000) => ({ k: 2, judge: { ask, maxTokens, maxOutputTokens: 100 } });
 
 test('runs offline and leaves groundedness out unless a judge is passed', async t => {
   t.mock.method(globalThis, 'fetch', () => assert.fail('The evaluator must stay offline.'));

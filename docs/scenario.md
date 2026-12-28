@@ -207,13 +207,13 @@ Each variant holds the results of one chunking or prompt setup. It answers every
 
 `evaluateRag(dataset, variants, { k })` returns a report with `scores` and `cases` for each variant. `k` is from 1 through 10. Every variant after the first also has a `change`, which is its scores minus those of the first. Likely secrets are refused in both inputs, so use synthetic text.
 
-- **Relevance:** a chunk is relevant when it comes from the evidence source and contains the quote. Case, spacing and most punctuation do not matter. A quote that chunking splits in two is not found.
+- **Relevance:** a chunk is relevant when it comes from the evidence source and contains the quote. Case, spacing and most punctuation do not matter, but the sign of a number does. A quote that chunking splits in two is not found.
 - **`precisionAtK` and `recallAtK`:** the relevant chunks in the first `k` divided by `k`, and the share of the evidence found there. `mrr` averages 1 divided by the rank of the first relevant chunk in the whole list.
 - **`citationSupport`:** the share of sentences that have a citation and no bad one. An empty answer scores 0.
 - **`stale`:** retrieved chunks whose version is not the current one, or whose source is no longer listed.
 - **`conflicts`:** retrieved chunks that hold two statements from one `conflicts` entry, or different versions of one source.
 
-`verifyCitations(answer, chunks)` maps each sentence to the chunks it cites. A citation is `broken` when that chunk was not retrieved. It is `unsupported` when the chunk lacks a number from the claim or more than half of its longer words. Put each citation right after its claim, before or after the full stop. This check compares words, so it cannot see a missing "not" or a number written another way. Words are split at spaces and punctuation, so it does not suit languages written without spaces.
+`verifyCitations(answer, chunks)` maps each sentence to the chunks it cites. A citation is `broken` when that chunk was not retrieved. It is `unsupported` when the chunk lacks a number from the claim or more than half of its longer words. Put each citation right after its claim, before or after the full stop. Separate several citations with nothing, a space, a comma or a semicolon. This check compares words, so it cannot see a missing "not" or a number written another way. Words are split at spaces and punctuation, so it does not suit languages written without spaces.
 
 ### Groundedness judge
 

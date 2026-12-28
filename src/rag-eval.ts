@@ -3,9 +3,13 @@ import { z } from 'zod';
 import { checkSecrets } from './blueprint.js';
 import { validateK } from './eval.js';
 
-// Letters and digits, with the separators inside a number, so "1.5 days" does not contain "5 days".
+// Keeps the sign and separators of a number, so "-10" is not "10" and "1.5 days" does not contain "5 days".
+// A hyphen after a letter or digit is not a sign, as in "5-10".
+const wordPattern = /(?:(?<![\p{L}\p{M}\p{N}.])(?:-\.?|\.)(?=\p{N}))?[\p{L}\p{M}\p{N}]+(?:[.,:]\p{N}+)*/gu;
 function words(text: string): string[] {
-  return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+(?:[.,:]\p{N}+)*/gu) ?? [];
+  const plain = text.normalize('NFKC').toLowerCase().replace(/[\u2212\u2013]/g, '-');
+  // Reads "-$10" as "$-10".
+  return plain.replace(/-(\p{Sc})(?=\.?\p{N})/gu, '$1-').match(wordPattern) ?? [];
 }
 const phrase = (text: string) => ` ${words(text).join(' ')} `;
 
@@ -138,10 +142,11 @@ function scoreRetrieval(evidence: RagCase['evidence'], retrieved: Chunk[], k: nu
 
 // A Markdown link is not a citation.
 const citation = String.raw`\[${chunkId}\](?!\()`;
-const citationGroup = new RegExp(String.raw`((?:${citation}[ ,;]*)+)`, 'u');
-const loneCitations = new RegExp(String.raw`\n(?=(?:${citation} ?)+(?:\n|$))`, 'gu');
+const separator = '[ ,;]{0,3}';
+const citationGroup = new RegExp(`((?:${citation}${separator})+)`, 'u');
+const loneCitations = new RegExp(String.raw`\n(?=(?:${citation}${separator})+(?:\n|$))`, 'gu');
 // A citation right after the full stop belongs to that sentence. A lowercase letter means an abbreviation such as "e.g.".
-const sentenceEnd = new RegExp(String.raw`\n|(?<=[.!?]["'”’)]{0,3}(?: ?${citation}){0,10}) (?!\p{Ll}|${citation})`, 'u');
+const sentenceEnd = new RegExp(String.raw`\n|(?! \p{Ll}| ${citation})(?<=[.!?]["'”’)]{0,3}(?:${separator}${citation})*[,;]?) `, 'u');
 
 function splitSentences(answer: string): string[] {
   return answer.replace(/\s+/g, gap => gap.includes('\n') ? '\n' : ' ')
@@ -150,7 +155,7 @@ function splitSentences(answer: string): string[] {
     .split(sentenceEnd).filter(sentence => words(sentence).length);
 }
 
-const isNumber = (word: string) => /^\p{N}/u.test(word);
+const isNumber = (word: string) => /^-?\.?\p{N}/u.test(word);
 // Short words such as "the" appear in any chunk.
 const keyWords = (claim: string) => [...new Set(words(claim).filter(word => word.length > 3 || isNumber(word)))];
 
