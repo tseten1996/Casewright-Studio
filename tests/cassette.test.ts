@@ -1140,3 +1140,12 @@ test('scrubs a JWT whose header holds whitespace before its first name', async (
   }
   for (const text of ['ewok.example.org', 'eyAi.demo.txt', 'City.names.csv', `${encode('{ "page": 2 }')}.${payload}.demo`]) await assertUnchanged(text);
 });
+
+test('scrubs the user part of a protocol-relative URL', async () => {
+  for (const url of ['//qwertyuiop@intranet/report', '//qwertyuiop@intranet', '//qwertyuiop@10.0.0.1/report', '//qwertyuiop@intranet:8443/report?page=2'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, `[Report](${url})`, `/login?next=${url}`, `/login?next=${encodeURIComponent(url)}`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /qwertyu/);
+  for (const text of ['//intranet/report', '//cdn.example.org/npm/zod@4', 'lib//demo@1', '//zod@4.1.2 is pinned', '//@playwright/test', 'See https://example.org//demo@1/readme'])
+    for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
+});

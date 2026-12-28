@@ -96,6 +96,9 @@ const leadingUrl = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]|(?:https?|wss?|ftp):|[\\/](?!>
 const formValue = /(?:^|[?&\s"'`])[^\s?&#="'`]+=[^&#\r\n"<>]*/g;
 // The part of a URL before its path. Browsers accept any slashes, or none, after the schemes named here.
 const authority = /(?:\b(?:https?|wss?|ftp):[\\/]*|[\\/]{2,})((?:[^\s\\/?#"'<>]|'(?![,;:)\]}]))*)/gi;
+// What can come before a protocol-relative URL, where nothing stands for the start of the text.
+const startsAddress = /^$|[\s"'`<>()[\]{}=,;|&]/;
+const packageVersion = /^\d{1,4}(?:\.\d{1,4}){0,2}(?:-[\w.-]+)?$/;
 // A string that starts as a URL may hold spaces and quotes in its password. A host and port is not a
 // user and password when the last @ only gives a package version, as in "http://localhost:4387 runs zod@4",
 // or when a loopback address is followed by a scoped package, as in "http://localhost:4387 runs @scope/name".
@@ -442,8 +445,9 @@ function userSpans(text: string, values: Span[]): Span[] {
   for (const { 0: match, 1: part, index } of text.matchAll(authority)) {
     const start = index + match.length - part.length;
     const user = part.slice(0, Math.max(0, part.lastIndexOf('@')));
-    // Without a scheme, two slashes can also be part of a path such as "lib//demo@1".
-    if (user && (user.includes(':') || /:[\\/]*$/.test(text.slice(Math.max(0, start - 8), start)))) spans.push([start, start + user.length]);
+    // Without a scheme, two slashes can also be part of a path such as "lib//demo@1", or start a comment such as "//zod@4".
+    const relative = startsAddress.test(text.charAt(index - 1)) && !packageVersion.test(part.slice(user.length + 1));
+    if (user && (user.includes(':') || relative || /:[\\/]*$/.test(text.slice(Math.max(0, start - 8), start)))) spans.push([start, start + user.length]);
   }
   return spans;
 }
