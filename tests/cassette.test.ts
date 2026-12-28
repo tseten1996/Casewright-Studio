@@ -1149,3 +1149,14 @@ test('scrubs the user part of a protocol-relative URL', async () => {
   for (const text of ['//intranet/report', '//cdn.example.org/npm/zod@4', 'lib//demo@1', '//zod@4.1.2 is pinned', '//@playwright/test', 'See https://example.org//demo@1/readme'])
     for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
 });
+
+test('removes a URL whose path holds an invalid percent escape', async () => {
+  for (const url of ['https://example.org/path%ZZ?q=demo', 'https://example.org/path%ZZ', 'https://example.org/a%2/demo', 'https://example.org/demo%', 'https://example.org/path&#37;ZZ?q=demo', '/path%ZZ?q=demo'])
+    for (const text of [url, `Open ${url} now`, `<a href="${url}">Report</a>`, url.replaceAll('/', '\\/')])
+      for (const response of [text, { content: [{ type: 'text', text }] }, JSON.stringify({ text }), `Result: ${JSON.stringify({ text })}`])
+        await assertScrubbedAndRejected(response, /example|demo/);
+  for (const text of [
+    'https://example.org/100%25', 'https://example.org/path%25ZZ?q=demo', 'https://example.org/path%2525ZZ', 'https://example.org/caf%C3%A9?q=demo',
+    'https://example.org/path?q=100%', 'https://example.org/path#50%', 'https://example.org/path is 50% done', 'Saved 50% of /path at 100%.',
+  ]) for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
+});

@@ -173,7 +173,7 @@ const backslashes: Decoder = [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, u
 // a control character, or the replacement for a character that does not exist.
 const unreadable = /&([a-z][a-z\d]{1,31});|&#(?!\d+;|x[\da-f]+;)\w{0,32};|\x1b(?!\[[\d;]*m)|[\0-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f\ufffd]/gi;
 const encodedControl = /%(?:0[0-8bcef]|1[\da-f]|7f)/i;
-const brokenPercent = /%(?![\da-f]{2})/i;
+const brokenPercent = /%(?![\da-f]{2})/gi;
 // One character as UTF-8 bytes, or a single byte that is not part of one.
 const percentBytes = /%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}|%[89a-f][\da-f]/gi;
 // A reference inside the name of a query parameter.
@@ -403,7 +403,7 @@ function querySpans(text: string, names = query, values = queryValue) {
   for (let match; (match = names.exec(text)); ) {
     // Continue right after an ordinary parameter, because its value can hold another URL.
     // The last name counts when an encoded address is part of the match, such as "next%3D/a%3Fkey".
-    if (!brokenPercent.test(match[1]) && !privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
+    if (match[1].search(brokenPercent) < 0 && !privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
     const start = values.lastIndex = names.lastIndex;
     if (!values.test(text)) continue;
     names.lastIndex = values.lastIndex;
@@ -460,6 +460,12 @@ function unreadableSpans({ text, starts }: Decoded, original: string, values: Sp
     const encoded = [at, at + reference.length - 1].some(i => original[starts[i]] === '%');
     return !encoded || matchAt(nameReference, text, at) !== undefined;
   }
+  // A percent sign that was itself escaped, as in "100%25", is an ordinary character of the path.
+  function invalidEscape(start: number, url: string) {
+    const path = url.slice(0, url.search(/[?#\s]|$/));
+    return Array.from(path.matchAll(brokenPercent)).some(({ index: at }) =>
+      !/(?:%|;|25)25$/.test(original.slice(starts[start + at], starts[start + at + 1])));
+  }
   function check(index: number, end: number) {
     const chunk = text.slice(index, end);
     const scheme = chunk.search(/[a-z][a-z\d+.-]{0,20}:[\\/]{2}|\b(?:https?|wss?|ftp):/i);
@@ -467,7 +473,7 @@ function unreadableSpans({ text, starts }: Decoded, original: string, values: Sp
     if (scheme < 0 && (query < 0 || !chunk.includes('=', query))) return;
     const url = chunk.slice(Math.max(0, scheme));
     const start = index + chunk.length - url.length;
-    if (encodedControl.test(url) || Array.from(url.matchAll(unreadable)).some(({ 0: found, 1: name, index: at }) =>
+    if (encodedControl.test(url) || invalidEscape(start, url) || Array.from(url.matchAll(unreadable)).some(({ 0: found, 1: name, index: at }) =>
       found[0] === '&' ? !(name && entity(name)) && hides(found, start + at) : true))
       spans.push([start, end]);
   }
