@@ -45,7 +45,7 @@ const queryValue = /[^\s&#"<>]+/y;
 // The part of a URL before its path. Browsers accept any slashes, or none, after the schemes named here.
 const authority = /(?:\b(?:https?|wss?|ftp):[\\/]*|[\\/]{2,})((?:[^\s\\/?#"'<>]|'(?![,;:)\]}]))*)/gi;
 // A string that starts as a URL may hold spaces and quotes in its password. A host and port is not a password.
-const leadingUser = /^\s*[a-z][a-z\d+.-]*:[\\/]{2,}(?=([^\s\\/?#"'<>:]*:(?!\d*[\s"'<>])[^\\/?#]*)@)/i;
+const leadingUser = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]{2,}|(?:https?|wss?|ftp):[\\/]*(?=\S)|[\\/]{2,})(?!(?:localhost|[^\s\\/?#"'<>:]*\.[^\s\\/?#"'<>:]*):\d*[\s"'<>])(?=([^\t\r\n\\/?#"'<>:]*:[^\\/?#]*)@)/i;
 // A name with an optional closing quote, then a separator that may be percent-encoded.
 const label = /(?<![\w.-])([\w.-]+)(\\*["'])?(?:\s*[:=]\s*|%3[AD])/gi;
 // A quoted, escaped or bare value. JSON null, booleans, containers and a whole marker do not match.
@@ -88,6 +88,14 @@ function codePoint(code: number) {
   return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : '\ufffd';
 }
 
+function percentCharacter(bytes: string) {
+  try {
+    return decodeURIComponent(bytes);
+  } catch {
+    return '\ufffd';
+  }
+}
+
 type Decoder = [pattern: RegExp, decode: (match: RegExpMatchArray) => string];
 const backslashes: Decoder = [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, unicode, hex, char]) =>
   char ? controls[char] ?? char : String.fromCharCode(parseInt(unicode ?? hex, 16))];
@@ -96,6 +104,10 @@ const backslashes: Decoder = [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, u
 const unreadable = /&([a-z][a-z\d]{1,31});|&#(?!\d+;|x[\da-f]+;)\w{0,32};|\x1b(?!\[[\d;]*m)|[\0-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f\ufffd]/gi;
 const encodedControl = /%(?:0[0-8bcef]|1[\da-f]|7f)/i;
 const brokenPercent = /%(?![\da-f]{2})/i;
+// One character as UTF-8 bytes, or a single byte that is not part of one.
+const percentBytes = /%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}|%[89a-f][\da-f]/gi;
+// A reference inside the name of a query parameter.
+const nameReference = /(?<=[?&][^?&=]*)&#?\w*;(?=[^?&#=]*=)/y;
 // Numbers and the oldest names also count without the semicolon, as they do in HTML.
 const decoders: Decoder[] = [
   // Terminal colors and invisible characters, which a reader does not see and host names ignore.
@@ -104,7 +116,7 @@ const decoders: Decoder[] = [
   [new RegExp(`&(?:#(\\d+);?|#x([\\da-f]+);?|(${[...entities.keys()].join('|')});|(amp|quot|lt|gt))`, 'gi'),
     ([, decimal, hex, name, legacy]) =>
       name || legacy ? entity(name ?? legacy) : codePoint(decimal ? Number(decimal) : parseInt(hex, 16))],
-  [/%([0-7][\da-f])/gi, ([, hex]) => String.fromCharCode(parseInt(hex, 16))],
+  [percentBytes, ([bytes]) => percentCharacter(bytes)],
   // Last, so a name or value is also checked without anything unreadable inside it.
   [unreadable, () => ''],
 ];
@@ -250,11 +262,29 @@ function querySpans(text: string) {
   return spans;
 }
 
+// The whole text, and each quoted value in it. A quote ends a value only when it is spelled like the
+// one that opened it, so an escaped or encoded quote inside the value does not. A value can be cut short.
+function boundedValues({ text, starts }: Decoded, original: string): Span[] {
+  const values: Span[] = [[0, text.length]];
+  const opened = new Map<string, number>();
+  for (const { 0: quote, index } of text.matchAll(/["'`]/g)) {
+    const spelling = quote + original.slice(starts[index], starts[index + 1]);
+    const start = opened.get(spelling);
+    if (start !== undefined) values.push([start, index]);
+    opened.set(spelling, index + 1);
+  }
+  for (const start of opened.values()) values.push([start, text.length]);
+  return values;
+}
+
 // Either part can hold a token, so remove both. The last @ ends them, as it does in URL parsing.
-function userSpans(text: string): Span[] {
+function userSpans(layer: Decoded, original: string): Span[] {
+  const { text } = layer;
   const spans: Span[] = [];
-  const leading = leadingUser.exec(text);
-  if (leading) spans.push([leading[0].length, leading[0].length + leading[1].length]);
+  for (const [from, to] of boundedValues(layer, original)) {
+    const leading = leadingUser.exec(text.slice(from, to));
+    if (leading) spans.push([from + leading[0].length, from + leading[0].length + leading[1].length]);
+  }
   for (const { 0: match, 1: part, index } of text.matchAll(authority)) {
     const start = index + match.length - part.length;
     const user = part.slice(0, Math.max(0, part.lastIndexOf('@')));
@@ -265,15 +295,22 @@ function userSpans(text: string): Span[] {
 }
 
 // Parts of a URL that cannot be read could hide anything, so remove the whole URL.
-function unreadableSpans(text: string): Span[] {
+function unreadableSpans({ text, starts }: Decoded, original: string): Span[] {
   const spans: Span[] = [];
+  // Percent escapes for "&" or ";" are query data, not markup. They still hide part of a parameter name.
+  function hides(reference: string, at: number) {
+    const encoded = [at, at + reference.length - 1].some(i => original[starts[i]] === '%');
+    return !encoded || matchAt(nameReference, text, at) !== undefined;
+  }
   for (const { 0: chunk, index } of text.matchAll(/[^ \t\r\n\u00a0"'<>]+/g)) {
     const scheme = chunk.search(/[a-z][a-z\d+.-]{0,20}:[\\/]{2}|\b(?:https?|wss?|ftp):/i);
     const query = chunk.indexOf('?');
     if (scheme < 0 && (query < 0 || !chunk.includes('=', query))) continue;
     const url = chunk.slice(Math.max(0, scheme));
-    if (encodedControl.test(url) || Array.from(url.matchAll(unreadable)).some(([, name]) => !name || !entity(name)))
-      spans.push([index + chunk.length - url.length, index + chunk.length]);
+    const start = index + chunk.length - url.length;
+    if (encodedControl.test(url) || Array.from(url.matchAll(unreadable)).some(({ 0: found, 1: name, index: at }) =>
+      found[0] === '&' ? !(name && entity(name)) && hides(found, start + at) : true))
+      spans.push([start, index + chunk.length]);
   }
   return spans;
 }
@@ -382,10 +419,11 @@ function embeddedSpans(text: string): Span[] {
   return spans;
 }
 
-function privateSpans(text: string, secrets: string[]): Span[] {
+function privateSpans(layer: Decoded, original: string, secrets: string[]): Span[] {
+  const { text } = layer;
   return [
     ...secretSpans(text, secrets), ...labeledSpans(text), ...querySpans(text), ...embeddedSpans(text),
-    ...userSpans(text), ...unreadableSpans(text),
+    ...userSpans(layer, original), ...unreadableSpans(layer, original),
     ...matches(text, bearer), ...matches(text, token), ...matches(text, personalData),
     // "Basic" is also an ordinary word, so let the shared scrubber decide.
     ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
@@ -399,7 +437,7 @@ function privateSpans(text: string, secrets: string[]): Span[] {
 function redactFragments(text: string, options: ScrubOptions, report: ScrubReport) {
   const layers = [{ text, starts: Uint32Array.from({ length: text.length + 1 }, (_, i) => i) }, ...decodeLayers(text)];
   const spans = layers.flatMap(layer => [layer, joinLines(layer, text)]).filter(Boolean)
-    .flatMap(layer => toOriginal(privateSpans(layer.text, options.secrets), layer)).sort((a, b) => a[0] - b[0]);
+    .flatMap(layer => toOriginal(privateSpans(layer, text, options.secrets), layer)).sort((a, b) => a[0] - b[0]);
   let output = '', end = 0;
   for (const [start, stop] of spans) {
     if (!end || start >= end) output += text.slice(end, start) + marker;

@@ -522,6 +522,114 @@ test('removes a URL or credential whose encoding cannot be read', async () => {
   assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries }), { message });
 });
 
+test('reads percent-encoded bytes as UTF-8 and removes a URL whose bytes are not', async () => {
+  for (const url of ['https://example.org/?q=caf%C3%A9Bleu', 'https://example.org/caf%c3%a9Bleu', 'https://example.org/?q=caf%25C3%25A9Bleu']) {
+    await assertScrubbedAndRejected({ url }, /Bleu/, ['caféBleu']);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `Open ${url} now` }] }, /Bleu/, ['caféBleu']);
+  }
+  await assertScrubbedAndRejected('https://example.org/?q=%E5%AF%86%F0%9F%94%91end', /%|end/, ['密🔑end']);
+
+  const gaps = [
+    // Invisible characters.
+    '%E2%80%8B', '%e2%80%8d', '%EF%BB%BF', '%C2%AD', '%25E2%2580%258B', '&percnt;E2%80%8B',
+    // Bytes that cannot appear, are cut short, start in the middle, are longer than needed, or spell a surrogate.
+    '%FF', '%C3', '%80', '%E2%80', '%C0%80', '%E0%80%80', '%ED%A0%80', '%F4%90%80%80', '%25FF', '%EF%BF%BD',
+  ];
+  for (const gap of gaps) {
+    for (const url of [`https://example.org/?k${gap}ey=qwertyuiop`, `/search?page=2&k${gap}ey=qwertyuiop`]) {
+      await assertScrubbedAndRejected({ url }, /qwertyu/);
+      await assertScrubbedAndRejected({ content: [{ type: 'text', text: `<a href="${url}">Open</a>` }] }, /qwertyu/);
+    }
+  }
+
+  // Only the value goes, so the characters before it still map to their own places.
+  const recorder = recordCassette({ secrets: ['caféBleu'] });
+  await recorder.call('tool', 'read', {}, async () => 'https://example.org/%F0%9F%94%91/?a=%C3%A9&q=caf%C3%A9Bleu&k%E2%80%8Bey=qwertyuiop&sort=%C3%A9#top');
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    'https://example.org/%F0%9F%94%91/?a=%C3%A9&q=[REDACTED]&k%E2%80%8Bey=[REDACTED]&sort=%C3%A9#top');
+  for (const url of ['https://example.org/caf%C3%A9?q=%E5%AF%86%20%F0%9F%94%91&sort=%C3%BC', 'https://example.org/?q=na%C3%AFve%E2%80%99s'])
+    await assertUnchanged({ url, content: [{ type: 'text', text: `Open ${url} now` }] });
+});
+
+test('scrubs a URL password that holds spaces inside a quoted value', async () => {
+  const urls = [
+    'https://demo:ab qwertyuiop@localhost/status', 'https://demo:ab cd qwertyuiop@example.org', 'postgres://demo:ab qwertyuiop@db/app',
+    'https://demo:12 qwertyuiop@localhost/status', 'https://demo: qwertyuiop@localhost/status', 'https://de mo:qwertyuiop@localhost/status',
+    '//demo:ab qwertyuiop@localhost/status', 'https:demo:ab qwertyuiop@localhost/status',
+  ];
+  for (const url of urls) {
+    const texts = [
+      `<a href="${url}">Open</a>`, `<a href='${url}'>Open</a>`, `<a href=" ${url}">Open</a>`, `Result: {"url":"${url}"}`, `Result: {'url':'${url}'}`,
+      `Result: {\\"url\\":\\"${url}\\"}`, `Result: ${JSON.stringify({ note: JSON.stringify({ url }) })}`, `&lt;a href=&quot;${url}&quot;&gt;`,
+      `Result: {"url":"${url}`, `Run \`${url}\` now`,
+    ];
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+  }
+  const texts = [
+    // The space or a quote inside the password is encoded. An encoded quote does not end the value.
+    '<a href="https://demo:ab&#32;qwertyuiop@localhost/">Open</a>', '<a href="https://demo:ab&#34; qwertyuiop@localhost/">Open</a>',
+    '<a href="https://demo:ab&quot; qwertyuiop@localhost/">Open</a>', 'Result: {"url":"https://demo:ab\\" qwertyuiop@localhost/"}',
+    'Result: {"url":"https:\\/\\/demo:ab\\u0020qwertyuiop@localhost\\/"}', "Result: {'url':'https://demo:ab\\' qwertyuiop@localhost/'}",
+    `Result: ${JSON.stringify({ note: JSON.stringify({ url: 'https://demo:ab" qwertyuiop@localhost/' }) })}`,
+  ];
+  for (const text of texts) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /qwertyu/);
+
+  const recorder = recordCassette();
+  await recorder.call('tool', 'read', {}, async () => `<a href="${urls[0]}">Open</a> or {"url":"${urls[0]}"}`);
+  assert.equal(await replayCassette(recorder.cassette()).call('tool', 'read', {}, offline),
+    '<a href="https://[REDACTED]@localhost/status">Open</a> or {"url":"https://[REDACTED]@localhost/status"}');
+  for (const text of [
+    'Open "https://localhost:3000" and "zod@4": ready', 'Result: {"text":"http://localhost:4387 runs zod@4","next":"https://example.org runs zod@4"}',
+    '<a href="https://example.org">Open</a>: zod@4', 'Result: {"url":"https://example.org","note":"use: zod@4"}',
+  ]) await assertUnchanged({ content: [{ type: 'text', text }] });
+});
+
+test('replays a URL whose query data only looks like an unknown HTML reference', async () => {
+  const urls = [
+    'https://example.org/?q=one%26two%3Bthree', 'https://example.org/?q=one%26two%3Bthree&sort=name', 'https://example.org/?q=one%26two%3Bthree%3Dfour',
+    'https://example.org/?q=one%2526two%253Bthree', 'https://example.org/?a=1&two%3Bthree', 'https://example.org/?q=one%26two;three',
+    'https://example.org/?q=one%26%23two%3Bthree',
+  ];
+  for (const url of urls) {
+    const request = { url, content: [{ type: 'text', text: `<a href="${url}">Open</a>` }] };
+    const recorder = recordCassette();
+    await recorder.call('tool', 'open', request, async () => 'ok');
+    const cassette = JSON.parse(JSON.stringify(recorder.cassette()));
+    assert.deepEqual(cassette.entries[0].request, request);
+    const replay = replayCassette(cassette);
+    assert.equal(await replay.call('tool', 'open', request, offline), 'ok');
+    replay.finish();
+  }
+  const unreadable = [
+    // Markup, in any spelling that HTML or JSON readers undo.
+    'https://example.org/?q=qwertyuiop&two;three', 'https://example.org/?q=qwertyuiop&amp;two;three', 'https://example.org/?q=qwertyuiop\\u0026two;three',
+    'https://example.org/?q=qwertyuiop&#two;three',
+    // A parameter name that cannot be read, also in an encoded address.
+    'https://example.org/?p%26two%3Bssword=qwertyuiop', 'https://example.org/?p&two%3Bssword=qwertyuiop',
+    'https://example.org/?next=%2Fa%3Fp%26two%3Bssword%3Dqwertyuiop', 'https://example.org/?q=1%26pass%26two%3Bword%3Dqwertyuiop',
+    // Encoded data can still hold characters that cannot be read.
+    'https://example.org/?q=qwertyuiop%26two%3B%00', 'https://example.org/?q=qwertyuiop%26two%3B%FF',
+  ];
+  for (const url of unreadable) {
+    await assertScrubbedAndRejected({ url }, /qwertyu/);
+    await assertScrubbedAndRejected({ content: [{ type: 'text', text: `<a href="${url}">Open</a>` }] }, /qwertyu/);
+  }
+});
+
+test('scrubs long hostile bytes, quotes and encoded references in reasonable time', async () => {
+  const texts = [
+    '%C3'.repeat(17_000), '%F0%9F'.repeat(8_000), '%E2%80%8B'.repeat(5_000), '"https://a:'.repeat(5_000), '"'.repeat(50_000), '"\\"'.repeat(17_000),
+    '"https://' + 'a:'.repeat(25_000), "'\"https:".repeat(6_000), '%26two%3B'.repeat(5_000), '%26' + 'a'.repeat(50_000), '"&quot;'.repeat(7_000),
+  ];
+  for (const text of texts) {
+    const started = performance.now();
+    await recordCassette().call('tool', 'read', {}, async () => 'https://example.org/?page=2&' + text);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 5_000, `${JSON.stringify(text.slice(0, 12))} took ${Math.round(elapsed)} ms`);
+  }
+});
+
 test('keeps ordinary text, URLs and character references unchanged', async () => {
   const texts = [
     'Fish &amp; chips&nbsp;&mdash; caf&eacute; &copy; 2026, &alpha;=0.05, AT&T; 100% done',
