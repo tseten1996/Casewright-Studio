@@ -1098,3 +1098,33 @@ test('scrubs a configured secret in the first field of a form body', async () =>
     'POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nq=caf%C3%A9+Bleu',
   ]) await assertScrubbedAndRejected({ content: [{ type: 'text', text }] }, /Bleu/, secrets);
 });
+
+test('validates a JSON header tuple in time proportional to its length', () => {
+  function fastest(count: number) {
+    // The header name and the number of values grow together, so judging the name once per value is quadratic.
+    const response = JSON.stringify({ headers: [['a'.repeat(3 * count), ...Array(count).fill(1)]] });
+    const cassette = { format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response }] };
+    let best = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const started = performance.now();
+      validateCassette(cassette);
+      best = Math.min(best, performance.now() - started);
+    }
+    return best;
+  }
+  fastest(1_000);
+  const small = fastest(2_000);
+  const large = fastest(8_000);
+  // Linear work takes 4 times as long and quadratic work 16 times. The constant absorbs timer noise.
+  assert.ok(large < small * 8 + 50, `took ${Math.round(small)} ms, then ${Math.round(large)} ms`);
+});
+
+test('keeps the header policy for every value of a tuple', async () => {
+  for (const response of [{ headers: [['X-API-Key', 'qwertyuiop', 'qwertyu']] }, { headers: [['X-Total-Tokens', 12, 'qwertyuiop']] }]) {
+    await assertScrubbedAndRejected(response, /qwertyu/);
+    await assertScrubbedAndRejected(JSON.stringify(response), /qwertyu/);
+  }
+  const ordinary = { headers: [['Accept', 'text/html', 'text/plain'], ['X-Total-Tokens', 12, 34], []] };
+  await assertUnchanged(ordinary);
+  await assertUnchanged(JSON.stringify(ordinary));
+});

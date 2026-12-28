@@ -296,11 +296,12 @@ function privateItems(items: unknown[], field: string, nested: boolean) {
   const list = plainName(field).replace(/[^a-z]/gi, '');
   if (columnList.test(list)) return [];
   const headers = headerList.test(list);
-  return items.map((item, i) => {
-    const name = items[nested ? 0 : i - 1];
-    const isValue = nested ? i > 0 && (headers || items.length === 2) : headers && i % 2 === 1;
-    return isValue && typeof name === 'string' && privateField(name.replaceAll(marker, ''), typeof item === 'number');
-  });
+  const isPrivate = (name: unknown, numeric: boolean) => typeof name === 'string' && privateField(name.replaceAll(marker, ''), numeric);
+  if (!nested) return headers ? items.map((item, i) => i % 2 === 1 && isPrivate(items[i - 1], typeof item === 'number')) : [];
+  if (!headers && items.length !== 2) return [];
+  // Judge the shared name once, because reading a long name again for each value takes quadratic time.
+  const [forText, forNumbers] = [false, true].map(numeric => isPrivate(items[0], numeric));
+  return items.map((item, i) => i > 0 && (typeof item === 'number' ? forNumbers : forText));
 }
 
 function matches(text: string, pattern: RegExp): Span[] {
