@@ -1160,3 +1160,26 @@ test('removes a URL whose path holds an invalid percent escape', async () => {
     'https://example.org/path?q=100%', 'https://example.org/path#50%', 'https://example.org/path is 50% done', 'Saved 50% of /path at 100%.',
   ]) for (const response of [text, { content: [{ type: 'text', text }] }, `Result: ${JSON.stringify({ text })}`]) await assertUnchanged(response);
 });
+
+test('scrubs a credential header line whose value is a boolean word, as header maps do', async () => {
+  for (const name of ['X-Authorization', 'Authorization', 'X-API-Key'])
+    for (const value of ['true', 'false']) {
+      const recorder = recordCassette();
+      const line = `${name}: ${value}`;
+      const text = `GET / HTTP/1.1\r\n${line}\r\nHost: example.org`;
+      const response = { headers: { [name]: value }, line, text, command: `curl -H '${line}' example.org`, json: JSON.stringify({ line }) };
+      await recorder.call('tool', 'read', {}, async () => response);
+      const hidden = `${name}: [REDACTED]`;
+      assert.deepEqual(recorder.cassette().entries[0], { kind: 'tool', name: 'read', request: {}, response: {
+        headers: { [name]: '[REDACTED]' }, line: hidden, text: text.replace(line, hidden),
+        command: `curl -H '${hidden}' example.org`, json: JSON.stringify({ line: hidden }),
+      } });
+      for (const raw of Object.values(response))
+        assert.throws(() => validateCassette({ format: 'casewright-cassette/v1', entries: [{ kind: 'tool', name: 'read', request: {}, response: raw }] }),
+          { message: 'Cassette contains unscrubbed data. Record it again.' }, JSON.stringify(raw));
+      validateCassette(recorder.cassette());
+    }
+  // A JSON boolean and an object property are settings, not header values.
+  for (const text of ['X-Request-Id: true', '{ authorization: true, page: 2 }', '{"X-Authorization":true}', 'X-Authorization: null', 'X-Authorization:'])
+    await assertUnchanged(text);
+});

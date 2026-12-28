@@ -106,6 +106,7 @@ const leadingUser = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]{2,}|(?:https?|wss?|ftp):[\\/]
 // A quote, or a header that carries credentials. Its value can hold spaces, separators and quotes.
 const credentialHeader = /["'`]|(?<![\w-])((?:[\w-]+-)?(?:authorization|cookie2?)|x-[\w-]+)[ \t]*:[ \t]*/gi;
 // The start of a header value that holds nothing private, or opens a list or object on the lines below.
+// A boolean word counts as a value when it is the whole line, because header maps hide it as text too.
 const emptyHeader = /[^\S\r\n]*(?:(null|true|false|undefined)|[[{])?[^\S\r\n]*/y;
 // A cookie after an empty value, as in "Cookie: null; sid=...". Stopping at a colon reads each part of a line once.
 const laterCookie = /;[^=:\r\n"'`]*=/y;
@@ -389,7 +390,7 @@ function headerSpans({ text, starts }: Decoded, original: string) {
     const [empty, literal] = emptyHeader.exec(text);
     let end = start + empty.length;
     // Decide this before reading the rest of the line, so a line of empty headers is not read again for each one.
-    if (ends(end) || (literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end))) continue;
+    if (ends(end) ? !/^(?:true|false)$/.test(literal) : literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end)) continue;
     while (!ends(end)) end++;
     spans.push([start, end]);
     credentialHeader.lastIndex = end;
