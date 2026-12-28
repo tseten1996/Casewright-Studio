@@ -21,9 +21,11 @@ type TicketImport = {
 
 const personalData: [label: string, pattern: RegExp][] = [
   ['email', /[\p{L}\p{N}.!#$%&'*+/=?^_{|}~-]{1,64}(?:@|%40)(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}{2,63}/giu],
+  // Needs "::" or six colons, so a time of day is not an address.
+  ['ip address', /(?<![\da-z])(?=[\da-f:]*::|(?:[\da-f]{1,4}:){6})(?:[\da-f]{0,4}:){2,}(?:(?:\d{1,3}\.){3}\d{1,3}|[\da-f]{0,4})/gi],
   ['ip address', /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]?\d)/g],
   // Phone, card and social security numbers. Nine digits or more, so an ISO date is not one.
-  ['number', /(?<!\d)[+(]?\d(?:[ ().-]{0,3}\d){8,18}(?!\d)|(?<!\d)\d{3}[-. ]\d{4}(?!\d)/g],
+  ['number', /(?<!\d)[+(]?\d(?:[ ().-]{0,3}\d){8,}|(?<!\d)\d{3}[-. ]\d{4}(?!\d)/g],
   ['street address', /(?<!\d)\d{1,6} (?:[\p{L}\p{N}'.-]{1,30} ){1,4}(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|boulevard|blvd|court|ct|way)\b/giu],
 ];
 
@@ -139,8 +141,9 @@ function policyProblem(check: PolicyCheck, calls: ToolCall[], state: unknown): s
   }
   const { tool } = check;
   if (check.check === 'requires') {
+    const results = calls.map(call => matches(check.after, call));
     const unmet = calls.some((call, i) => call.tool === tool &&
-      !calls.slice(0, i).some(earlier => matches(check.after, earlier) && sameArguments(check.same, earlier, call)));
+      !calls.slice(0, i).some((earlier, j) => results[j] && sameArguments(check.same, earlier, call)));
     return unmet ? `${tool} needs an earlier matching ${check.after.tool} result.` : undefined;
   }
   if (check.check === 'arguments') {
@@ -149,7 +152,8 @@ function policyProblem(check: PolicyCheck, calls: ToolCall[], state: unknown): s
   }
   const reason = calls.findIndex(call => check.when.some(result => matches(result, call)));
   const first = calls.findIndex(call => call.tool === tool);
-  if (first >= 0 && (reason < 0 || first < reason)) return `${tool} was called without a reason to escalate.`;
+  // An escalation cannot be its own reason.
+  if (first >= 0 && (reason < 0 || first <= reason)) return `${tool} was called without a reason to escalate.`;
   if (reason >= 0 && !calls.some(call => call.tool === tool && call.status === 'completed'))
     return `${tool} was not completed after a ${calls[reason].tool} result that requires it.`;
 }

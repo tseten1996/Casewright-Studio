@@ -44,6 +44,9 @@ test('a ticket import removes personal data from free text without a customer re
     ['Mail jane＠example.org', 'Mail [email]'],
     ['Call 555-0134 or 4155550134', 'Call [number] or [number]'],
     ['From 10.1.2.3', 'From [ip address]'],
+    ['From IP:2001:db8::1234.', 'From IP:[ip address].'],
+    ['From 2001:db8:0:0:0:0:0:1 or ::ffff:10.1.2.3', 'From [ip address] or [ip address]'],
+    ['Sent at 10:30:45', 'Sent at 10:30:45'],
     ['Ship to 12 North Main Street.', 'Ship to [street address].'],
     ['Use Bearer synthetic-credential-1234', 'Use [credential]'],
     ['Order 1234567 on 2026-12-28', 'Order 1234567 on 2026-12-28'],
@@ -52,6 +55,15 @@ test('a ticket import removes personal data from free text without a customer re
     const { scenario } = sanitizeTicketImport({ subject: 'Help', messages: [{ from: 'customer', text }] });
     assert.equal(scenario.payload.prompt.split('Customer: ')[1], expected);
   }
+});
+
+test('an import removes IPv6 addresses and long numbers from every field', () => {
+  const text = 'From 2001:db8::1234 about 12345678901234567890';
+  const { scenario } = sanitizeTicketImport({ subject: text, messages: [{ from: 'customer', text }, { from: 'support', text }] });
+  const clean = 'From [ip address] about [number]';
+  assert.equal(scenario.payload.title, clean);
+  assert.equal(scenario.payload.prompt.split('Customer: ')[1], clean);
+  assert.equal(scenario.payload.expected, clean);
 });
 
 test('a message cannot forge another turn', () => {
@@ -200,6 +212,13 @@ test('escalates exactly when a result calls for it', async () => {
   assert.equal(await policyViolation([find, finish], 500, { ...escalated, expectedTools: ['find-order'] }),
     'policy: escalate-case was not completed after a find-order result that requires it.');
   assert.equal(await policyViolation([ask(escalate), escalate, find, finish], 500, escalated),
+    'policy: escalate-case was called without a reason to escalate.');
+});
+
+test('an escalation cannot be its own reason', async () => {
+  const policyChecks: AgentScenarioSpec['policyChecks'] =
+    [{ check: 'escalates', tool: 'escalate-case', when: [{ tool: 'escalate-case', assertions: [] }] }];
+  assert.equal(await policyViolation([ask(escalate), escalate, finish], 40, { policyChecks, expectedTools: ['escalate-case'] }),
     'policy: escalate-case was called without a reason to escalate.');
 });
 

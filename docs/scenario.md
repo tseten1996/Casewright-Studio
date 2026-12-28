@@ -97,7 +97,7 @@ The evidence holds the broken `rule`, if any, and a `graph` of `agents`, `decisi
 - **Idempotency:** a second call with the same key arguments fails with the rule `duplicate-action` before the tool runs, even if a person approved it twice. A call that returned an error also counts, because it may have taken effect.
 - **`requires`:** each call needs an earlier completed `after` call whose result passes its assertions, with equal values for the `same` arguments.
 - **`arguments`:** every call's arguments must pass the assertions.
-- **`escalates`:** once any `when` result occurs, the tool must complete. Calling it before then also fails.
+- **`escalates`:** once any `when` result occurs, the tool must complete. Calling it before then also fails, and an escalation cannot be its own reason.
 - **`final-state`:** return the state that the mocks leave behind from `state` in `source`. It is read once after the last decision, saved in the graph and recorded in a cassette.
 
 Policy checks run after the last decision and fail with the rule `policy`. Messages name the tool or path, not the value.
@@ -125,7 +125,7 @@ Other names, dates of birth and private details with no known pattern can remain
 
 ## Assertions
 
-`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. The runners do not call it yet, and assertions are not part of the scenario envelope or its digest. A caller that stores them must bind them to the approval itself.
+`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
 
 Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/latency/p95`, and an empty path means the whole payload. A missing value fails every check.
 
