@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { evaluateAssertions } from '../src/assertions.js';
+import { openProjects } from '../src/projects.js';
+import { importSource, parseRecording } from '../src/importer.js';
+import { type ContractBreakingChange, diffOpenApiContracts, importOpenApi } from '../src/openapi-import.js';
+
+type Json = Record<string, unknown>;
+
+const jsonBody = (schema: unknown) => ({ content: { 'application/json': { schema } } });
+const spec = (paths: Json, extra: Json = {}) => ({
+  openapi: '3.1.0', info: { title: 'Orders', version: '1' }, servers: [{ url: 'http://127.0.0.1:4000/v1/' }], paths, ...extra,
+});
+// One GET /orders that answers 200 with this schema.
+const responding = (schema: unknown, extra?: Json) =>
+  spec({ '/orders': { get: { responses: { 200: jsonBody(schema) } } } }, extra);
+const load = (document: unknown) => importOpenApi(JSON.stringify(document));
+
+function accepts(document: unknown, payload: unknown) {
+  const [{ assertions }] = load(document).drafts;
+  assert.equal(assertions.length, 1);
+  return evaluateAssertions(payload, assertions)[0].passed;
+}
+
+test('a YAML specification becomes draft api scenarios with schema assertions', () => {
+  const { drafts, warnings } = importOpenApi(`
+openapi: 3.0.3
+info: { title: Orders, version: '1' }
+servers: [{ url: 'http://127.0.0.1:4000/v1' }]
+paths:
+  /orders:
+    get:
+      responses:
+        '404': { description: Missing }
+        '200':
+          description: Orders
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Order' } }
+    delete:
+      responses: { 204: { description: Deleted } }
+components:
+  schemas:
+    Order:
+      type: object
+      description: An order
+      required: [id]
+      properties:
+        id: { type: integer, format: int64 }
+        note: { type: string, nullable: true }
+`);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(drafts)), [
+    {
+      scenario: { format: 'casewright-scenario/v1', kind: 'api', payload: {
+        title: 'GET /orders', url: 'http://127.0.0.1:4000/v1/orders', method: 'GET', status: 200,
+      } },
+      assertions: [{ check: 'schema', path: '', schema: { type: 'array', items: {
+        type: 'object', required: ['id'],
+        properties: { id: { type: 'integer' }, note: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
+      } } }],
+    },
+    {
+      scenario: { format: 'casewright-scenario/v1', kind: 'api', payload: {
+        title: 'DELETE /orders', url: 'http://127.0.0.1:4000/v1/orders', method: 'DELETE', status: 204,
+      } },
+      assertions: [],
+    },
+  ]);
+  assert.equal(evaluateAssertions([{ id: 1, note: null }], drafts[0].assertions)[0].passed, true);
+  assert.equal(evaluateAssertions([{ id: 'one' }], drafts[0].assertions)[0].passed, false);
+});
+
+test('allOf members are merged and oneOf keeps the constraints beside it', () => {
+  const document = responding({
+    allOf: [
+      { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
+      { $ref: '#/components/schemas/Payment' },
+    ],
+  }, { components: { schemas: { Payment: {
+    type: 'object', required: ['kind'], properties: { kind: { type: 'string' } },
+    oneOf: [
+      { properties: { card: { type: 'string' } }, required: ['card'] },
+      { properties: { iban: { type: 'string' } }, required: ['iban'] },
+    ],
+  } } } });
+  assert.deepEqual(load(document).warnings, []);
+  assert.equal(accepts(document, { id: 1, kind: 'a', card: 'x' }), true);
+  assert.equal(accepts(document, { kind: 'a', card: 'x' }), false);
+  assert.equal(accepts(document, { id: 1, card: 'x' }), false);
+  assert.equal(accepts(document, { id: 1, kind: 'a' }), false);
+  assert.equal(accepts(document, { id: 1, kind: 'a', card: 'x', iban: 'y' }), false);
+});
+
+test('a constraint that cannot be checked is left out with a warning and never rejects a valid body', () => {
+  const cases: [schema: Json, valid: unknown][] = [
+    [{ type: 'object', patternProperties: { '^x': {} }, additionalProperties: false }, { x1: 1 }],
+    [{ type: 'array', prefixItems: [{ type: 'string' }], items: false }, ['a']],
+    [{ oneOf: [{ type: 'object', not: { required: ['a'] } }, { type: 'object', required: ['a'] }] }, { a: 1 }],
+    [{ allOf: [{ properties: { a: {} }, additionalProperties: false }, { properties: { b: {} } }] }, { a: 1 }],
+    [{ type: 'string', pattern: '(' }, 'x'],
+    [{ enum: [{ a: 1 }] }, { a: 1 }],
+  ];
+  for (const [schema, valid] of cases) {
+    const document = responding(schema);
+    assert.deepEqual(load(document).warnings,
+      ['GET /orders: Part of the response schema cannot be checked and was left out.'], JSON.stringify(schema));
+    assert.equal(accepts(document, valid), true, JSON.stringify(schema));
+  }
+});
+
+test('an OpenAPI 3.0 exclusive limit is a flag and keywords beside a reference are ignored', () => {
+  const document = { ...responding({ $ref: '#/components/schemas/Total', type: 'string' }, { components: { schemas: {
+    Total: { type: 'number', minimum: 0, exclusiveMinimum: true, maximum: 9, exclusiveMaximum: false },
+  } } }), openapi: '3.0.3' };
+  assert.deepEqual([0, 1, 9, 10].map(value => accepts(document, value)), [false, true, true, false]);
+});
+
+test('a response body never requires a write-only field', () => {
+  assert.equal(accepts(responding({
+    type: 'object', required: ['id', 'note'], properties: { id: {}, note: { type: 'string', writeOnly: true } },
+  }), { id: 1 }), true);
+});
+
+test('a recursive schema is checked up to the point where it repeats', () => {
+  const document = responding({ $ref: '#/components/schemas/Tree' }, { components: { schemas: { Tree: {
+    type: 'object', required: ['name'],
+    properties: { name: { type: 'string' }, left: { $ref: '#/components/schemas/Tree' }, right: { $ref: '#/components/schemas/Tree' } },
+  } } } });
+  assert.equal(load(document).warnings.length, 1);
+  assert.equal(accepts(document, { name: 'a', left: { name: 'b' } }), true);
+  assert.equal(accepts(document, { left: {} }), false);
+});
+
+test('missing request details are reported and unsafe addresses are skipped without being quoted', () => {
+  const ok = { responses: { 200: {} } };
+  const { drafts, warnings } = load(spec({
+    '/orders/{id}': { parameters: [{ name: 'id', in: 'path', required: true }], get: ok },
+    '/orders': { post: { ...ok, requestBody: { required: true, content: {} } } },
+    '/auth/login': { post: ok },
+    '/events': { get: { responses: { 500: {} } }, trace: ok },
+  }, { servers: undefined }));
+  assert.deepEqual(drafts.map(({ scenario }) => scenario.payload), [
+    { title: 'GET /orders/{id}', url: 'http://127.0.0.1/orders/{id}', method: 'GET', status: 200 },
+    { title: 'POST /orders', url: 'http://127.0.0.1/orders', method: 'POST', status: 200 },
+  ]);
+  assert.deepEqual(warnings, [
+    'No absolute server address was found, so drafts use http://127.0.0.1. Set the test address before approval.',
+    'GET /orders/{id}: Add the path values, required parameters or request body before approval.',
+    'POST /orders: Add the path values, required parameters or request body before approval.',
+    'Operations skipped: 3. Each has an unsupported address, method or response, or a possible credential.',
+  ]);
+});
+
+test('a possible secret in a schema drops its assertion and is not repeated', () => {
+  const secret = 'sk-' + 'a1'.repeat(12);
+  const result = load(responding({ type: 'string', enum: [secret] }));
+  assert.deepEqual(result.drafts[0].assertions, []);
+  assert.deepEqual(result.warnings, ['GET /orders: The response schema was left out because it may contain sensitive data or is not valid.']);
+  assert.ok(!JSON.stringify(result).includes(secret));
+});
+
+test('external references are rejected anywhere in a specification without a request', t => {
+  const fetched = t.mock.method(globalThis, 'fetch', () => { throw new Error('No request expected'); });
+  for (const $ref of [
+    'http://169.254.169.254/latest/meta-data', 'https://example.org/schema.json#/Order', '//example.org/a',
+    'file:///etc/passwd', '../other.yaml', '',
+  ]) {
+    for (const document of [
+      responding({ type: 'object', properties: { a: { $ref } } }),
+      spec({ '/orders': { $ref } }),
+      responding({}, { components: { schemas: { Unused: { $ref } } } }),
+    ])
+      assert.throws(() => load(document), { message: 'The specification uses an external $ref. Bundle it into one file first.' });
+  }
+  assert.equal(fetched.mock.callCount(), 0);
+});
+
+test('oversized, malformed and unsupported specifications are rejected without quoting them', () => {
+  const nested = (depth: number) => '['.repeat(depth) + ']'.repeat(depth);
+  const cases: [source: unknown, message: RegExp][] = [
+    ['#'.repeat(2 * 1024 * 1024 + 1), /larger than 2 MiB/],
+    ['é'.repeat(1024 * 1024 + 1), /larger than 2 MiB/],
+    [undefined, /must be text/],
+    ['{"openapi": "3.1.0", marker', /not valid JSON or YAML/],
+    ['openapi: 3.1.0\npaths: [marker', /not valid JSON or YAML/],
+    ['a: &a [x,x,x,x,x,x,x,x,x]\n' + 'bcdefghi'.replace(/./g, (key, i) =>
+      `${key}: &${key} [${Array(9).fill('*' + 'abcdefgh'[i])}]\n`) + 'openapi: 3.1.0', /not valid JSON or YAML|too large/],
+    ['swagger: "2.0"', /OpenAPI 3/],
+    ['openapi: 4.0.0', /OpenAPI 3/],
+    ['[]', /OpenAPI 3/],
+    [`{"openapi":"3.1.0","x":${nested(5000)}}`, /nested too deeply/],
+    ['{"openapi":"3.1.0","paths":[]}', /not a valid OpenAPI/],
+    ['{"openapi":"3.1.0","paths":{"/a":{"get":"marker"}}}', /not a valid OpenAPI/],
+    ['{"openapi":"3.1.0"}', /no operations/],
+    [JSON.stringify(responding({ $ref: '#/components/marker' })), /\$ref in the specification cannot be resolved/],
+    [JSON.stringify(responding({ $ref: '#/x' }, { x: { $ref: '#/x' } })), /\$ref in the specification cannot be resolved/],
+  ];
+  for (const [source, message] of cases)
+    assert.throws(() => importOpenApi(source as string), (error: Error) => message.test(error.message) && !error.message.includes('marker'),
+      String(source).slice(0, 60));
+});
+
+test('references that expand without end are cut short, and too many of them are refused', () => {
+  const schemas = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`S${i}`, i === 29 ? {} : {
+    type: 'object', properties: Object.fromEntries(['a', 'b', 'c'].map(key => [key, { $ref: `#/components/schemas/S${i + 1}` }])),
+  }]));
+  const operation = { get: { responses: { 200: jsonBody({ $ref: '#/components/schemas/S0' }) } } };
+  const repeated = (count: number) =>
+    spec(Object.fromEntries(Array.from({ length: count }, (_, i) => [`/orders${i}`, operation])), { components: { schemas } });
+  assert.equal(load(repeated(1)).warnings.length, 1);
+  assert.equal(accepts(repeated(1), { a: { a: 1 } }), false);
+  assert.throws(() => load(repeated(400)), /too large/);
+});
+
+const diff = (before: unknown, after: unknown) => diffOpenApiContracts(JSON.stringify(before), JSON.stringify(after));
+const summary = (changes: ContractBreakingChange[]) =>
+  changes.map(({ kind, severity, location }) => [kind, severity, location].filter(Boolean).join(' '));
+const order = (properties: Json, required: string[] = []) => ({ type: 'object', properties, required });
+
+test('a removed endpoint is a high severity change that names its verified and inferred dependents', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-diff-test', version: 1 };
+  const endpoint = { kind: 'api_endpoint', key: 'GET /v1/orders/{id}' } as const;
+  const scenario = { kind: 'scenario', key: 'project/orders' } as const;
+  const file = { kind: 'file', key: 'src/client.ts' } as const;
+  await graph.upsertNodes([endpoint, scenario, file].map(entity => ({ ...entity, ...fact })));
+  await graph.upsertEdges([
+    { from: scenario, to: endpoint, confidence: 'inferred', ...fact },
+    { from: file, to: endpoint, confidence: 'verified', ...fact },
+  ]);
+  const operation = { responses: { 200: jsonBody({}) } };
+  const before = JSON.stringify(spec({ '/orders/{id}': { get: operation, delete: operation } }));
+  const after = JSON.stringify(spec({ '/orders/{order}': { delete: operation } }));
+  assert.deepEqual(await diffOpenApiContracts(before, after, graph), [{
+    kind: 'endpoint-removed', severity: 'high', endpoint: 'GET /orders/{id}',
+    dependents: [{ ...file, confidence: 'verified' }, { ...scenario, confidence: 'inferred' }],
+  }]);
+});
+
+test('response changes that can break a consumer are flagged with their location', async () => {
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [order({ id: {}, name: {} }), order({ id: {} }), ['response-field-removed high 200 /name']],
+    [order({ id: {} }, ['id']), order({ id: {} }), ['response-field-optional medium 200 /id']],
+    [order({ id: { type: 'integer' } }), order({ id: { type: 'string' } }), ['response-type-changed high 200 /id']],
+    [{ type: 'number' }, { type: 'integer' }, ['response-type-narrowed medium 200']],
+    [{ type: ['string', 'null'] }, { type: 'string' }, ['response-type-narrowed medium 200']],
+    [{ type: 'string' }, { type: 'string', enum: ['a'] }, ['response-type-narrowed medium 200']],
+    [{ enum: ['a', 'b'] }, { enum: ['a'] }, ['response-type-narrowed medium 200']],
+    [{ anyOf: [{ type: 'string' }, { type: 'integer' }] }, { type: 'string' }, ['response-type-narrowed medium 200']],
+    [{ enum: ['a'] }, { enum: ['a', 'b'] }, ['response-type-widened medium 200']],
+    [{ type: 'string' }, { type: 'string', nullable: true }, ['response-type-widened medium 200']],
+    [{ type: 'array', items: order({ 'a/b': {} }) }, { type: 'array', items: order({}) }, ['response-field-removed high 200 /*/a~1b']],
+    [{ allOf: [order({ id: {} }), order({ name: {} })] }, order({ id: {} }), ['response-field-removed high 200 /name']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+});
+
+test('a removed success response or JSON body is flagged', async () => {
+  const get = (responses: Json) => spec({ '/orders': { get: { responses } } });
+  const body = jsonBody({ type: 'string' });
+  assert.deepEqual(summary(await diff(get({ 200: body, 404: body }), get({ 201: body }))), ['response-removed high 200']);
+  assert.deepEqual(summary(await diff(get({ 200: body }), get({ 200: {} }))), ['response-removed high 200']);
+  assert.deepEqual(await diff(get({ 200: body, 404: body }), get({ '2XX': body })), []);
+});
+
+test('new required request fields are flagged', async () => {
+  const post = (operation: Json) => spec({ '/orders': { post: { responses: { 201: {} }, ...operation } } });
+  const body = (schema: unknown, required = true) => post({ requestBody: { required, ...jsonBody(schema) } });
+  const query = (required: boolean) => post({ parameters: [{ name: 'limit', in: 'query', required }] });
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [body(order({ a: {} })), body(order({ a: {}, b: {} }, ['b'])), ['request-field-required high body /b']],
+    [body(order({ a: {} })), body(order({ a: {} }, ['a'])), ['request-field-required high body /a']],
+    [body(order({ a: order({}) })), body(order({ a: order({ b: {} }, ['b']) })), ['request-field-required high body /a/b']],
+    [post({}), query(true), ['request-field-required high query parameter limit']],
+    [query(false), query(true), ['request-field-required high query parameter limit']],
+    [body({}, false), body({}), ['request-field-required high body']],
+    [post({}), body(order({ a: {} }, ['a'])), ['request-field-required high body']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('backward-compatible changes are not flagged', async () => {
+  const before = spec({ '/orders/{id}': { post: {
+    parameters: [{ name: 'id', in: 'path', required: true }],
+    requestBody: jsonBody(order({ a: {} }, ['a'])), responses: { 200: jsonBody(order({ id: { type: 'integer' } })) },
+  } } });
+  const after = spec({
+    '/orders/{order}': { post: {
+      parameters: [{ name: 'order', in: 'path', required: true }, { name: 'limit', in: 'query' }],
+      requestBody: jsonBody(order({ a: {}, b: {}, c: order({ d: {} }, ['d']), e: { readOnly: true } }, ['e'])),
+      responses: { 200: jsonBody({ $ref: '#/components/schemas/Order' }), 409: {} },
+    } },
+    '/items': { get: { responses: {} } },
+  }, { components: { schemas: { Order: order({ id: { type: 'integer', description: 'The order' }, name: {} }, ['id', 'name']) } } });
+  assert.deepEqual(await diff(before, after), []);
+  assert.deepEqual(await diff(after, after), []);
+});
+
+test('a comparison of recursive schemas ends', async () => {
+  const tree = (properties: Json) => responding({ $ref: '#/components/schemas/Tree' }, { components: { schemas: { Tree: order({
+    ...properties, left: { $ref: '#/components/schemas/Tree' }, right: { oneOf: [{ $ref: '#/components/schemas/Tree' }, { type: 'null' }] },
+  }) } } });
+  assert.deepEqual(summary(await diff(tree({ name: {} }), tree({}))),
+    ['response-field-removed high 200 /name', 'response-field-removed high 200 /right/name']);
+});
+
+test('a comparison rejects unsafe specifications and never repeats a possible secret', async () => {
+  const good = responding({});
+  await assert.rejects(diff(good, responding({ $ref: 'http://169.254.169.254/' })), /external \$ref/);
+  await assert.rejects(diffOpenApiContracts('#'.repeat(2 * 1024 * 1024 + 1), JSON.stringify(good)), /larger than 2 MiB/);
+  const secret = 'sk-' + 'a1'.repeat(12);
+  await assert.rejects(diff(responding(order({ [secret]: {} })), responding(order({}))),
+    (error: Error) => /possible secret/.test(error.message) && !error.message.includes(secret));
+});
+
+test('the importer sends specifications and recordings to their own parsers', () => {
+  const yaml = `# Orders\n---\ninfo: { title: Orders }\nopenapi: 3.1.0\npaths: { /orders: { get: { responses: { 200: {} } } } }`;
+  const json = JSON.stringify(responding({ type: 'string' }), null, 2);
+  for (const source of [yaml, json, '\uFEFF' + json])
+    assert.deepEqual(importSource(source), { kind: 'openapi', ...importOpenApi(source) });
+
+  // Text about a specification inside a recording does not change what it is.
+  const recording = "await page.goto('/demo');\nawait page.getByLabel('Item').fill(`\nopenapi: 3.1.0`);";
+  const imported = importSource(recording);
+  assert.equal(imported.kind, 'recording');
+  assert.equal('steps' in imported && imported.steps.length, parseRecording(recording).steps.length);
+});
+
+test('the importer rejects unsafe specifications and other data', () => {
+  assert.throws(() => importSource('swagger: "2.0"\npaths: {}'), /Only OpenAPI 3/);
+  assert.throws(() => importSource(JSON.stringify(responding({ $ref: 'http://127.0.0.1:1/secret' }))), /external \$ref/);
+  assert.throws(() => importSource('openapi: 3.1.0\n' + '#'.repeat(2 * 1024 * 1024)), /larger than 2 MiB/);
+  assert.throws(() => importSource('{"title": "Not a specification"}'), /^Error: Line 1/);
+  assert.throws(() => importSource(undefined), /^Error: Line 1/);
+});

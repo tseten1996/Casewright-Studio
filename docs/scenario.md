@@ -123,6 +123,45 @@ The optional `customer` fields are `name`, `email`, `phone` and `address`. Their
 
 Other names, dates of birth and private details with no known pattern can remain. Read the draft before you approve it, then link it to a blueprint to run it.
 
+## OpenAPI specifications
+
+`src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet, and `api` scenarios have no runner yet.
+
+A specification is untrusted. The importer never opens a file or a network address. It refuses a file over 2 MiB, any `$ref` that leaves the file, and references that expand too far. Errors do not quote the file. Bundle a specification that is split across files before you import it.
+
+### Drafting scenarios
+
+`importOpenApi` returns `drafts` and `warnings`. Each operation becomes one unapproved draft with an `api` `scenario` and its `assertions`:
+
+- **Status:** the lowest documented 2xx or 3xx status. A `2XX` range or `default` counts as 200.
+- **Address:** the first server and the path. Without an absolute server address the draft uses `http://127.0.0.1`. Check the address before approval, because a specification often names a production server.
+- **Assertion:** one `schema` [assertion](#assertions) for the JSON response body, with `$ref` and `allOf` resolved. A schema with `properties` or `items` but no `type` is read as an object or array.
+
+A constraint that assertions cannot enforce, such as `not`, is left out, and so is a schema below the point where it repeats. This makes the check looser, never stricter, and adds a warning. A schema with a possible secret adds no assertion. An operation is skipped when its address contains a possible credential or a sensitive segment such as `auth`.
+
+An `api` payload has no parameters or request body. A warning names each draft that needs path values, required parameters or a body.
+
+### Comparing two versions
+
+`diffOpenApiContracts(before, after, graph)` lists the changes that can break a consumer of the old version. An empty list means that none of these were found:
+
+| Kind | Severity | Change |
+| --- | --- | --- |
+| `endpoint-removed` | high | The method and path no longer exist |
+| `response-removed` | high | A 2xx status or its JSON body no longer exists |
+| `response-field-removed` | high | A response field no longer exists |
+| `response-type-changed` | high | The old and new types have nothing in common |
+| `request-field-required` | high | A body field, the body, or a query, header or cookie parameter is newly required |
+| `response-field-optional` | medium | A response field is no longer always present |
+| `response-type-narrowed` | medium | Some types or listed values are no longer returned |
+| `response-type-widened` | medium | New types, `null` or listed values can be returned |
+
+Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`. A schema used several times in one body is reported where it first appears. Renaming a path parameter is not a change.
+
+`dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
+
+The comparison does not cover server addresses, security requirements, response headers, bodies that are not JSON, request types, or limits such as `maxLength`.
+
 ## Classification datasets
 
 `src/classification-eval.ts` scores an AI classifier against labeled examples and compares the run with a saved baseline. It takes parsed JSON, calls no model, and has no screen, server route or command yet. It is separate from the scenario kinds above.

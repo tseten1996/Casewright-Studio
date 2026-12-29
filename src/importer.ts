@@ -1,6 +1,7 @@
 // Recording input is data. Never import, transpile or run it.
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
+import { importOpenApi } from './openapi-import.js';
 import { sensitive } from './sensitive.js';
 import { roles, supportedKey, validateContainer, validateStep, validateUrl, recordingEnvironment } from './plan.js';
 
@@ -533,4 +534,20 @@ export function parseRecording(
     };
   }
   return { title: wrapped?.title ?? '', url, steps, warnings: [...warnings] };
+}
+
+// Decide by the first line of content, because a recorded value can quote a specification.
+function isSpecification(source: string) {
+  if (typeof source !== 'string') return false;
+  const text = source.replace(/^\uFEFF/, '');
+  const first = text.split('\n').find(line => line.trim() && !/^(?:#|---|%)/.test(line)) ?? '';
+  if (first.trimStart().startsWith('{')) return /["'{,\s](?:openapi|swagger)["']?\s*:/.test(text);
+  return /^["']?[\w-]+["']?\s*:/.test(first) && /^["']?(?:openapi|swagger)["']?\s*:/m.test(text);
+}
+
+/** Import an OpenAPI specification or a Playwright recording as an unapproved draft. */
+export function importSource(source: string) {
+  return isSpecification(source)
+    ? { kind: 'openapi' as const, ...importOpenApi(source) }
+    : { kind: 'recording' as const, ...parseRecording(source) };
 }
