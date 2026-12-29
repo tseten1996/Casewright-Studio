@@ -208,6 +208,14 @@ class Specification {
     return typeof $ref === 'string' && (/^3(?:\.0|$)/.test(String(this.root.openapi)) || Object.keys(rest).every(isNote));
   }
 
+  /** An object whose field is present with one of these JSON values. */
+  tagged(name: string, values: string[]): Node {
+    const key = JSON.stringify([name, values]);
+    const property = { enum: values.map(value => JSON.parse(value)) };
+    if (!this.#combined.has(key)) this.#combined.set(key, { properties: Object.fromEntries([[name, property]]), required: [name] });
+    return this.#combined.get(key);
+  }
+
   shape(reference: unknown): Shape {
     const schema = this.#follow(reference, node => this.#isAlias(node));
     const known = this.#shapes.get(schema);
@@ -440,12 +448,14 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   return { schema, complete: !omitted };
 }
 
-function jsonSchemaOf(spec: Specification, { content = {} }: Node): unknown {
-  const media = Object.entries(nodeOf(content)).find(([type]) => /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i.test(type));
-  if (!media) return;
-  // Without a schema, the body can be any JSON.
-  const { schema = true } = nodeOf(media[1]);
-  return schema;
+/** The JSON schemas of a body by media type. */
+function jsonSchemasOf({ content }: Node): Map<string, unknown> {
+  const media = Object.entries(nodeOf(content)).filter(([type]) => /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i.test(type));
+  return new Map(media.map(([type, value]) => {
+    // Without a schema, the body can be any JSON.
+    const { schema = true } = nodeOf(value);
+    return [type.toLowerCase().replace(/\s/g, '').replace(/;charset=[^;]*/, ''), schema];
+  }));
 }
 
 function serverAddress(servers: unknown[]): string | undefined {
@@ -470,7 +480,9 @@ function expectedResponse(responses: Node): { status: number; response: unknown 
 function parametersOf(spec: Specification, { item, operation }: Operation): Map<string, Node> {
   return new Map([...listOf(item.parameters), ...listOf(operation.parameters)].map(value => {
     const parameter = spec.resolve(value);
-    return [`${parameter.in} parameter ${parameter.name}`, parameter];
+    // Only header names ignore case.
+    const name = parameter.in === 'header' ? String(parameter.name).toLowerCase() : parameter.name;
+    return [`${parameter.in} ${name}`, parameter];
   }));
 }
 
@@ -506,7 +518,8 @@ export function importOpenApi(source: string): OpenApiImport {
       (operation.requestBody !== undefined && spec.resolve(operation.requestBody).required === true);
     if (needsInput) warnings.push(`${name}: Add the path values, required parameters or request body before approval.`);
 
-    const body = method === 'HEAD' ? undefined : jsonSchemaOf(spec, spec.resolve(expected.response));
+    const bodies = jsonSchemasOf(method === 'HEAD' ? {} : spec.resolve(expected.response));
+    const body = bodies.get('application/json') ?? [...bodies.values()][0];
     let assertions: ScenarioAssertion[] = [];
     if (body !== undefined) {
       const { schema, complete } = toAssertionSchema(spec, body);
@@ -534,6 +547,8 @@ type View = {
   properties: Map<string, unknown>;
   required: Set<string>;
   items: unknown;
+  // The alternatives that can be an object, with the values that each lists for its fields.
+  variants: { schema: unknown; values: Map<string, Set<string>> }[];
 };
 
 function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
@@ -542,6 +557,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
   const values = new Set<string>();
   const properties = new Map<string, unknown[]>();
   const items: unknown[] = [];
+  const variants: View['variants'] = [];
   let required: Set<string> | undefined;
   let anyType = false;
   let listed = true;
@@ -565,13 +581,20 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     if (allowed) for (const value of allowed) if (value !== null) values.add(JSON.stringify(value));
     if (!allowed && (!own.length || own.some(type => type !== 'null'))) listed = false;
     if (own.includes('array')) items.push(constraints.items ?? true);
-    if (!own.includes('object')) continue;
+    if (own.length && !own.includes('object')) continue;
     const visible = new Map([...shape.required].map((name): [string, unknown] => [name, true]));
     for (const [name, property] of shape.properties) visible.set(name, property);
+    const fieldValues = new Map<string, Set<string>>();
     for (const [name, property] of visible) {
-      if (spec.shape(property).constraints[hidden] === true) visible.delete(name);
-      else properties.set(name, [...properties.get(name) ?? [], property]);
+      const { [hidden]: isHidden, enum: known } = spec.shape(property).constraints;
+      if (isHidden === true) {
+        visible.delete(name);
+        continue;
+      }
+      properties.set(name, [...properties.get(name) ?? [], property]);
+      if (known) fieldValues.set(name, new Set(listOf(known).map(value => JSON.stringify(value))));
     }
+    variants.push({ schema, values: fieldValues });
     const needed = new Set([...shape.required].filter(name => visible.has(name)));
     // A field is guaranteed only when every alternative requires it.
     required = required ? required.intersection(needed) : needed;
@@ -583,6 +606,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     properties: new Map(Array.from(properties, ([name, found]) => [name, spec.combine('anyOf', found)])),
     required: required ?? new Set(),
     items: items.length ? spec.combine('anyOf', items) : true,
+    variants,
   };
 }
 
@@ -592,19 +616,67 @@ const place = (start: string, at: string) => at ? `${start} ${at}` : start;
 type Contracts = { before: Specification; after: Specification };
 type Report = (kind: ContractBreakingChange['kind'], location?: string) => void;
 
+/** A field that tells variants apart, because they list different values for it. */
+function tagOf({ variants }: View): string | undefined {
+  const lists = new Map<string, Set<string>>();
+  for (const { values } of variants) {
+    for (const [name, listed] of values) {
+      const first = lists.get(name) ?? listed;
+      if (listed.size !== first.size || !listed.isSubsetOf(first)) return name;
+      lists.set(name, first);
+    }
+  }
+}
+
+function onlyField(view: View, name: string): View {
+  return {
+    ...view, required: view.required.intersection(new Set([name])),
+    properties: new Map([...view.properties].filter(([key]) => key === name)),
+  };
+}
+
+/** The variants that allow these values of the tag, or that allow any value when none are given. */
+function variantsFor(spec: Specification, { variants }: View, tag: string, tagged?: string[]): unknown {
+  const matching = variants.filter(({ values }) => !values.has(tag) || (tagged && values.get(tag).has(tagged[0])));
+  if (!matching.length) return;
+  const schema = spec.combine('anyOf', matching.map(variant => variant.schema));
+  return tagged ? spec.combine('allOf', [schema, spec.tagged(tag, tagged)]) : schema;
+}
+
+/** The tag values of the old variants, grouped by the variants that allow them. */
+function tagGroups({ before }: Contracts, old: View, current: View, tag: string): string[][] {
+  const variants = [...old.variants, ...current.variants];
+  const listed = new Set(old.variants.flatMap(({ values }) => [...values.get(tag) ?? []]));
+  return [...Map.groupBy(listed, value => variants.map(({ values }) => {
+    before.visit();
+    return values.get(tag)?.has(value);
+  }).join()).values()];
+}
+
 /** Visit each pair of matching schemas once, at the shallowest place that uses it. */
 function compareSchemas(
-  { before, after }: Contracts, schemas: [before: unknown, after: unknown], hidden: 'readOnly' | 'writeOnly',
+  contracts: Contracts, schemas: [before: unknown, after: unknown], hidden: 'readOnly' | 'writeOnly',
   compare: (before: View, after: View, at: string) => void,
 ) {
+  const { before, after } = contracts;
   const seen = new Set<string>();
   const queue = [{ schemas, at: '' }];
   for (const { schemas: [old, current], at } of queue) {
     const key = `${before.id(before.shape(old))} ${after.id(after.shape(current))}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const oldView = viewOf(before, old, hidden);
-    const view = viewOf(after, current, hidden);
+    let oldView = viewOf(before, old, hidden);
+    let view = viewOf(after, current, hidden);
+    const tag = tagOf(oldView) ?? tagOf(view);
+    if (tag !== undefined) {
+      // Together the variants would hide a change to one of them, so compare only the tag here.
+      for (const values of [...tagGroups(contracts, oldView, view, tag), undefined]) {
+        const pair: [unknown, unknown] = [variantsFor(before, oldView, tag, values), variantsFor(after, view, tag, values)];
+        if (!pair.includes(undefined)) queue.push({ schemas: pair, at });
+      }
+      oldView = onlyField(oldView, tag);
+      view = onlyField(view, tag);
+    }
     compare(oldView, view, at);
     for (const [name, property] of oldView.properties)
       if (view.properties.has(name)) queue.push({ schemas: [property, view.properties.get(name)], at: field(at, name) });
@@ -642,42 +714,54 @@ function compareResponses(contracts: Contracts, before: Operation, after: Operat
   // A status that only one version names was covered by a range or the default in the other.
   for (const status of new Set([...Object.keys(documented), ...Object.keys(current)])) {
     const old = responseFor(documented, status);
-    if (old === undefined) continue;
+    if (old === undefined || isAnnotation(status)) continue;
     const response = responseFor(current, status);
-    const oldSchema = jsonSchemaOf(contracts.before, contracts.before.resolve(old));
-    const schema = response === undefined ? undefined : jsonSchemaOf(contracts.after, contracts.after.resolve(response));
-    if (response === undefined || (oldSchema !== undefined && schema === undefined)) {
-      if (/^2/.test(status)) report('response-removed', status);
+    const success = /^2/.test(status);
+    if (response === undefined) {
+      if (success) report('response-removed', status);
       continue;
     }
-    if (oldSchema === undefined) continue;
-    compareSchemas(contracts, [oldSchema, schema], 'writeOnly', (old, view, at) => {
-      compareTypes(old, view, place(status, at), report);
-      if (!view.types?.has('object')) return;
-      for (const name of old.properties.keys()) {
-        if (!view.properties.has(name)) report('response-field-removed', place(status, field(at, name)));
-        else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', place(status, field(at, name)));
-      }
-    });
+    const oldSchemas = jsonSchemasOf(contracts.before.resolve(old));
+    const schemas = jsonSchemasOf(contracts.after.resolve(response));
+    for (const [type, oldSchema] of oldSchemas) {
+      const start = oldSchemas.size > 1 ? `${status} ${type}` : status;
+      if (schemas.has(type)) compareBodies(contracts, [oldSchema, schemas.get(type)], start, report);
+      else if (success) report('response-removed', start);
+    }
   }
+}
+
+function compareBodies(contracts: Contracts, schemas: [before: unknown, after: unknown], start: string, report: Report) {
+  compareSchemas(contracts, schemas, 'writeOnly', (old, view, at) => {
+    compareTypes(old, view, place(start, at), report);
+    if (!view.types?.has('object')) return;
+    for (const name of old.properties.keys()) {
+      if (!view.properties.has(name)) report('response-field-removed', place(start, field(at, name)));
+      else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', place(start, field(at, name)));
+    }
+  });
 }
 
 function compareRequests(contracts: Contracts, before: Operation, after: Operation, report: Report) {
   const known = parametersOf(contracts.before, before);
-  for (const [name, { in: position, required }] of parametersOf(contracts.after, after))
+  for (const [key, { in: position, name, required }] of parametersOf(contracts.after, after))
     // A path value is part of the address, so its name can change.
-    if (position !== 'path' && required === true && known.get(name)?.required !== true) report('request-field-required', name);
+    if (position !== 'path' && required === true && known.get(key)?.required !== true)
+      report('request-field-required', `${position} parameter ${name}`);
 
   const bodyOf = (spec: Specification, { requestBody = {} }: Node) => spec.resolve(requestBody);
   const oldBody = bodyOf(contracts.before, before.operation);
   const body = bodyOf(contracts.after, after.operation);
   if (body.required === true && oldBody.required !== true) report('request-field-required', 'body');
-  const oldSchema = jsonSchemaOf(contracts.before, oldBody);
-  const schema = jsonSchemaOf(contracts.after, body);
-  if (oldSchema === undefined || schema === undefined) return;
-  compareSchemas(contracts, [oldSchema, schema], 'readOnly', (old, view, at) => {
-    for (const name of view.required) if (!old.required.has(name)) report('request-field-required', place('body', field(at, name)));
-  });
+  const schemas = jsonSchemasOf(body);
+  const oldSchemas = jsonSchemasOf(oldBody);
+  for (const [type, oldSchema] of oldSchemas) {
+    if (!schemas.has(type)) continue;
+    const start = oldSchemas.size > 1 ? `body ${type}` : 'body';
+    compareSchemas(contracts, [oldSchema, schemas.get(type)], 'readOnly', (old, view, at) => {
+      for (const name of view.required) if (!old.required.has(name)) report('request-field-required', place(start, field(at, name)));
+    });
+  }
 }
 
 async function dependentsOf({ root }: Specification, { method, route }: Operation, graph: Pick<GraphStore, 'queryDependents'>) {
@@ -707,8 +791,13 @@ export async function diffOpenApiContracts(
   const changes: ContractBreakingChange[] = [];
   for (const operation of contracts.before.operations) {
     const endpoint = `${operation.method} ${operation.route}`;
+    const reported = new Set<string>();
     const found: Omit<ContractBreakingChange, 'dependents'>[] = [];
     const report: Report = (kind, location) => {
+      // Several variants of a body can have the same change.
+      const change = `${kind} ${location}`;
+      if (reported.has(change)) return;
+      reported.add(change);
       checkSecret('Specification', `${endpoint} ${location ?? ''}`);
       found.push({ kind, severity: severities[kind], endpoint, ...(location && { location }) });
     };

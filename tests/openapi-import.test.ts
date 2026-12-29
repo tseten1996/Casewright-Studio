@@ -415,3 +415,74 @@ test('null sections are rejected before a comparison, and empty paths remove eve
   }
   assert.deepEqual(summary(await diff(good, spec({}))), ['endpoint-removed high']);
 });
+
+test('JSON bodies are matched by media type, whatever their order', async () => {
+  const media = (...entries: [type: string, schema: Json][]) =>
+    ({ content: Object.fromEntries(entries.map(([type, schema]) => [type, { schema }])) });
+  const get = (body: Json) => spec({ '/orders': { get: { responses: { 200: body } } } });
+  const post = (body: Json) => spec({ '/orders': { post: { requestBody: body, responses: { 201: {} } } } });
+  const plain = 'application/json', custom = 'application/vnd.orders+json';
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const before = get(media([plain, text], [custom, number]));
+
+  assert.deepEqual(summary(await diff(before, get(media([plain, text], [custom, integer])))),
+    ['response-type-narrowed medium 200 application/vnd.orders+json']);
+  assert.deepEqual(await diff(before, get(media([custom, number], [plain, text]))), []);
+  assert.deepEqual(summary(await diff(before, get(media([plain, text])))), ['response-removed high 200 application/vnd.orders+json']);
+  assert.deepEqual(await diff(get(media([plain, text])), get(media([custom, number], ['Application/JSON; charset=utf-8', text]))), []);
+
+  const old = post(media([plain, order({})], [custom, order({ id: {} })]));
+  assert.deepEqual(summary(await diff(old, post(media([plain, order({})], [custom, order({ id: {} }, ['id'])])))),
+    ['request-field-required high body application/vnd.orders+json /id']);
+  assert.deepEqual(await diff(old, post(media([custom, order({ id: {} })], [plain, order({})]))), []);
+
+  assert.equal(accepts(get(media([custom, number], [plain, text])), 'a'), true);
+});
+
+test('variants with different listed values are compared one by one', async () => {
+  const variant = (kind: string, properties: Json = {}, required: string[] = []) =>
+    order({ kind: { const: kind }, ...properties }, ['kind', ...required]);
+  const post = (...oneOf: Json[]) => spec({ '/orders': { post: { requestBody: jsonBody({ oneOf }), responses: { 201: {} } } } });
+  const get = (...oneOf: Json[]) => responding({ oneOf });
+  const id = { id: { type: 'string' } };
+  const a = variant('a', id), b = variant('b', id);
+  const nested = (required: string[]) => variant('a', { data: order({ x: {} }, required) });
+  const other = variant('b', { data: order({ y: {} }) });
+  const either = order({ kind: { enum: ['a', 'b'] }, ...id }, ['kind']);
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [post(a, b), post(variant('a', id, ['id']), b), ['request-field-required high body /id']],
+    [post(a, b), post(b, variant('a', id, ['id'])), ['request-field-required high body /id']],
+    [post(a, b), post(variant('a', id, ['id']), variant('b', id, ['id'])), ['request-field-required high body /id']],
+    [post(a, b), post(b, a), []],
+    [post(a, b), post(a, b, variant('c', id, ['id'])), []],
+    [post(a, b), post(either), []],
+    [post(either), post(b, variant('a', id, ['id'])), ['request-field-required high body /id']],
+    [post(nested([]), other), post(other, nested(['x'])), ['request-field-required high body /data/x']],
+    [post(order(id)), post(order(id, ['id']), {}), []],
+    [get(a, b), get(b, a), []],
+    [get(a, b), get(either), []],
+    [get(a, b), get(variant('a'), b), ['response-field-removed high 200 /id']],
+    [get(variant('a', id, ['id']), b), get(b, a), ['response-field-optional medium 200 /id']],
+    [get(a, b), get(a), ['response-type-narrowed medium 200 /kind']],
+    [get(a), get(a, b), ['response-type-widened medium 200 /kind']],
+    [get(a, b), get(order(id)), ['response-field-removed high 200 /kind']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('extensions beside statuses are ignored', async () => {
+  const get = (schema: Json) => spec({ '/orders': { get: { responses: { 200: jsonBody(schema), 'x-note': 'example' } } } });
+  assert.deepEqual(await diff(get({ type: 'number' }), get({ type: 'number' })), []);
+  assert.deepEqual(summary(await diff(get({ type: 'number' }), get({ type: 'integer' }))), ['response-type-narrowed medium 200']);
+});
+
+test('header names ignore case and other parameter names do not', async () => {
+  const get = (position: string, name: string, required = true) =>
+    spec({ '/orders': { get: { parameters: [{ in: position, name, required }], responses: {} } } });
+  assert.deepEqual(await diff(get('header', 'X-Region'), get('header', 'x-region')), []);
+  assert.deepEqual(summary(await diff(get('header', 'x-region', false), get('header', 'X-Region'))),
+    ['request-field-required high header parameter X-Region']);
+  assert.deepEqual(summary(await diff(get('query', 'Region'), get('query', 'region'))),
+    ['request-field-required high query parameter region']);
+});
