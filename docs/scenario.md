@@ -127,7 +127,7 @@ Other names, dates of birth and private details with no known pattern can remain
 
 `src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet, and `api` scenarios have no runner yet.
 
-A specification is untrusted. The importer never opens a file or a network address. It refuses a file over 2 MiB, any `$ref` that leaves the file, and references that expand too far. Errors do not quote the file. Bundle a specification that is split across files before you import it.
+A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and references that expand too far. Errors do not quote the file. Bundle a specification that is split across files before you import it.
 
 ### Drafting scenarios
 
@@ -155,6 +155,8 @@ An `api` payload has no parameters or request body. A warning names each draft t
 | `response-field-optional` | medium | A response field is no longer always present |
 | `response-type-narrowed` | medium | Some types or listed values are no longer returned |
 | `response-type-widened` | medium | New types, `null` or listed values can be returned |
+
+Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON.
 
 Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`. A schema used several times in one body is reported where it first appears. Renaming a path parameter is not a change.
 

@@ -9,7 +9,8 @@ import { checkSecret } from './sensitive.js';
 
 type Node = Record<string, unknown>;
 // One schema with its references followed and its allOf members merged.
-type Shape = { properties: Map<string, unknown>; required: Set<string>; constraints: Node };
+// Types and listed values are always arrays here, and an empty one means that no value is allowed.
+type Shape = { properties: Map<string, unknown>; required: Set<string>; unions: Node[]; constraints: Node };
 type Operation = { method: string; route: string; item: Node; operation: Node };
 
 export type OpenApiDraft = { scenario: Scenario; assertions: ScenarioAssertion[] };
@@ -52,7 +53,7 @@ const annotations = new Set([
   'discriminator', 'contentMediaType', 'contentEncoding', 'contentSchema', '$comment', '$schema', '$id', '$anchor', '$defs',
 ]);
 const checked = new Set([
-  'type', 'nullable', 'const', 'enum', 'anyOf', 'oneOf', 'items', 'additionalProperties', 'minItems', 'maxItems', 'uniqueItems',
+  'type', 'nullable', 'enum', 'items', 'additionalProperties', 'minItems', 'maxItems', 'uniqueItems',
   'minLength', 'maxLength', 'pattern', 'format', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
 ]);
 
@@ -68,7 +69,8 @@ function invalid(): never {
   throw new Error('The file is not a valid OpenAPI specification.');
 }
 
-function nodeOf(value: unknown): Node {
+// Only a missing section counts as empty. A null one is malformed.
+function nodeOf(value: unknown = {}): Node {
   return isNode(value) ? value : invalid();
 }
 
@@ -76,13 +78,35 @@ function listOf(value: unknown = []): unknown[] {
   return Array.isArray(value) ? value : invalid();
 }
 
+function jsonType(value: unknown) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return Number.isInteger(value) ? 'integer' : typeof value;
+}
+
+const allowsType = (types: unknown[], type: unknown) => types.includes(type) || (type === 'integer' && types.includes('number'));
+
+function commonTypes(first: unknown[], second: unknown[]) {
+  return [...new Set([...first.filter(type => allowsType(second, type)), ...second.filter(type => allowsType(first, type))])];
+}
+
+function commonValues(first: unknown[], second: unknown[]) {
+  const known = new Set(second.map(value => JSON.stringify(value)));
+  return first.filter(value => known.has(JSON.stringify(value)));
+}
+
 function parseDocument(source: string): unknown {
   if (typeof source !== 'string') throw new Error('The specification must be text.');
   if (Buffer.byteLength(source) > maxBytes) throw new Error('The specification is larger than 2 MiB.');
   const text = source.replace(/^\uFEFF/, '');
   try {
+    return JSON.parse(text);
+  } catch {
+    // YAML can also start with a brace, so try it next.
+  }
+  try {
     // Aliases stay within the parser's expansion limit, and warnings would print file contents.
-    return text.trimStart().startsWith('{') ? JSON.parse(text) : parseYaml(text, { logLevel: 'error' });
+    return parseYaml(text, { logLevel: 'error' });
   } catch {
     // Parser errors quote the file.
     throw new Error('The specification is not valid JSON or YAML.');
@@ -123,7 +147,7 @@ class Specification {
       throw new Error('Only OpenAPI 3.x specifications are supported.');
     checkDocument(document);
     this.root = document;
-    this.operations = Object.entries(nodeOf(document.paths ?? {})).filter(([route]) => route.startsWith('/'))
+    this.operations = Object.entries(nodeOf(document.paths)).filter(([route]) => route.startsWith('/'))
       .flatMap(([route, value]) => {
         const item = this.resolve(value);
         return methods.filter(method => Object.hasOwn(item, method))
@@ -210,17 +234,43 @@ class Specification {
   #merge(parts: Node[]): Shape {
     const properties = new Map<string, unknown[]>();
     const required = new Set<string>();
+    const items: unknown[] = [];
+    const unions: Node[] = [];
+    let types: unknown[] | undefined;
+    let values: unknown[] | undefined;
     // Without a prototype, a key such as __proto__ is only a key.
     const constraints: Node = Object.create(null);
-    for (const part of parts) {
+    for (const { nullable, ...part } of parts) {
+      const extra = nullable === true ? [null] : [];
+      if (nullable === true && part.type === undefined) constraints.nullable = true;
       for (const [key, value] of Object.entries(part)) {
-        if (key === 'properties') {
-          for (const [name, property] of Object.entries(nodeOf(value))) properties.set(name, [...properties.get(name) ?? [], property]);
-        } else if (key === 'required') {
-          for (const name of listOf(value)) required.add(String(name));
-        } else if (constraints[key] === undefined) constraints[key] = value;
-        // Keep the first value, which is still true of the merged schema, and mark the other as left out.
-        else if (!isAnnotation(key) && !isDeepStrictEqual(constraints[key], value)) constraints.conflict = true;
+        switch (key) {
+          case 'properties':
+            for (const [name, property] of Object.entries(nodeOf(value))) properties.set(name, [...properties.get(name) ?? [], property]);
+            break;
+          case 'required':
+            for (const name of listOf(value)) required.add(String(name));
+            break;
+          case 'type': {
+            const allowed = [value, ...extra.map(jsonType)].flat();
+            // JSON Schema has seven types, and comparing endless lists would be slow.
+            if (allowed.length > 8) invalid();
+            types = types ? commonTypes(types, allowed) : allowed;
+            break;
+          }
+          case 'enum': case 'const': {
+            const allowed = [...key === 'enum' ? listOf(value) : [value], ...extra];
+            values = values ? commonValues(values, allowed) : allowed;
+            break;
+          }
+          case 'items': items.push(value); break;
+          case 'anyOf': case 'oneOf': unions.push({ [key]: listOf(value) }); break;
+          default:
+            if (isAnnotation(key)) constraints[key] ||= value;
+            else if (constraints[key] === undefined) constraints[key] = value;
+            // Keep the first value, which is still true of the merged schema, and mark the other as left out.
+            else if (!isDeepStrictEqual(constraints[key], value)) constraints.conflict = true;
+        }
       }
     }
     // This keyword sees only the properties beside it, so merged properties would change its meaning.
@@ -228,25 +278,34 @@ class Specification {
       delete constraints.additionalProperties;
       constraints.conflict = true;
     }
+    if (types) constraints.type = types;
+    if (values) constraints.enum = types ? values.filter(value => allowsType(types, jsonType(value))) : values;
+    if (items.length) constraints.items = this.combine('allOf', items);
     return {
-      properties: new Map(Array.from(properties, ([name, schemas]) => [name, this.combine('allOf', schemas)])), required, constraints,
+      properties: new Map(Array.from(properties, ([name, schemas]) => [name, this.combine('allOf', schemas)])),
+      required, unions, constraints,
     };
   }
 
-  /** The alternatives of an anyOf or oneOf, each including the constraints beside it. */
-  alternatives({ properties, required, constraints }: Shape): { keyword: 'anyOf' | 'oneOf'; schemas: unknown[] } | undefined {
-    const keyword = constraints.anyOf === undefined ? 'oneOf' : 'anyOf';
-    if (constraints[keyword] === undefined) return;
-    const { [keyword]: options, ...rest } = constraints;
-    const beside = properties.size || required.size || Object.keys(rest).some(key => !isAnnotation(key));
+  /** The possible alternatives of the first anyOf or oneOf, each including the constraints beside it. */
+  alternatives({ properties, required, unions, constraints }: Shape): { keyword: string; schemas: unknown[] } | undefined {
+    if (!unions.length) return;
+    const [union, ...others] = unions;
+    const [[keyword, options]] = Object.entries(union);
+    // The whole schema is nullable, not each alternative.
+    const { nullable, ...rest } = constraints;
+    const beside = properties.size || required.size || others.length || Object.keys(rest).some(key => !isAnnotation(key));
     if (!beside) return { keyword, schemas: listOf(options) };
     const common = { ...rest, properties: Object.fromEntries(properties), required: [...required] };
-    return { keyword, schemas: listOf(options).map(option => this.combine('allOf', [common, option])) };
+    const schemas = listOf(options).map(option => this.combine('allOf', [common, option, ...others]));
+    return { keyword, schemas: schemas.filter(schema => !isImpossible(this.shape(schema))) };
   }
 }
 
+const isImpossible = ({ constraints }: Shape) => [constraints.type, constraints.enum].some(allowed => Array.isArray(allowed) && !allowed.length);
+
 function typesOf({ properties, required, constraints: { type, items, additionalProperties } }: Shape): unknown[] {
-  if (type !== undefined) return [type].flat();
+  if (type !== undefined) return listOf(type);
   // Authors often leave out the type beside these keywords.
   if (properties.size || required.size || additionalProperties !== undefined) return ['object'];
   return items === undefined ? [] : ['array'];
@@ -347,8 +406,10 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   function withoutNull(shape: Shape): Node {
     const { constraints } = shape;
     if (Object.keys(constraints).some(key => !checked.has(key) && !isAnnotation(key))) omit();
-    if (constraints.const !== undefined) return isPrimitive(constraints.const) ? { const: constraints.const } : omit();
     if (constraints.enum !== undefined) {
+      // A listed value can break a limit beside it.
+      const { type, enum: _, nullable, format, ...limits } = constraints;
+      if (shape.unions.length || formats.includes(format as string) || Object.keys(limits).some(key => checked.has(key))) omit();
       const values = listOf(constraints.enum);
       return values.length && values.every(isPrimitive) ? { enum: values } : omit();
     }
@@ -381,7 +442,10 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
 
 function jsonSchemaOf(spec: Specification, { content = {} }: Node): unknown {
   const media = Object.entries(nodeOf(content)).find(([type]) => /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i.test(type));
-  return media && nodeOf(media[1]).schema;
+  if (!media) return;
+  // Without a schema, the body can be any JSON.
+  const { schema = true } = nodeOf(media[1]);
+  return schema;
 }
 
 function serverAddress(servers: unknown[]): string | undefined {
@@ -424,7 +488,7 @@ export function importOpenApi(source: string): OpenApiImport {
     const address = serverAddress(listOf(operation.servers ?? item.servers ?? spec.root.servers));
     const absolute = address !== undefined && /^[a-z][a-z\d+.-]*:/i.test(address);
     const base = absolute ? address : `${placeholder}/${address ?? ''}`.replace(/(?<!:)\/+/g, '/').replace(/\/$/, '');
-    const expected = expectedResponse(nodeOf(operation.responses ?? {}));
+    const expected = expectedResponse(nodeOf(operation.responses));
     const name = `${method} ${route}`;
     let scenario: Scenario;
     try {
@@ -472,12 +536,6 @@ type View = {
   items: unknown;
 };
 
-function jsonType(value: unknown) {
-  if (value === null) return 'null';
-  if (Array.isArray(value)) return 'array';
-  return Number.isInteger(value) ? 'integer' : typeof value;
-}
-
 function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Set([root]);
   const types = new Set<unknown>();
@@ -499,7 +557,8 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
       for (const alternative of alternatives.schemas) schemas.add(alternative);
       continue;
     }
-    const allowed = constraints.const === undefined ? constraints.enum && listOf(constraints.enum) : [constraints.const];
+    if (isImpossible(shape)) continue;
+    const allowed = constraints.enum && listOf(constraints.enum);
     const own = allowed ? allowed.map(jsonType) : typesOf(shape);
     for (const type of own) types.add(type);
     if (!own.length) anyType = true;
@@ -555,41 +614,43 @@ function compareSchemas(
 
 // Each type or listed value of the first that the second does not allow.
 function exceeds(first: View, second: View) {
-  const allows = (type: unknown) => !second.types || second.types.has(type) || (type === 'integer' && second.types.has('number'));
-  if (first.types ? ![...first.types].every(allows) : second.types) return true;
+  if (second.types && !(first.types && [...first.types].every(type => allowsType([...second.types], type)))) return true;
   return Boolean(second.values && !(first.values?.isSubsetOf(second.values)));
 }
 
 function overlaps({ types: first }: View, { types: second }: View) {
   if (!first || !second) return true;
-  const widen = (types: Set<unknown>) => new Set([...types].map(type => type === 'integer' ? 'number' : type));
-  return !widen(first).isDisjointFrom(widen(second));
+  return commonTypes([...first], [...second]).length > 0;
 }
 
 function compareTypes(before: View, after: View, location: string, report: Report) {
   // Without a documented type, a consumer had no guarantee to lose.
-  if (!before.types) return;
+  if (!before.types?.size) return;
   if (!overlaps(before, after)) return report('response-type-changed', location);
   if (exceeds(before, after)) report('response-type-narrowed', location);
   if (exceeds(after, before)) report('response-type-widened', location);
 }
 
+function responseFor(responses: Node, status: string): unknown {
+  const key = [status, `${status[0]}XX`, 'default'].find(name => Object.hasOwn(responses, name));
+  return key && responses[key];
+}
+
 function compareResponses(contracts: Contracts, before: Operation, after: Operation, report: Report) {
-  const current = nodeOf(after.operation.responses ?? {});
-  for (const [status, response] of Object.entries(nodeOf(before.operation.responses ?? {}))) {
-    const success = /^2/.test(status);
-    const match = [status, `${status[0]}XX`, 'default'].find(key => Object.hasOwn(current, key));
-    if (!match) {
-      if (success) report('response-removed', status);
+  const documented = nodeOf(before.operation.responses);
+  const current = nodeOf(after.operation.responses);
+  // A status that only one version names was covered by a range or the default in the other.
+  for (const status of new Set([...Object.keys(documented), ...Object.keys(current)])) {
+    const old = responseFor(documented, status);
+    if (old === undefined) continue;
+    const response = responseFor(current, status);
+    const oldSchema = jsonSchemaOf(contracts.before, contracts.before.resolve(old));
+    const schema = response === undefined ? undefined : jsonSchemaOf(contracts.after, contracts.after.resolve(response));
+    if (response === undefined || (oldSchema !== undefined && schema === undefined)) {
+      if (/^2/.test(status)) report('response-removed', status);
       continue;
     }
-    const oldSchema = jsonSchemaOf(contracts.before, contracts.before.resolve(response));
-    const schema = jsonSchemaOf(contracts.after, contracts.after.resolve(current[match]));
     if (oldSchema === undefined) continue;
-    if (schema === undefined) {
-      if (success) report('response-removed', status);
-      continue;
-    }
     compareSchemas(contracts, [oldSchema, schema], 'writeOnly', (old, view, at) => {
       compareTypes(old, view, place(status, at), report);
       if (!view.types?.has('object')) return;

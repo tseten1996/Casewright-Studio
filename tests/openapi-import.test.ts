@@ -338,3 +338,80 @@ test('the importer rejects unsafe specifications and other data', () => {
   assert.throws(() => importSource('{"title": "Not a specification"}'), /^Error: Line 1/);
   assert.throws(() => importSource(undefined), /^Error: Line 1/);
 });
+
+test('the order of allOf clauses never changes a comparison', async () => {
+  const cases: [clauses: Json[], before: Json, expected: string[]][] = [
+    [[{ type: 'number' }, { type: 'integer' }], { type: 'number' }, ['response-type-narrowed medium 200']],
+    [[{ type: ['string', 'null'] }, { type: ['string', 'integer'] }], { type: 'string' }, []],
+    [[{ enum: ['a', 'b'] }, { enum: ['b', 'c'] }], { enum: ['a', 'b'] }, ['response-type-narrowed medium 200']],
+    [[{ enum: ['a', 'b'] }, { const: 'b' }], { const: 'b' }, []],
+    [[{ enum: ['a', 1] }, { type: 'string' }], { enum: ['a'] }, []],
+    [[{ type: 'array', items: { type: 'number' } }, { items: { type: 'integer' } }], { type: 'array', items: { type: 'number' } },
+      ['response-type-narrowed medium 200 /*']],
+    [[{ oneOf: [{ type: 'string' }, { type: 'integer' }] }, { oneOf: [{ type: 'integer' }, { type: 'boolean' }] }],
+      { anyOf: [{ type: 'integer' }, { type: 'string' }] }, ['response-type-narrowed medium 200']],
+    [[{ type: 'string', nullable: true }, { nullable: false }], { type: 'string' }, ['response-type-widened medium 200']],
+  ];
+  for (const [clauses, before, expected] of cases) {
+    const [forward, reversed] = [clauses, clauses.toReversed()].map(allOf => responding({ allOf }));
+    for (const after of [forward, reversed])
+      assert.deepEqual(summary(await diff(responding(before), after)), expected, JSON.stringify([before, clauses]));
+    assert.deepEqual(await diff(forward, reversed), [], JSON.stringify(clauses));
+    assert.deepEqual(await diff(reversed, forward), [], JSON.stringify(clauses));
+  }
+});
+
+test('constraints beside listed values never make oneOf reject a valid body', () => {
+  const limited = responding({ oneOf: [{ enum: ['alpha', 'beta'], maxLength: 4 }, { const: 'alpha' }] });
+  assert.equal(accepts(limited, 'alpha'), true);
+  assert.equal(accepts(limited, 'gamma'), false);
+  assert.equal(load(limited).warnings.length, 1);
+  const typed = responding({ oneOf: [{ type: 'string', enum: ['a', 1] }, { const: 1 }] });
+  assert.deepEqual(load(typed).warnings, []);
+  assert.deepEqual(['a', 1, 2].map(value => accepts(typed, value)), [true, true, false]);
+});
+
+test('each status in either version is compared by exact, range and default precedence', async () => {
+  const get = (responses: Record<string, Json>) => spec({ '/orders': { get: {
+    responses: Object.fromEntries(Object.entries(responses).map(([status, schema]) => [status, jsonBody(schema)])),
+  } } });
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [get({ '2XX': number }), get({ '2XX': number, 200: integer }), ['response-type-narrowed medium 200']],
+    [get({ '2XX': number }), get({ '2XX': number, 200: number }), []],
+    [get({ '2XX': number, 200: integer }), get({ '2XX': number }), ['response-type-widened medium 200']],
+    [get({ default: text, '2XX': number }), get({ default: text, '2XX': number, 200: number, 404: text }), []],
+    [get({ default: text }), get({ default: text, '4XX': number }), ['response-type-changed high 4XX']],
+    [get({ 200: number }), get({ 200: number, 201: text }), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('a JSON body without a schema is compared as an unconstrained body', async () => {
+  const post = (media: Json) => spec({ '/orders': { post: {
+    requestBody: { content: { 'application/json': media } }, responses: { 201: {} },
+  } } });
+  assert.deepEqual(summary(await diff(post({}), post({ schema: order({ id: {} }, ['id']) }))), ['request-field-required high body /id']);
+  assert.deepEqual(await diff(post({}), post({ schema: order({ id: {} }) })), []);
+});
+
+test('indented and flow YAML reach the specification parser through both entry points', () => {
+  const block = 'openapi: 3.1.0\npaths:\n  /orders:\n    get: { responses: { 200: {} } }';
+  const flow = '{openapi: 3.1.0, paths: {/orders: {get: {responses: {200: {}}}}}}';
+  for (const source of [block.replace(/^/gm, '  '), '  # Orders\n' + block, flow, '\n' + flow, '---\n' + flow, '--- ' + flow]) {
+    const imported = importOpenApi(source);
+    assert.equal(imported.drafts.length, 1, source);
+    assert.deepEqual(importSource(source), { kind: 'openapi', ...imported }, source);
+  }
+  assert.equal(importSource("  await page.goto('/demo');").kind, 'recording');
+});
+
+test('null sections are rejected before a comparison, and empty paths remove every endpoint', async () => {
+  const good = responding({});
+  for (const malformed of [spec(null), spec({ '/orders': { get: { responses: null } } }), spec({ '/orders': { get: { responses: { 200: null } } } }), responding(null)]) {
+    await assert.rejects(diff(good, malformed), /not a valid OpenAPI/);
+    await assert.rejects(diff(malformed, good), /not a valid OpenAPI/);
+  }
+  assert.deepEqual(summary(await diff(good, spec({}))), ['endpoint-removed high']);
+});
