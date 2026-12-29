@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { agentSpecDigest, runAgentScenario, type AgentSource, validateAgentSpec } from './agent-eval.js';
+import { type DbAdapter, dbAssertionsDigest, runDbAssertions } from './db-assertions.js';
 import type { DemoWorkerInput, DemoWorkerOutput } from './demo-worker.js';
 import { runLocal } from './local-runner.js';
 import type { Plan } from './plan.js';
@@ -152,6 +153,34 @@ export function agentRunner({ spec, approvedSpecDigest, source }: {
   };
 }
 
+export type PostDbAssertions = {
+  specs: unknown;
+  // Take this from the stored human approval. Never compute it from the checks being run.
+  approvedDigest: string | undefined;
+  adapter: DbAdapter;
+  // See runDbAssertions. A person must confirm that the database is disposable.
+  confirmDisposableWrites?: boolean;
+};
+
+function withDbAssertions(runner: ScenarioRunner, hook: PostDbAssertions, deadline: number): ScenarioRunner {
+  const { specs, approvedDigest, adapter, confirmDisposableWrites } = hook;
+  if (!approvedDigest) throw new Error('Review and approve these database checks before running them.');
+  // Run the approved copy, so a later change to the input has no effect.
+  const checked = structuredClone(specs);
+  if (dbAssertionsDigest(checked, confirmDisposableWrites) !== approvedDigest)
+    throw new Error('The database checks changed after approval. Review and approve this version.');
+  return {
+    kind: runner.kind,
+    async run(scenario, { signal }) {
+      const outcome = await runner.run(scenario, { signal });
+      if (outcome?.passed !== true || signal.aborted) return outcome;
+      const { passed, message, checks } = await runDbAssertions(
+        checked, adapter, { confirmDisposableWrites, signal, deadline });
+      return { passed, message: message ?? outcome.message, evidence: { ...outcome.evidence, dbAssertions: checks } };
+    },
+  };
+}
+
 export type ScenarioRunOptions = {
   registry: RunnerRegistry;
   // Take this from the stored human approval. Never compute it from the scenario being run.
@@ -160,6 +189,8 @@ export type ScenarioRunOptions = {
   timeoutMs?: number;
   // Extra values to scrub. Configured keys and values the plan types are always included.
   secrets?: string[];
+  // Checks the database after the scenario passes.
+  postDbAssertions?: PostDbAssertions;
   // Saves the scrubbed result as a Proof Pack.
   proofs?: Pick<ReturnType<typeof proofStore>, 'saveRun'>;
 };
@@ -254,7 +285,7 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
   const scenario = validateScenario(input);
   const digest = scenarioDigest(scenario);
   if (digest !== options.approvedDigest) throw new StaleApprovalError();
-  const runner = options.registry.get(scenario.kind);
+  const registered = options.registry.get(scenario.kind);
   const { timeoutMs = 120_000 } = options;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeout)
     throw new Error(`Choose a deadline from 1 to ${maxTimeout} ms.`);
@@ -266,6 +297,8 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   const startedAt = new Date().toISOString();
   const start = performance.now();
+  const runner = options.postDbAssertions
+    ? withDbAssertions(registered, options.postDbAssertions, start + timeoutMs) : registered;
   const timer = setTimeout(() => deadline.abort(expired), timeoutMs);
   let output: ReturnType<typeof sanitize>, cause: ScenarioRunResult['cause'], note = '';
   try {
