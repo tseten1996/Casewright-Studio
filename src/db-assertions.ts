@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { type AssertionResult, evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
+import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
 
 type Param = string | number | null;
@@ -20,8 +20,9 @@ export type DbAssertionSpec = {
   assertions: ScenarioAssertion[];
 };
 
-// Leaves out the actual values, because rows can hold private data that no scrubber recognizes.
-type DbAssertionResult = Omit<AssertionResult, 'diff'> & { diff: { path: string; expected: string }[] };
+// Repeats the approved assertion instead of its diff. A diff can quote values and object keys from rows,
+// which can be private in ways that no scrubber recognizes.
+type DbAssertionResult = ScenarioAssertion & { passed: boolean };
 export type DbCheck = { name: string; passed: boolean; count?: number; results: DbAssertionResult[] };
 export type DbAssertionReport = { passed: boolean; message?: string; checks: DbCheck[] };
 
@@ -47,7 +48,8 @@ function checkSql(field: string, sql: string, confirmDisposableWrites: boolean) 
     throw new Error(`${field} must be one statement without comments or text literals. Use parameters for values.`);
   const reads = /^\s*(?:select|with)\b/i.test(code) && !/\b(?:insert|update|delete|merge|into)\b/i.test(code);
   const writes = /^\s*(?:with|insert|replace|update|delete|merge|create|alter|drop|truncate)\b/i.test(code);
-  if (!reads && !(confirmDisposableWrites && writes))
+  // Callers can pass untyped data, so a value such as "false" must not count as a confirmation.
+  if (!reads && !(confirmDisposableWrites === true && writes))
     throw new Error(`${field} must be a read-only SELECT statement.`);
 }
 
@@ -72,20 +74,24 @@ export function dbAssertionsDigest(input: unknown, confirmDisposableWrites = fal
   return createHash('sha256').update(JSON.stringify(validateDbAssertions(input, confirmDisposableWrites))).digest('hex');
 }
 
-export async function runDbAssertions(input: unknown, adapter: DbAdapter, { confirmDisposableWrites, signal }: {
+export async function runDbAssertions(input: unknown, adapter: DbAdapter, {
+  confirmDisposableWrites, signal, deadline = Infinity,
+}: {
   // Set this only after a person confirms that the database is disposable. The built-in adapters stay read-only.
   confirmDisposableWrites?: boolean; signal?: AbortSignal;
+  // A performance.now() time after which no query starts. Blocking work can delay the signal past it.
+  deadline?: number;
 } = {}): Promise<DbAssertionReport> {
   const specs = validateDbAssertions(input, confirmDisposableWrites);
   const checks: DbCheck[] = [];
   let message: string | undefined;
   for (const { name, sql, params, assertions } of specs) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || performance.now() >= deadline) break;
     try {
       const rows = await adapter.query(sql, params, signal);
       if (rows.length > maxRows) throw new Error('Too many rows.');
-      const results = evaluateAssertions({ count: rows.length, rows }, assertions).map(result => (
-        { ...result, diff: result.diff.map(({ path, expected }) => ({ path, expected })) }));
+      const results = evaluateAssertions({ count: rows.length, rows }, assertions)
+        .map(({ passed }, i) => ({ ...assertions[i], passed }));
       const failed = results.find(result => !result.passed);
       if (failed) message ??= `Database check "${name}" failed at ${failed.path || 'the whole result'}.`;
       checks.push({ name, passed: !failed, count: rows.length, results });

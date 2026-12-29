@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import {
   dbAssertionsDigest, postgresReadOnlyAdapter, runDbAssertions, sqliteReadOnlyAdapter, validateDbAssertions,
   type DbAdapter, type DbAssertionSpec,
 } from '../src/db-assertions.js';
+import { proofStore } from '../src/proof-store.js';
 import { RunnerRegistry, runScenario, type ScenarioRunner, type ScenarioRunOptions } from '../src/scenario-runner.js';
 import { scenarioDigest, type Scenario } from '../src/scenario.js';
 
@@ -89,7 +90,7 @@ test('rows, counts, duplicates and references are checked with parameters', asyn
   assert.deepEqual(await runDbAssertions([orphans], adapter), {
     passed: false, message: 'Database check "orders" failed at /count.',
     checks: [{ name: 'orders', passed: false, count: 1, results: [
-      { check: 'equals', path: '/count', passed: false, diff: [{ path: '/count', expected: '0' }] },
+      { check: 'equals', path: '/count', value: 0, passed: false },
     ] }],
   });
 });
@@ -182,10 +183,13 @@ const createOrder: Scenario = {
   payload: { title: 'Create an order', url: 'https://example.org/orders', method: 'POST', status: 201 },
 };
 
-function run(runner: ScenarioRunner['run'], postDbAssertions: ScenarioRunOptions['postDbAssertions']) {
+function run(
+  runner: ScenarioRunner['run'], postDbAssertions: ScenarioRunOptions['postDbAssertions'],
+  options: Partial<ScenarioRunOptions> = {},
+) {
   const registry = new RunnerRegistry();
   registry.register({ kind: 'api', run: runner });
-  return runScenario(createOrder, { registry, approvedDigest: scenarioDigest(createOrder), postDbAssertions });
+  return runScenario(createOrder, { registry, approvedDigest: scenarioDigest(createOrder), postDbAssertions, ...options });
 }
 
 test('an approved API scenario checks the rows that its request created', async t => {
@@ -231,4 +235,63 @@ test('database checks are skipped when the scenario itself fails', async () => {
   const result = await run(async () => ({ passed: false, message: 'Received 500.' }),
     { specs, approvedDigest: dbAssertionsDigest(specs), adapter: untouched });
   assert.equal(result.message, 'Received 500.');
+});
+
+test('only the value true confirms writes', async () => {
+  const specs = [check('DELETE FROM orders')];
+  const approvedDigest = dbAssertionsDigest(specs, true);
+  for (const value of ['false', 'true', 1, {}, null]) {
+    const confirmDisposableWrites = value as unknown as boolean;
+    await assert.rejects(runDbAssertions(specs, untouched, { confirmDisposableWrites }), /read-only/);
+    await assert.rejects(run(async () => assert.fail('The runner must not start'),
+      { specs, approvedDigest, adapter: untouched, confirmDisposableWrites }), /read-only/);
+  }
+});
+
+test('stored object keys never reach the result or the saved evidence', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'casewright-db-proof-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const adapter: DbAdapter = { query: async () => [{ data: { 'customer-ada': { visits: 2 } } }] };
+  const assertions: DbAssertionSpec['assertions'] = [
+    { check: 'equals', path: '/rows/0/data', value: {} },
+    { check: 'schema', path: '/rows/0/data', schema: { type: 'object', additionalProperties: false } },
+    { check: 'schema', path: '', schema: { type: 'object', additionalProperties: { type: 'string' } } },
+    { check: 'schema', path: '/rows/0/data', schema: { type: 'object', additionalProperties: { type: 'string' } } },
+  ];
+  const specs = [{ ...check('SELECT data FROM customers'), assertions }];
+  const report = await runDbAssertions(specs, adapter);
+  assert.deepEqual(report.checks[0].results.map(item => item.passed), [false, false, false, false]);
+  const result = await run(async () => ({ passed: true }),
+    { specs, approvedDigest: dbAssertionsDigest(specs), adapter }, { proofs: proofStore(dir) });
+  assert.equal(result.verdict, 'failed');
+  const saved = await readFile(join(dir, 'proof', result.proofId, 'verdict.json'), 'utf8');
+  assert.match(saved, /dbAssertions/);
+  for (const output of [JSON.stringify(report), JSON.stringify(result), saved])
+    assert.ok(!output.includes('customer-ada'));
+});
+
+// Blocks the event loop, so the deadline timer cannot fire.
+function block(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+test('no database query starts after the deadline', async () => {
+  const specs = [check('SELECT 1'), check('SELECT 2')];
+  const approvedDigest = dbAssertionsDigest(specs);
+  const late = await run(async () => {
+    block(300);
+    return { passed: true };
+  }, { specs, approvedDigest, adapter: untouched }, { timeoutMs: 200 });
+  assert.equal(late.cause, 'timed out');
+  assert.deepEqual(late.evidence.dbAssertions, []);
+
+  const queries: string[] = [];
+  const adapter: DbAdapter = { query: async sql => {
+    queries.push(sql);
+    block(300);
+    return [{ id: 1 }];
+  } };
+  const slow = await run(async () => ({ passed: true }), { specs, approvedDigest, adapter }, { timeoutMs: 200 });
+  assert.equal(slow.cause, 'timed out');
+  assert.deepEqual(queries, ['SELECT 1']);
 });

@@ -61,12 +61,12 @@ The [assertions](#assertions) read `count` and `rows`. To check references, sele
 
 - **Approval:** the scenario digest does not cover these checks. Pass them as `specs`, with an `approvedDigest` from a second stored human approval of `dbAssertionsDigest(specs)`. A missing or different digest stops the run before the scenario starts.
 - **Statements:** each check is one `SELECT`, which may start with `WITH`. Write statements are refused before any query runs, and so are semicolons, comments, text literals, backslashes, square brackets and backticks. Put values in `params`, as text, numbers or null. Quote a column that is named after a keyword, such as `"update"`.
-- **SQLite:** `sqliteReadOnlyAdapter(file)` opens the file read-only and takes one `?` for each parameter. SQLite can still create `-wal` and `-shm` files beside a database in WAL mode. A query cannot be interrupted once it starts, not even by the deadline, so keep it short.
+- **SQLite:** `sqliteReadOnlyAdapter(file)` opens the file read-only and takes one `?` for each parameter. SQLite can still create `-wal` and `-shm` files beside a database in WAL mode. A query cannot be interrupted once it starts, not even by the deadline, so keep it short. No further query starts after the deadline.
 - **PostgreSQL:** `postgresReadOnlyAdapter(connect)` takes a function that returns a connected `Client` from the `pg` package, version 8.12 or later. Studio does not include `pg`. Parameters are `$1`, `$2` and so on. Each query has its own connection and read-only transaction, and cancelling disconnects it. A read-only transaction does not stop every function with side effects, so also connect as a role that can only read. PostgreSQL returns `count(*)` as text, so write `count(*)::int` to compare it with a number.
 - **Credentials:** a connection string in a check is refused. Read it from a local environment variable inside `connect`, and also pass it in `secrets` so it is scrubbed.
-- **Evidence:** `dbAssertions` holds the row count and the path and expected value of each difference, but not the stored value. A query error gives only its code.
+- **Evidence:** `dbAssertions` holds the row count and repeats each approved assertion with whether it passed. It never quotes stored values or keys, so it does not show what differed. A query error gives only its code.
 
-`confirmDisposableWrites: true` also allows one write statement in each check. Set it only after a person confirms that the database is disposable. Both adapters above stay read-only, so a write also needs your own `DbAdapter`.
+Only the exact value `confirmDisposableWrites: true` also allows one write statement in each check. Set it only after a person confirms that the database is disposable. Both adapters above stay read-only, so a write also needs your own `DbAdapter`.
 
 ## Agent trajectories
 

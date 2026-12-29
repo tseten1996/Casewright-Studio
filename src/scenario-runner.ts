@@ -162,7 +162,7 @@ export type PostDbAssertions = {
   confirmDisposableWrites?: boolean;
 };
 
-function withDbAssertions(runner: ScenarioRunner, hook: PostDbAssertions): ScenarioRunner {
+function withDbAssertions(runner: ScenarioRunner, hook: PostDbAssertions, deadline: number): ScenarioRunner {
   const { specs, approvedDigest, adapter, confirmDisposableWrites } = hook;
   if (!approvedDigest) throw new Error('Review and approve these database checks before running them.');
   // Run the approved copy, so a later change to the input has no effect.
@@ -174,7 +174,8 @@ function withDbAssertions(runner: ScenarioRunner, hook: PostDbAssertions): Scena
     async run(scenario, { signal }) {
       const outcome = await runner.run(scenario, { signal });
       if (outcome?.passed !== true || signal.aborted) return outcome;
-      const { passed, message, checks } = await runDbAssertions(checked, adapter, { confirmDisposableWrites, signal });
+      const { passed, message, checks } = await runDbAssertions(
+        checked, adapter, { confirmDisposableWrites, signal, deadline });
       return { passed, message: message ?? outcome.message, evidence: { ...outcome.evidence, dbAssertions: checks } };
     },
   };
@@ -285,7 +286,6 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
   const digest = scenarioDigest(scenario);
   if (digest !== options.approvedDigest) throw new StaleApprovalError();
   const registered = options.registry.get(scenario.kind);
-  const runner = options.postDbAssertions ? withDbAssertions(registered, options.postDbAssertions) : registered;
   const { timeoutMs = 120_000 } = options;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeout)
     throw new Error(`Choose a deadline from 1 to ${maxTimeout} ms.`);
@@ -297,6 +297,8 @@ export async function runScenario(input: unknown, options: ScenarioRunOptions): 
   const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
   const startedAt = new Date().toISOString();
   const start = performance.now();
+  const runner = options.postDbAssertions
+    ? withDbAssertions(registered, options.postDbAssertions, start + timeoutMs) : registered;
   const timer = setTimeout(() => deadline.abort(expired), timeoutMs);
   let output: ReturnType<typeof sanitize>, cause: ScenarioRunResult['cause'], note = '';
   try {
