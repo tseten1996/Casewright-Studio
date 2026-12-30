@@ -10,7 +10,14 @@ import { checkSecret } from './sensitive.js';
 type Node = Record<string, unknown>;
 // One schema with its references followed and its allOf members merged.
 // Types and listed values are always arrays here, and an empty one means that no value is allowed.
-type Shape = { properties: Map<string, unknown>; required: Set<string>; unions: Node[]; constraints: Node };
+type Shape = {
+  properties: Map<string, unknown>;
+  required: Set<string>;
+  // The schema of the fields that no member names, or false when they are refused. Undefined when no member limits them.
+  others: unknown;
+  unions: Node[];
+  constraints: Node;
+};
 type Operation = { method: string; route: string; item: Node; operation: Node };
 
 export type OpenApiDraft = { scenario: Scenario; assertions: ScenarioAssertion[] };
@@ -33,7 +40,7 @@ export type ContractBreakingChange = {
   severity: 'high' | 'medium';
   // The method and path in the old specification.
   endpoint: string;
-  // A status, a parameter or "body", then a JSON Pointer in which * stands for any array item.
+  // A status, a parameter or "body", then a JSON Pointer in which * stands for any array item or dictionary value.
   location?: string;
   dependents: GraphDependent[];
 };
@@ -57,13 +64,18 @@ const checked = new Set([
   'minLength', 'maxLength', 'pattern', 'format', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf',
 ]);
 
+// How two values of a limit are merged.
+const tightest = new Map([
+  ['minimum', Math.max], ['exclusiveMinimum', Math.max], ['maximum', Math.min], ['exclusiveMaximum', Math.min],
+]);
+
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isAnnotation = (key: string) => annotations.has(key) || key.startsWith('x-');
 // These two change which fields a body must have. Other annotations never affect a check.
 const isNote = (key: string) => isAnnotation(key) && key !== 'readOnly' && key !== 'writeOnly';
 const isPrimitive = (value: unknown) => value === null || typeof value !== 'object';
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
-const isNumber = (value: unknown) => typeof value === 'number';
+const isNumber = (value: unknown): value is number => typeof value === 'number';
 
 function invalid(): never {
   throw new Error('The file is not a valid OpenAPI specification.');
@@ -93,6 +105,27 @@ function commonTypes(first: unknown[], second: unknown[]) {
 function commonValues(first: unknown[], second: unknown[]) {
   const known = new Set(second.map(value => JSON.stringify(value)));
   return first.filter(value => known.has(JSON.stringify(value)));
+}
+
+// OpenAPI 3.0 writes an exclusive limit as a flag that belongs to the limit in the same schema.
+function withNumericLimits(schema: Node): Node {
+  const limits = { ...schema };
+  for (const [limit, exclusive] of [['minimum', 'exclusiveMinimum'], ['maximum', 'exclusiveMaximum']]) {
+    const flag = limits[exclusive];
+    if (typeof flag !== 'boolean') continue;
+    delete limits[exclusive];
+    if (!flag || limits[limit] === undefined) continue;
+    limits[exclusive] = limits[limit];
+    delete limits[limit];
+  }
+  return limits;
+}
+
+/** Leave out the inclusive or exclusive limit that the other one already implies. */
+function dropImpliedLimits(constraints: Node) {
+  const { minimum, exclusiveMinimum, maximum, exclusiveMaximum } = constraints;
+  if (isNumber(minimum) && isNumber(exclusiveMinimum)) delete constraints[exclusiveMinimum >= minimum ? 'minimum' : 'exclusiveMinimum'];
+  if (isNumber(maximum) && isNumber(exclusiveMaximum)) delete constraints[exclusiveMaximum <= maximum ? 'maximum' : 'exclusiveMaximum'];
 }
 
 function parseDocument(source: string): unknown {
@@ -244,11 +277,13 @@ class Specification {
     const required = new Set<string>();
     const items: unknown[] = [];
     const unions: Node[] = [];
+    const others: unknown[] = [];
     let types: unknown[] | undefined;
     let values: unknown[] | undefined;
     // Without a prototype, a key such as __proto__ is only a key.
     const constraints: Node = Object.create(null);
-    for (const { nullable, ...part } of parts) {
+    for (const { nullable, ...part } of parts.map(withNumericLimits)) {
+      if (part.additionalProperties !== undefined) others.push(part.additionalProperties);
       const extra = nullable === true ? [null] : [];
       if (nullable === true && part.type === undefined) constraints.nullable = true;
       for (const [key, value] of Object.entries(part)) {
@@ -275,12 +310,15 @@ class Specification {
           case 'anyOf': case 'oneOf': unions.push({ [key]: listOf(value) }); break;
           default:
             if (isAnnotation(key)) constraints[key] ||= value;
+            else if (tightest.has(key) && isNumber(value) && isNumber(constraints[key]))
+              constraints[key] = tightest.get(key)(constraints[key], value);
             else if (constraints[key] === undefined) constraints[key] = value;
             // Keep the first value, which is still true of the merged schema, and mark the other as left out.
             else if (!isDeepStrictEqual(constraints[key], value)) constraints.conflict = true;
         }
       }
     }
+    dropImpliedLimits(constraints);
     // This keyword sees only the properties beside it, so merged properties would change its meaning.
     if (parts.length > 1 && (constraints.additionalProperties ?? true) !== true) {
       delete constraints.additionalProperties;
@@ -292,11 +330,12 @@ class Specification {
     return {
       properties: new Map(Array.from(properties, ([name, schemas]) => [name, this.combine('allOf', schemas)])),
       required, unions, constraints,
+      others: others.includes(false) ? false : others.length ? this.combine('allOf', others) : undefined,
     };
   }
 
   /** The possible alternatives of the first anyOf or oneOf, each including the constraints beside it. */
-  alternatives({ properties, required, unions, constraints }: Shape): { keyword: string; schemas: unknown[] } | undefined {
+  alternatives({ properties, required, others: additionalProperties, unions, constraints }: Shape): { keyword: string; schemas: unknown[] } | undefined {
     if (!unions.length) return;
     const [union, ...others] = unions;
     const [[keyword, options]] = Object.entries(union);
@@ -304,7 +343,10 @@ class Specification {
     const { nullable, ...rest } = constraints;
     const beside = properties.size || required.size || others.length || Object.keys(rest).some(key => !isAnnotation(key));
     if (!beside) return { keyword, schemas: listOf(options) };
-    const common = { ...rest, properties: Object.fromEntries(properties), required: [...required] };
+    const common = {
+      ...rest, properties: Object.fromEntries(properties), required: [...required],
+      ...(additionalProperties === undefined ? {} : { additionalProperties }),
+    };
     const schemas = listOf(options).map(option => this.combine('allOf', [common, option, ...others]));
     return { keyword, schemas: schemas.filter(schema => !isImpossible(this.shape(schema))) };
   }
@@ -341,20 +383,10 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
     return picked;
   }
 
-  // OpenAPI 3.0 writes an exclusive limit as a flag beside the limit.
   function numeric(type: string, constraints: Node): Node {
-    const limits = { ...constraints };
-    for (const [limit, exclusive] of [['minimum', 'exclusiveMinimum'], ['maximum', 'exclusiveMaximum']]) {
-      const flag = limits[exclusive];
-      if (typeof flag !== 'boolean') continue;
-      delete limits[exclusive];
-      if (!flag) continue;
-      limits[exclusive] = limits[limit];
-      delete limits[limit];
-    }
-    return { type, ...pick(limits, {
+    return { type, ...pick(constraints, {
       minimum: isNumber, maximum: isNumber, exclusiveMinimum: isNumber, exclusiveMaximum: isNumber,
-      multipleOf: value => isNumber(value) && Number(value) > 0,
+      multipleOf: value => isNumber(value) && value > 0,
     }) };
   }
 
@@ -547,6 +579,8 @@ type View = {
   properties: Map<string, unknown>;
   required: Set<string>;
   items: unknown;
+  // The schema of the fields without a name of their own, or undefined when there can be none.
+  others: unknown;
   // The alternatives that can be an object, with the values that each lists for its fields.
   variants: Variant[];
 };
@@ -558,6 +592,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
   const values = new Set<string>();
   const properties = new Map<string, unknown[]>();
   const items: unknown[] = [];
+  const others: unknown[] = [];
   const variants: View['variants'] = [];
   let required: Set<string> | undefined;
   let anyType = false;
@@ -581,7 +616,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     if (!own.length) anyType = true;
     if (allowed) for (const value of allowed) if (value !== null) values.add(JSON.stringify(value));
     if (!allowed && (!own.length || own.some(type => type !== 'null'))) listed = false;
-    if (own.includes('array')) items.push(constraints.items ?? true);
+    if (!own.length || own.includes('array')) items.push(constraints.items ?? true);
     if (own.length && !own.includes('object')) continue;
     const visible = new Map([...shape.required].map((name): [string, unknown] => [name, true]));
     for (const [name, property] of shape.properties) visible.set(name, property);
@@ -595,6 +630,8 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
       properties.set(name, [...properties.get(name) ?? [], property]);
       if (known) fieldValues.set(name, new Set(listOf(known).map(value => JSON.stringify(value))));
     }
+    const other = shape.others ?? true;
+    if (other !== false && spec.shape(other).constraints[hidden] !== true) others.push(other);
     variants.push({ schema, values: fieldValues });
     const needed = new Set([...shape.required].filter(name => visible.has(name)));
     // A field is guaranteed only when every alternative requires it.
@@ -607,6 +644,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     properties: new Map(Array.from(properties, ([name, found]) => [name, spec.combine('anyOf', found)])),
     required: required ?? new Set(),
     items: items.length ? spec.combine('anyOf', items) : true,
+    others: others.length ? spec.combine('anyOf', others) : undefined,
     variants,
   };
 }
@@ -631,7 +669,7 @@ function tagOf({ variants }: View): string | undefined {
 
 function onlyField(view: View, name: string): View {
   return {
-    ...view, required: view.required.intersection(new Set([name])),
+    ...view, others: undefined, required: view.required.intersection(new Set([name])),
     properties: new Map([...view.properties].filter(([key]) => key === name)),
   };
 }
@@ -700,7 +738,11 @@ function compareSchemas(
     compare(oldView, view, at);
     for (const [name, property] of oldView.properties)
       if (view.properties.has(name)) queue.push({ schemas: [property, view.properties.get(name)], at: field(at, name) });
-    if (oldView.types?.has('array') && view.types?.has('array')) queue.push({ schemas: [oldView.items, view.items], at: `${at}/*` });
+    // An old body of any type could also be an array or a dictionary. A new one is reported as a whole.
+    const bothAllow = (type: string) => (!oldView.types || oldView.types.has(type)) && view.types?.has(type);
+    if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: `${at}/*` });
+    if (bothAllow('object') && oldView.others !== undefined && view.others !== undefined)
+      queue.push({ schemas: [oldView.others, view.others], at: `${at}/*` });
   }
 }
 

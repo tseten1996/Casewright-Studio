@@ -550,3 +550,101 @@ test('a draft expects success before a redirect and keeps the schema of that res
     assert.deepEqual(JSON.parse(JSON.stringify(assertions)), schema ? [{ check: 'schema', path: '', schema }] : [], JSON.stringify(responses));
   }
 });
+
+const posting = (media: Json) => spec({ '/orders': { post: {
+  requestBody: { content: { 'application/json': media } }, responses: { 201: {} },
+} } });
+
+test('dictionary values are compared with their location', async () => {
+  const text = { type: 'string' }, number = { type: 'number' }, integer = { type: 'integer' };
+  const dictionary = (additionalProperties: unknown, extra: Json = {}) => ({ type: 'object', additionalProperties, ...extra });
+  const row = (required: string[] = []) => order({ id: text }, required);
+  const send = (schema: unknown) => posting({ schema });
+  const narrowed = ['response-type-narrowed medium 200 /*'];
+  const newId = ['request-field-required high body /*/id'];
+  // The clause beside the dictionary, or the union, must not hide its values.
+  const joined = (value: unknown) => ({ allOf: [dictionary(value), order({ total: number })] });
+  const union = (value: unknown) => dictionary(value, { oneOf: [order({ a: text }, ['a']), order({ b: text }, ['b'])] });
+  const tagged = (first: unknown, second: unknown) => ({ oneOf: [
+    dictionary(first, order({ kind: { const: 'a' } }, ['kind'])), dictionary(second, order({ kind: { const: 'b' } }, ['kind'])),
+  ] });
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [responding(dictionary(number)), responding(dictionary(integer)), narrowed],
+    [responding(dictionary(integer)), responding(dictionary(number)), ['response-type-widened medium 200 /*']],
+    [responding(dictionary(number)), responding(dictionary(text)), ['response-type-changed high 200 /*']],
+    [responding(dictionary(dictionary(number))), responding(dictionary(dictionary(integer))), ['response-type-narrowed medium 200 /*/*']],
+    [responding(joined(number)), responding(joined(integer)), narrowed],
+    [responding(union(number)), responding(union(integer)), narrowed],
+    [responding(tagged(number, text)), responding(tagged(integer, text)), narrowed],
+    [responding(tagged(number, text)), responding(tagged(text, number)), ['response-type-changed high 200 /*']],
+    [send(dictionary(row())), send(dictionary(row(['id']))), newId],
+    [send(dictionary(row(['id']))), send(dictionary(row())), []],
+    [send(dictionary(true)), send(dictionary(row(['id']))), newId],
+    [send({ type: 'object' }), send(dictionary(row(['id']))), newId],
+    [posting({}), send(dictionary(row(['id']))), newId],
+    [send(joined(row())), send(joined(row(['id']))), newId],
+    // A closed object had no other fields to break.
+    [send(dictionary(false)), send(dictionary(row(['id']))), []],
+    [send({ allOf: [dictionary(false), dictionary(row())] }), send(dictionary(row(['id']))), []],
+    [send(dictionary(row())), send(dictionary({ ...order({ id: { ...text, readOnly: true } }, ['id']) })), []],
+    [responding(dictionary({ ...number, writeOnly: true })), responding(dictionary({ ...integer, writeOnly: true })), []],
+    // The wider body is the only change to report.
+    [responding(dictionary(number)), responding({}), ['response-type-widened medium 200']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('a comparison of recursive dictionaries ends', async () => {
+  const tree = (value: Json) => responding({ $ref: '#/components/schemas/Tree' }, { components: { schemas: {
+    Tree: { type: 'object', properties: { value }, additionalProperties: { $ref: '#/components/schemas/Tree' } },
+  } } });
+  assert.deepEqual(summary(await diff(tree({ type: 'number' }), tree({ type: 'integer' }))), ['response-type-narrowed medium 200 /value']);
+});
+
+test('array items are compared with a request that allowed any JSON', async () => {
+  const list = (required: string[] = []) => ({ type: 'array', items: order({ id: { type: 'string' } }, required) });
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [{}, { schema: list(['id']) }, ['request-field-required high body /*/id']],
+    [{}, { schema: list() }, []],
+    [{ schema: true }, { schema: { type: ['array', 'null'], items: list(['id']) } }, ['request-field-required high body /*/*/id']],
+    [{ schema: { anyOf: [{}, list(['id'])] } }, { schema: list(['id']) }, ['request-field-required high body /*/id']],
+    [{ schema: { type: 'string' } }, { schema: list(['id']) }, []],
+    [{ schema: list() }, {}, []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(posting(before), posting(after))), expected, JSON.stringify([before, after]));
+});
+
+test('merged numeric limits keep the tightest one with its own exclusive flag', () => {
+  const old = (...allOf: Json[]) => ({ ...responding({ allOf: allOf.map(clause => ({ type: 'number', ...clause })) }), openapi: '3.0.3' });
+  const cases: [clauses: Json[], expected: Json][] = [
+    [[{ minimum: 10 }, { minimum: 0, exclusiveMinimum: true }], { minimum: 10 }],
+    [[{ minimum: 10, exclusiveMinimum: true }, { minimum: 0 }], { exclusiveMinimum: 10 }],
+    [[{ minimum: 10, exclusiveMinimum: true }, { minimum: 10 }], { exclusiveMinimum: 10 }],
+    [[{ minimum: 10, exclusiveMinimum: false }, { minimum: 10, exclusiveMinimum: true }], { exclusiveMinimum: 10 }],
+    [[{ minimum: 1 }, { minimum: 2 }], { minimum: 2 }],
+    [[{ maximum: 10 }, { maximum: 20, exclusiveMaximum: true }], { maximum: 10 }],
+    [[{ maximum: 10, exclusiveMaximum: true }, { maximum: 20 }], { exclusiveMaximum: 10 }],
+    [[{ maximum: 10, exclusiveMaximum: true }, { maximum: 10 }], { exclusiveMaximum: 10 }],
+    [[{ minimum: 0, exclusiveMinimum: true }, { maximum: 10, exclusiveMaximum: true }], { exclusiveMinimum: 0, exclusiveMaximum: 10 }],
+  ];
+  for (const [clauses, expected] of cases) {
+    for (const document of [old(...clauses), old(...clauses.toReversed())]) {
+      const { drafts, warnings } = load(document);
+      assert.deepEqual(warnings, [], JSON.stringify(clauses));
+      assert.deepEqual(JSON.parse(JSON.stringify(drafts[0].assertions)),
+        [{ check: 'schema', path: '', schema: { type: 'number', ...expected } }], JSON.stringify(clauses));
+    }
+  }
+  const lower: Json[] = [{ minimum: 10 }, { minimum: 0, exclusiveMinimum: true }];
+  const upper: Json[] = [{ maximum: 10 }, { maximum: 20, exclusiveMaximum: true }];
+  for (const document of [old(...lower), old(...lower.toReversed())])
+    assert.deepEqual([9, 10, 11].map(value => accepts(document, value)), [false, true, true]);
+  for (const document of [old(...upper), old(...upper.toReversed())])
+    assert.deepEqual([9, 10, 11].map(value => accepts(document, value)), [true, true, false]);
+  // OpenAPI 3.1 writes the exclusive limit as a number.
+  const current = responding({ type: 'number', allOf: [{ exclusiveMinimum: 0 }, { minimum: 10 }, { exclusiveMinimum: 5 }] });
+  assert.deepEqual(load(current).warnings, []);
+  assert.deepEqual([9, 10].map(value => accepts(current, value)), [false, true]);
+});

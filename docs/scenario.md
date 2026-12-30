@@ -238,11 +238,11 @@ An `api` payload has no parameters or request body. A warning names each draft t
 | `response-type-narrowed` | medium | Some types or listed values are no longer returned |
 | `response-type-widened` | medium | New types, `null` or listed values can be returned |
 
-Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON.
+Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON. The values of a dictionary, described by `additionalProperties`, are compared like array items.
 
 JSON bodies are matched by media type. When several alternatives of a body list different values for one field, such as a `kind` tag, each value is compared on its own. A change to one variant is then found, and their order does not matter. This also applies when only the new version has such variants: each value that the old schema allowed is compared with the variant that now describes it.
 
-Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`. The location also names the media type when the old body has more than one JSON type. A schema used several times in one body is reported where it first appears. Renaming a path parameter is not a change.
+Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`, where `*` stands for any array item or dictionary value. The location also names the media type when the old body has more than one JSON type. A schema used several times in one body is reported where it first appears. Renaming a path parameter is not a change.
 
 `dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
 
