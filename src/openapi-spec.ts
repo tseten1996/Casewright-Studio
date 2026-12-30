@@ -19,13 +19,15 @@ export type Shape = {
 };
 export type Operation = { method: string; route: string; item: Node; operation: Node };
 
-const maxBytes = 2 * 1024 * 1024;
+export const maxBytes = 2 * 1024 * 1024;
 // References can expand a small file without end, so count the schemas visited too.
 export const maxVisits = 200_000;
 // One visit can handle many names, values or members, so count those as well.
 const maxWork = 5_000_000;
+// A schema is copied and read this many times when it is merged.
+const passesPerMember = 4;
 // Handling text is much faster than handling separate items.
-const charactersPerItem = 16;
+export const charactersPerItem = 16;
 // Comparing two texts is faster still, but one text can be compared very many times.
 export const comparedPerItem = 256;
 // What a draft or a change contains is copied, validated and screened several times.
@@ -93,6 +95,9 @@ export function sizeOf(value: unknown): number {
   if (!sizes.has(node)) sizes.set(node, Object.keys(node).length);
   return sizes.get(node);
 }
+
+/** The engine keeps one copy of each property name, so comparing two of these never reads a long one again. */
+const asName = (text: string) => Object.keys({ [text]: true })[0];
 
 /** Add a value to the list under this name, without copying a list that grows. */
 export function addTo<Value>(lists: Map<string, Value[]>, name: string, value: Value) {
@@ -213,6 +218,11 @@ export class Specification {
     this.spendText(outputCost * characters);
   }
 
+  /** Count a text that goes into a draft or a change, as JSON writes it. A character can take six there. */
+  spendWritten(text: string) {
+    this.spendOutput(1, this.text(text).length);
+  }
+
   /** Count everything inside a value. YAML can repeat a part many times, or put a value inside itself. */
   #spendValue(root: unknown) {
     const left = [root];
@@ -228,8 +238,14 @@ export class Specification {
     }
   }
 
+  /** Count comparing a text with an equal one, which reads both to the end. */
+  #spendComparison(value: unknown) {
+    if (typeof value === 'string') this.spend(value.length / comparedPerItem);
+  }
+
   /** The JSON text of a value, written once. */
   text(value: unknown): string {
+    this.#spendComparison(value);
     if (!this.#texts.has(value)) {
       this.#spendValue(value);
       const text = JSON.stringify(value);
@@ -272,7 +288,8 @@ export class Specification {
     if (isPrimitive(first) || isPrimitive(second)) return isDeepStrictEqual(first, second);
     const key = `${this.id(first)} ${this.id(second)}`;
     if (!this.#equal.has(key)) {
-      this.#spendValue(first);
+      // A small value can be compared with very many long ones.
+      for (const value of [first, second]) this.#spendValue(value);
       this.#equal.set(key, isDeepStrictEqual(first, second));
     }
     return this.#equal.get(key);
@@ -349,6 +366,7 @@ export class Specification {
   /** An object whose field is present with one of these JSON values. */
   tagged(name: string, values: string[]): Node {
     this.spend(values.length);
+    for (const value of values) this.#spendComparison(value);
     const key = ['tagged', name, ...values].map(part => this.id(part)).join();
     if (!this.#combined.has(key)) {
       const property = { enum: values.map(value => this.#parse(value)) };
@@ -372,8 +390,7 @@ export class Specification {
     for (const member of members) {
       this.visit();
       if (member === true) continue;
-      // The members are copied before they are merged.
-      this.spend(sizeOf(member));
+      this.spend(passesPerMember * sizeOf(member));
       const { $ref, allOf, ...rest } = member === false ? { not: {} } : nodeOf(member);
       if (typeof $ref === 'string') {
         members.add(this.target($ref));
@@ -416,12 +433,19 @@ export class Specification {
             for (const [name, property] of Object.entries(nodeOf(value))) addTo(properties, name, property);
             break;
           case 'required':
-            for (const name of listOf(value)) required.add(typeof name === 'string' ? name : this.text(name));
+            for (const name of listOf(value)) {
+              this.#spendComparison(name);
+              required.add(asName(typeof name === 'string' ? name : this.text(name)));
+            }
             break;
           case 'type': {
             const allowed = [value, ...extra.map(jsonType)].flat();
             // JSON Schema has seven types, and comparing endless lists would be slow.
             if (allowed.length > 8) invalid();
+            allowed.forEach((type, index) => {
+              this.#spendComparison(type);
+              if (typeof type === 'string') allowed[index] = asName(type);
+            });
             types = types ? commonTypes(types, allowed) : allowed;
             break;
           }

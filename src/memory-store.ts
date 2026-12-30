@@ -57,7 +57,8 @@ export interface GraphStore extends GraphReader {
   upsertNodes(nodes: GraphNode[]): Promise<void>;
   upsertEdges(edges: GraphEdge[]): Promise<void>;
   // Everything that depends on the entity, directly or through other entities.
-  queryDependents(query: DependentsQuery): Promise<GraphDependent[]>;
+  // The callback gets the length of each key that the query reads, before it follows it. An error from it ends the query.
+  queryDependents(query: DependentsQuery, onRead?: (length: number) => void): Promise<GraphDependent[]>;
   dependentScenarios(query: DependentsQuery): Promise<GraphDependent[]>;
   // Remove the source's rows from scans before this version. A node stays while any edge uses it.
   pruneStaleSource(scan: GraphProvenance): Promise<void>;
