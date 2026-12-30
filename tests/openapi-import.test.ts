@@ -542,6 +542,13 @@ test('a draft expects success before a redirect and keeps the schema of that res
     [{ '2XX': jsonBody(text), 201: jsonBody(number) }, 200, text],
     [{ 201: jsonBody(number), 302: {} }, 201, number],
     [{ 302: {}, default: jsonBody(text) }, 302, undefined],
+    [{ '3XX': { description: 'Redirect' } }, 300, undefined],
+    [{ '3xx': {} }, 300, undefined],
+    [{ '3XX': jsonBody(text), 300: jsonBody(number) }, 300, number],
+    [{ '3XX': jsonBody(text), 302: jsonBody(number) }, 300, text],
+    [{ '3XX': {}, 204: {} }, 204, undefined],
+    [{ '3XX': {}, '2XX': jsonBody(text) }, 200, text],
+    [{ '3XX': {}, default: jsonBody(text) }, 300, undefined],
     [{ default: jsonBody(text) }, 200, text],
   ];
   for (const [responses, status, schema] of cases) {
@@ -647,4 +654,62 @@ test('merged numeric limits keep the tightest one with its own exclusive flag', 
   const current = responding({ type: 'number', allOf: [{ exclusiveMinimum: 0 }, { minimum: 10 }, { exclusiveMinimum: 5 }] });
   assert.deepEqual(load(current).warnings, []);
   assert.deepEqual([9, 10].map(value => accepts(current, value)), [false, true]);
+});
+
+test('a field described only by its dictionary is compared with a schema of its own', async () => {
+  const text = { type: 'string' }, number = { type: 'number' }, integer = { type: 'integer' };
+  const dictionary = (additionalProperties: unknown, properties: Json = {}, required: string[] = []) =>
+    ({ ...order(properties, required), additionalProperties });
+  const row = (required: string[] = []) => order({ id: text }, required);
+  const send = (schema: unknown) => posting({ schema });
+  const newId = ['request-field-required high body /customer/id'];
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [responding({ type: 'object', additionalProperties: number }),
+      responding({ type: 'object', additionalProperties: number, properties: { total: text } }), ['response-type-changed high 200 /total']],
+    [responding(dictionary(number)), responding(dictionary(number, { total: integer })), ['response-type-narrowed medium 200 /total']],
+    [responding(dictionary(number)), responding(dictionary(number, { total: number })), []],
+    [responding(dictionary(number)),
+      responding({ oneOf: [dictionary(number), dictionary(false, { total: text })] }), ['response-type-widened medium 200 /total']],
+    [send(dictionary(row())), send(dictionary(row(), { customer: row(['id']) })), newId],
+    [send(dictionary(row())), send(dictionary(row(), { customer: row() })), []],
+    [send(dictionary(row(['id']))), send(dictionary(row(['id']), { customer: row(['id']) })), []],
+    [send(dictionary(true)), send(dictionary(true, { customer: row(['id']) })), newId],
+    // The new dictionary can also take over a field that had its own schema.
+    [send(dictionary(row(['id']), { customer: row() })), send(dictionary(row(['id']))), newId],
+    // A required field without a schema of its own is a dictionary value too.
+    [responding(dictionary(number, {}, ['total'])), responding(dictionary(number, { total: text }, ['total'])),
+      ['response-type-changed high 200 /total']],
+    // A closed object never had the field, and an open one says nothing about it.
+    [responding(dictionary(false)), responding(dictionary(false, { total: text })), []],
+    [send(dictionary(false)), send(dictionary(false, { customer: row(['id']) })), []],
+    [send({ type: 'object' }), send(order({ customer: row(['id']) })), []],
+    // A pattern may describe the field instead.
+    [responding({ ...dictionary(number), patternProperties: { '^t': text } }),
+      responding({ ...dictionary(number, { total: text }), patternProperties: { '^t': text } }), []],
+    [send(dictionary(row())), send(dictionary(row(), { customer: { ...row(['id']), readOnly: true } })), []],
+    [responding(dictionary({ ...number, writeOnly: true })), responding(dictionary({ ...number, writeOnly: true }, { total: text })), []],
+    // A hidden field is not a dictionary value.
+    [send(dictionary(row(['id']), { customer: row() })), send(dictionary(row(['id']), { customer: { ...row(), readOnly: true } })), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('a required field without a schema of its own is checked as a dictionary value', () => {
+  const named = (additionalProperties: unknown) => ({ type: 'object', required: ['name'], additionalProperties });
+  const text = named({ type: 'string' }), number = named({ type: 'number' });
+  const cases: [schema: Json, accepted: unknown[], rejected: unknown[]][] = [
+    [number, [{ name: 7 }, { name: 7, other: 8 }], [{ name: 'a' }, { other: 7 }, {}]],
+    [{ oneOf: [text, number] }, [{ name: 7 }, { name: 'a' }], [{ name: true }, {}, { name: 7, other: 'a' }]],
+    [named(true), [{ name: 7 }, { name: 'a' }], [{}]],
+    [named({ type: 'string', writeOnly: true }), [{}], []],
+  ];
+  for (const [schema, accepted, rejected] of cases) {
+    const document = responding(schema);
+    assert.deepEqual(load(document).warnings, [], JSON.stringify(schema));
+    for (const body of accepted) assert.equal(accepts(document, body), true, JSON.stringify([schema, body]));
+    for (const body of rejected) assert.equal(accepts(document, body), false, JSON.stringify([schema, body]));
+  }
+  // No body matches the closed alternative, which must not make oneOf refuse the other one.
+  assert.equal(accepts(responding({ oneOf: [named(false), number] }), { name: 7 }), true);
 });

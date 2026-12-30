@@ -405,14 +405,15 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   }
 
   function object({ properties, required, constraints }: Shape): Node {
-    const known = new Map([...required].map((name): [string, unknown] => [name, true]));
-    for (const [name, schema] of properties) known.set(name, schema);
-    // A response leaves these out even when the schema requires them.
-    for (const [name, schema] of properties)
-      if (spec.shape(schema).constraints.writeOnly === true) known.delete(name);
     const { additionalProperties } = constraints;
     // Without the omitted patterns, this keyword would refuse the names they allow.
     const others = constraints.patternProperties === undefined ? additionalProperties : undefined;
+    // Assertions exempt a named field from additionalProperties, so repeat it for a required field without a schema.
+    const known = new Map([...required].map((name): [string, unknown] => [name, others ?? true]));
+    for (const [name, schema] of properties) known.set(name, schema);
+    // A response leaves these out even when the schema requires them.
+    for (const [name, schema] of known)
+      if (spec.shape(schema).constraints.writeOnly === true) known.delete(name);
     const needed = [...required].filter(name => known.has(name));
     return {
       type: 'object',
@@ -501,12 +502,13 @@ function serverAddress(servers: unknown[]): string | undefined {
   return address.replace(/(?<!\/)\/+$/, '');
 }
 
-/** The lowest documented success or redirect status. The 2XX range counts as 200, after an exact 200. */
+/** The lowest documented success or redirect status. A range counts as its first status, after an exact entry for it. */
 function expectedResponse(responses: Node): { status: number; response: unknown } | undefined {
   // Object keys that look like numbers are already in ascending order.
-  const exact = Object.keys(responses).filter(status => /^[23]\d\d$/.test(status));
-  const key = ['200', '2XX', '2xx', ...exact, 'default'].find(status => Object.hasOwn(responses, status));
-  return key && { status: Number(key) || 200, response: responses[key] };
+  const candidates = ['2', '3'].flatMap(digit =>
+    [`${digit}00`, `${digit}XX`, `${digit}xx`, ...Object.keys(responses).filter(status => /^\d{3}$/.test(status) && status[0] === digit)]);
+  const key = [...candidates, 'default'].find(status => Object.hasOwn(responses, status));
+  return key && { status: key === 'default' ? 200 : Number(key.replace(/xx$/i, '00')), response: responses[key] };
 }
 
 function parametersOf(spec: Specification, { item, operation }: Operation): Map<string, Node> {
@@ -584,7 +586,14 @@ type View = {
   // The alternatives that can be an object, with the values that each lists for its fields.
   variants: Variant[];
 };
-type Variant = { schema: unknown; values: Map<string, Set<string>> };
+type Variant = {
+  schema: unknown;
+  values: Map<string, Set<string>>;
+  // Every field that the variant lists or requires, including the hidden ones.
+  named: Set<string>;
+  // The documented schema of any other field, or undefined when the variant describes none or hides them.
+  dictionary: unknown;
+};
 
 function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Set([root]);
@@ -618,7 +627,9 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     if (!allowed && (!own.length || own.some(type => type !== 'null'))) listed = false;
     if (!own.length || own.includes('array')) items.push(constraints.items ?? true);
     if (own.length && !own.includes('object')) continue;
-    const visible = new Map([...shape.required].map((name): [string, unknown] => [name, true]));
+    // A pattern may describe a field instead, so the dictionary says nothing certain about it.
+    const dictionary = constraints.patternProperties === undefined ? shape.others || undefined : undefined;
+    const visible = new Map([...shape.required].map((name): [string, unknown] => [name, dictionary ?? true]));
     for (const [name, property] of shape.properties) visible.set(name, property);
     const fieldValues = new Map<string, Set<string>>();
     for (const [name, property] of visible) {
@@ -631,8 +642,12 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
       if (known) fieldValues.set(name, new Set(listOf(known).map(value => JSON.stringify(value))));
     }
     const other = shape.others ?? true;
-    if (other !== false && spec.shape(other).constraints[hidden] !== true) others.push(other);
-    variants.push({ schema, values: fieldValues });
+    const isOtherHidden = spec.shape(other).constraints[hidden] === true;
+    if (other !== false && !isOtherHidden) others.push(other);
+    variants.push({
+      schema, values: fieldValues, named: new Set([...shape.properties.keys(), ...shape.required]),
+      dictionary: isOtherHidden ? undefined : dictionary,
+    });
     const needed = new Set([...shape.required].filter(name => visible.has(name)));
     // A field is guaranteed only when every alternative requires it.
     required = required ? required.intersection(needed) : needed;
@@ -672,6 +687,13 @@ function onlyField(view: View, name: string): View {
     ...view, others: undefined, required: view.required.intersection(new Set([name])),
     properties: new Map([...view.properties].filter(([key]) => key === name)),
   };
+}
+
+/** The schema of a field across all variants, which can describe it by name or only as a dictionary value. */
+function fieldSchema(spec: Specification, { properties, variants }: View, name: string): unknown {
+  const schemas = variants.filter(({ named, dictionary }) => dictionary !== undefined && !named.has(name)).map(({ dictionary }) => dictionary);
+  if (properties.has(name)) schemas.unshift(properties.get(name));
+  return schemas.length ? spec.combine('anyOf', schemas) : undefined;
 }
 
 /** Whether a variant allows this JSON value for a field, which it may describe without listing values. */
@@ -736,8 +758,15 @@ function compareSchemas(
       }
     }
     compare(oldView, view, at);
-    for (const [name, property] of oldView.properties)
-      if (view.properties.has(name)) queue.push({ schemas: [property, view.properties.get(name)], at: field(at, name) });
+    for (const name of new Set([...oldView.properties.keys(), ...view.properties.keys()])) {
+      // A response field that lost its name is already reported as removed.
+      if (hidden === 'writeOnly' && !view.properties.has(name)) continue;
+      // When both versions name the field, a change to the dictionary beside it is reported once, on its own.
+      const fields: [unknown, unknown] = oldView.properties.has(name) && view.properties.has(name)
+        ? [oldView.properties.get(name), view.properties.get(name)]
+        : [fieldSchema(before, oldView, name), fieldSchema(after, view, name)];
+      if (!fields.includes(undefined)) queue.push({ schemas: fields, at: field(at, name) });
+    }
     // An old body of any type could also be an array or a dictionary. A new one is reported as a whole.
     const bothAllow = (type: string) => (!oldView.types || oldView.types.has(type)) && view.types?.has(type);
     if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: `${at}/*` });
