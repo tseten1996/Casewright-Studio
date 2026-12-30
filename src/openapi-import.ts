@@ -477,8 +477,8 @@ function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'wri
     for (const name of [...shape.required, ...shape.properties.keys()]) {
       spend(shape.dictionaries.length);
       const property = fieldOf(spec, shape, name) ?? true;
-      // No body can hold this field, so the object does not have it.
-      if (shape.required.has(name) || !isRefused(spec.shape(property))) visible.set(name, property);
+      // No body can hold this field, so the object does not have it. A request that requires it still breaks a consumer.
+      if (!isRefused(spec.shape(property)) || (hidden === 'readOnly' && shape.required.has(name))) visible.set(name, property);
     }
     const fieldValues = new Map<string, Set<string>>();
     for (const [name, property] of visible) {
@@ -534,10 +534,14 @@ const allowsValue = ({ open, values }: View, value: string) =>
 
 // A place in a schema. Each one keeps only its own name, because a path can repeat a long name in very many places.
 // The length is that of the whole path as JSON writes it.
-type Place = { parent?: Place; text: string; depth: number; length: number };
+// A change is left out when the same one is already reported at the place that covers this one.
+type Place = { parent?: Place; text: string; depth: number; length: number; coveredBy?: Place };
 
 function inside(parent: Place | undefined, text: string, length = text.length): Place {
-  return { parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + length };
+  return {
+    parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + length,
+    coveredBy: parent?.coveredBy && inside(parent.coveredBy, text, length),
+  };
 }
 
 function field(spec: Specification, parent: Place | undefined, name: string): Place {
@@ -827,21 +831,30 @@ function compareSchemas(
     // An open request object says the same with or without additionalProperties, so only the new version decides whether
     // naming a field limits it. Beside that keyword it does, and otherwise the field is an ordinary addition.
     const isLimited = isRequest ? view.variants.some(({ schema }) => after.shape(schema).others !== undefined) : undefined;
+    const others = inside(at, '/*');
+    const covered: typeof queue = [];
     for (const name of new Set([...oldView.properties.keys(), ...view.properties.keys()])) {
       // A response field that lost its name is already reported as removed.
       if (hidden === 'writeOnly' && !view.properties.has(name)) continue;
       // When both versions name the field, a change to the dictionary beside it is reported once, on its own.
-      const [first, second] = oldView.unlimited.has(name) && view.unlimited.has(name)
-        ? [oldView.unlimited, view.unlimited] : [oldView.properties, view.properties];
-      const fields: [unknown, unknown] = first.has(name) && second.has(name) ? [first.get(name), second.get(name)]
+      const fields: [unknown, unknown] = oldView.properties.has(name) && view.properties.has(name)
+        ? [oldView.properties.get(name), view.properties.get(name)]
         : [fieldSchema(before, oldView, name, isLimited), fieldSchema(after, view, name)];
-      if (!fields.includes(undefined)) queue.push({ schemas: fields, at: field(before, at, name), isPart: false });
+      if (fields.includes(undefined)) continue;
+      const place = field(before, at, name);
+      // Only the dictionaries that limit this field can have changed it when its own schema is the same.
+      const isCovered = oldView.unlimited.has(name) && view.unlimited.has(name) && coverage.same(
+        { spec: before, schema: oldView.unlimited.get(name) }, { spec: after, schema: view.unlimited.get(name) });
+      if (isCovered) covered.push({ schemas: fields, at: { ...place, coveredBy: place.coveredBy ?? others }, isPart: false });
+      else queue.push({ schemas: fields, at: place, isPart: false });
     }
     // An old body of any type could also be an array or a dictionary. A new one is reported as a whole.
     const bothAllow = (type: string) => (!oldView.types || oldView.types.has(type)) && view.types?.has(type);
     if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: inside(at, '/*'), isPart: false });
     if (bothAllow('object') && oldView.others !== undefined && view.others !== undefined)
-      queue.push({ schemas: [oldView.others, view.others], at: inside(at, '/*'), isPart: false });
+      queue.push({ schemas: [oldView.others, view.others], at: others, isPart: false });
+    // The dictionary has to come first, so that its changes are known.
+    for (const item of covered) queue.push(item);
   }
 }
 
@@ -872,18 +885,23 @@ function responseFor(responses: Node, status: string): unknown {
   return key && responses[key];
 }
 
+/** Refuse a malformed response even when the other version has none to compare it with. */
+function checkResponses(spec: Specification) {
+  for (const { operation } of spec.operations) {
+    const responses = nodeOf(operation.responses);
+    spec.spend(sizeOf(responses));
+    for (const [status, response] of Object.entries(responses)) if (!status.startsWith('x-')) spec.resolve(response);
+  }
+}
+
 function compareResponses(contracts: Contracts, before: Operation, after: Operation, report: Report) {
   const documented = nodeOf(before.operation.responses);
   const current = nodeOf(after.operation.responses);
   contracts.before.spend(sizeOf(documented) + sizeOf(current));
   // A status that only one version names was covered by a range or the default in the other.
   for (const status of new Set([...Object.keys(documented), ...Object.keys(current)])) {
-    if (status.startsWith('x-')) continue;
-    // A malformed response is refused even when the other version has none to compare it with.
-    if (Object.hasOwn(documented, status)) contracts.before.resolve(documented[status]);
-    if (Object.hasOwn(current, status)) contracts.after.resolve(current[status]);
     const old = responseFor(documented, status);
-    if (old === undefined) continue;
+    if (old === undefined || status.startsWith('x-')) continue;
     const response = responseFor(current, status);
     const success = /^2/.test(status);
     if (response === undefined) {
@@ -1000,6 +1018,7 @@ export async function diffOpenApiContracts(
     before: new Specification(before), after: new Specification(after),
     coverage: { readOnly: new Coverage('readOnly'), writeOnly: new Coverage('writeOnly') },
   };
+  for (const spec of [contracts.before, contracts.after]) checkResponses(spec);
   // Renaming a path parameter does not change the address.
   const address = (spec: Specification, { method, route }: Operation) => {
     spec.spendText(route.length);
@@ -1017,6 +1036,7 @@ export async function diffOpenApiContracts(
       const change = `${kind} ${location}`;
       if (reported.has(change)) return;
       reported.add(change);
+      if (at?.coveredBy && reported.has(`${kind} ${locationOf(contracts.before, start, at.coveredBy)}`)) return;
       if (location) checkLocation(contracts.before, location);
       endpoint ??= endpointName(contracts.before, operation);
       // Each change repeats the address when the list is written out.
