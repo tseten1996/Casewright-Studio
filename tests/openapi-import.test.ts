@@ -713,3 +713,112 @@ test('a required field without a schema of its own is checked as a dictionary va
   // No body matches the closed alternative, which must not make oneOf refuse the other one.
   assert.equal(accepts(responding({ oneOf: [named(false), number] }), { name: 7 }), true);
 });
+
+test('listed values are compared for each type of a union', async () => {
+  const text = (...values: string[]) => ({ type: 'string', enum: values });
+  const integer = { type: 'integer' }, number = { type: 'number' };
+  const narrowed = 'response-type-narrowed medium 200', widened = 'response-type-widened medium 200';
+  const cases: [before: unknown[], after: unknown[], expected: string[]][] = [
+    [[integer, text('a', 'b')], [integer, text('a')], [narrowed]],
+    [[integer, text('a', 'b')], [text('a'), integer], [narrowed]],
+    [[integer, text('a')], [integer, text('a', 'b')], [widened]],
+    [[integer, text('a')], [integer, text('b')], [narrowed, widened]],
+    [[integer, { type: 'string' }], [integer, text('a')], [narrowed]],
+    [[integer, text('a', 'b')], [number, text('a')], [narrowed, widened]],
+    [[{ type: 'null' }, integer, text('a', 'b')], [{ type: 'null' }, integer, text('a')], [narrowed]],
+    [[integer, text('a', 'b')], [integer, text('a'), text('b')], []],
+    // An alternative that allows the whole type makes its listed values meaningless.
+    [[integer, { enum: [1, 2] }], [integer, { enum: [1] }], []],
+    [[number, { enum: [1.5, 2] }], [number], []],
+    [[integer, { enum: [1.5, 2.5] }], [integer, { enum: [1.5] }], [narrowed]],
+    [[{}, text('a', 'b')], [{}, text('a')], []],
+  ];
+  for (const [before, after, expected] of cases) {
+    const responses = [before, after].map(anyOf => responding({ anyOf }));
+    assert.deepEqual(summary(await diff(responses[0], responses[1])), expected, JSON.stringify([before, after]));
+  }
+  const oneOf = (values: string[]) => responding({ oneOf: [integer, text(...values)] });
+  assert.deepEqual([accepts(oneOf(['a', 'b']), 'b'), accepts(oneOf(['a']), 'b')], [true, false]);
+  assert.deepEqual(summary(await diff(oneOf(['a', 'b']), oneOf(['a']))), [narrowed]);
+});
+
+test('a tag that one variant starts to require is flagged unless another variant takes over its bodies', async () => {
+  const text = { type: 'string' }, number = { type: 'number' };
+  const variant = (kind: string, properties: Json, required: string[]) => order({ kind: { const: kind }, ...properties }, required);
+  const send = (...oneOf: Json[]) => posting({ schema: { oneOf } });
+  const get = (...oneOf: Json[]) => responding({ oneOf });
+  const a = variant('a', { a: text }, ['a']), b = variant('b', { b: text }, ['b']), c = variant('c', { c: text }, ['c']);
+  const tagged = variant('a', { a: text }, ['a', 'kind']);
+  const row = (kind: string, id: Json, required: string[] = []) => variant(kind, { id }, ['id', ...required]);
+  const nested = (kind: string, name: string, required: string[] = []) =>
+    variant(kind, { data: order({ [name]: text }, [name]) }, ['data', ...required]);
+  const newKind = ['request-field-required high body /kind'];
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [send(a, b), send(tagged, b), newKind],
+    [send(a, b), send(b, tagged), newKind],
+    [send(a, b, c), send(tagged, b, c), newKind],
+    [send(a, b), send(tagged, variant('b', { b: text }, ['b', 'kind'])), newKind],
+    [send(a, b), send(variant('a', { a: text, id: text }, ['a', 'kind', 'id']), b), [...newKind, 'request-field-required high body /id']],
+    // The new variants introduce the tag, and each value also needs the field of its own variant.
+    [send(order({ a: text }, ['a']), order({ b: text }, ['b'])), send(tagged, b),
+      [...newKind, 'request-field-required high body /a', 'request-field-required high body /b']],
+    // The other variant refuses these bodies, by type, by a nested field or because it is closed.
+    [send(row('a', text), row('b', number)), send(row('a', text, ['kind']), row('b', number)), newKind],
+    [send(nested('a', 'x'), nested('b', 'y')), send(nested('a', 'x', ['kind']), nested('b', 'y')), newKind],
+    [send(variant('a', { a: text }, []), variant('b', {}, [])),
+      send(variant('a', { a: text }, ['kind']), { ...variant('b', {}, []), additionalProperties: false }), newKind],
+    [send(tagged, b), send(a, b), []],
+    [send(tagged, b), send(b, tagged), []],
+    [send(a, b), send(b, a), []],
+    // Bodies without the tag stay valid through the other variant.
+    [send(order({ kind: text })), send(variant('a', {}, ['kind']), variant('b', {}, [])), []],
+    [send(row('a', text), row('b', text)), send(row('a', text, ['kind']), row('b', text)), []],
+    // A response makes the opposite promise.
+    [get(tagged, b), get(a, b), ['response-field-optional medium 200 /kind']],
+    [get(a, b), get(tagged, b), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('a comparison of recursive variants with a tag ends', async () => {
+  const tree = (required: string[]) => responding({ $ref: '#/components/schemas/Tree' }, { components: { schemas: { Tree: { oneOf: [
+    order({ kind: { const: 'a' }, next: { $ref: '#/components/schemas/Tree' } }, required),
+    order({ kind: { const: 'b' }, next: { $ref: '#/components/schemas/Tree' }, b: {} }, ['b']),
+  ] } } } });
+  assert.deepEqual(summary(await diff(tree(['kind']), tree([]))), ['response-field-optional medium 200 /kind']);
+});
+
+test('a comparison withholds each address that drafting skips', async () => {
+  const get = { get: { responses: { 200: jsonBody({ type: 'number' }) } } };
+  const narrowed = { get: { responses: { 200: jsonBody({ type: 'integer' }) } } };
+  for (const route of ['/auth/login', '/reset/a', '/users/person@example.test', '/users/person%40example.test', '/a/%74oken', '/a/token:abc', '/a/%']) {
+    const before = spec({ [route]: get, '/orders': get });
+    assert.deepEqual(load(before).drafts.map(({ scenario }) => scenario.payload.title), ['GET /orders'], route);
+    for (const after of [spec({}), spec({ [route]: narrowed, '/orders': narrowed })]) {
+      const changes = await diff(before, after);
+      assert.deepEqual(changes.map(({ endpoint }) => endpoint), ['GET (address withheld)', 'GET /orders']);
+      assert.ok(!JSON.stringify(changes).includes(route));
+    }
+  }
+  // A method that drafting does not support says nothing about the address.
+  const trace = await diff(spec({ '/orders': { trace: get.get } }), spec({}));
+  assert.deepEqual(trace.map(({ endpoint }) => endpoint), ['TRACE /orders']);
+});
+
+test('a comparison refuses a location that drafting would not keep', async () => {
+  for (const name of ['person@example.test', '4111 1111 1111 1111', 'token: abc']) {
+    const before = responding(order({ [name]: {} }));
+    assert.deepEqual(load(before).drafts[0].assertions, []);
+    const post = (parameters: Json[]) => spec({ '/orders': { post: { parameters, responses: {} } } });
+    const pairs = [
+      [before, responding(order({}))],
+      [responding(order({ data: order({ [name]: {} }) })), responding(order({ data: order({}) }))],
+      [post([]), post([{ name, in: 'query', required: true }])],
+    ];
+    for (const [old, current] of pairs)
+      await assert.rejects(diff(old, current), (error: Error) => /possible secret/.test(error.message) && !error.message.includes(name));
+  }
+  // An ordinary field name can mention a credential, and drafting keeps it.
+  assert.deepEqual(summary(await diff(responding(order({ password: {} })), responding(order({})))), ['response-field-removed high 200 /password']);
+});

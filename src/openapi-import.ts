@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { type ScenarioAssertion, validateAssertions } from './assertions.js';
+import { checkSecrets } from './blueprint.js';
 import { indexOpenApi } from './graph-indexer.js';
 import type { GraphDependent, GraphStore } from './memory-store.js';
 import { type Scenario, validateScenario } from './scenario.js';
@@ -38,7 +39,7 @@ const severities = {
 export type ContractBreakingChange = {
   kind: keyof typeof severities;
   severity: 'high' | 'medium';
-  // The method and path in the old specification.
+  // The method and path in the old specification. The path is withheld when a draft could not use it.
   endpoint: string;
   // A status, a parameter or "body", then a JSON Pointer in which * stands for any array item or dictionary value.
   location?: string;
@@ -520,6 +521,11 @@ function parametersOf(spec: Specification, { item, operation }: Operation): Map<
   }));
 }
 
+/** Refuses an address that is unsupported or may hold a credential. Drafts and comparisons both rely on this check. */
+function draftScenario(name: string, url: string, method: string, status: number | undefined): Scenario {
+  return validateScenario({ format: 'casewright-scenario/v1', kind: 'api', payload: { title: name.slice(0, 160), url, method, status } });
+}
+
 /** Turn a local OpenAPI 3.x JSON or YAML file into unapproved drafts, one for each operation. */
 export function importOpenApi(source: string): OpenApiImport {
   const spec = new Specification(source);
@@ -538,9 +544,7 @@ export function importOpenApi(source: string): OpenApiImport {
     const name = `${method} ${route}`;
     let scenario: Scenario;
     try {
-      scenario = validateScenario({ format: 'casewright-scenario/v1', kind: 'api', payload: {
-        title: name.slice(0, 160), url: base + route, method, status: expected?.status,
-      } });
+      scenario = draftScenario(name, base + route, method, expected?.status);
     } catch {
       // The path may hold a credential, so only count it.
       skipped++;
@@ -576,8 +580,10 @@ export function importOpenApi(source: string): OpenApiImport {
 type View = {
   // Undefined when any type is allowed.
   types?: Set<unknown>;
-  // Undefined unless every value is listed.
-  values?: Set<string>;
+  // The types that at least one alternative allows without listing their values. Undefined when that is any type.
+  open?: Set<unknown>;
+  // The values that the alternatives list. Those of an open type limit nothing.
+  values: Set<string>;
   properties: Map<string, unknown>;
   required: Set<string>;
   items: unknown;
@@ -598,6 +604,7 @@ type Variant = {
 function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Set([root]);
   const types = new Set<unknown>();
+  const open = new Set<unknown>();
   const values = new Set<string>();
   const properties = new Map<string, unknown[]>();
   const items: unknown[] = [];
@@ -605,14 +612,13 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
   const variants: View['variants'] = [];
   let required: Set<string> | undefined;
   let anyType = false;
-  let listed = true;
 
   // Alternatives added inside the loop are visited too.
   for (const schema of schemas) {
     spec.visit();
     const shape = spec.shape(schema);
     const { constraints } = shape;
-    if (constraints.nullable === true) types.add('null');
+    if (constraints.nullable === true) for (const allowed of [types, open]) allowed.add('null');
     const alternatives = spec.alternatives(shape);
     if (alternatives) {
       for (const alternative of alternatives.schemas) schemas.add(alternative);
@@ -623,8 +629,8 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     const own = allowed ? allowed.map(jsonType) : typesOf(shape);
     for (const type of own) types.add(type);
     if (!own.length) anyType = true;
-    if (allowed) for (const value of allowed) if (value !== null) values.add(JSON.stringify(value));
-    if (!allowed && (!own.length || own.some(type => type !== 'null'))) listed = false;
+    if (allowed) for (const value of allowed) values.add(JSON.stringify(value));
+    else for (const type of own) open.add(type);
     if (!own.length || own.includes('array')) items.push(constraints.items ?? true);
     if (own.length && !own.includes('object')) continue;
     // A pattern may describe a field instead, so the dictionary says nothing certain about it.
@@ -655,7 +661,8 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
 
   return {
     types: anyType ? undefined : types,
-    values: listed ? values : undefined,
+    open: anyType ? undefined : open,
+    values,
     properties: new Map(Array.from(properties, ([name, found]) => [name, spec.combine('anyOf', found)])),
     required: required ?? new Set(),
     items: items.length ? spec.combine('anyOf', items) : true,
@@ -663,6 +670,9 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     variants,
   };
 }
+
+const allowsValue = ({ open, values }: View, value: string) =>
+  !open || allowsType([...open], jsonType(JSON.parse(value))) || values.has(value);
 
 const field = (at: string, name: string) => `${at}/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const place = (start: string, at: string) => at ? `${start} ${at}` : start;
@@ -697,7 +707,7 @@ function fieldSchema(spec: Specification, { properties, variants }: View, name: 
 }
 
 /** Whether a variant allows this JSON value for a field, which it may describe without listing values. */
-function allowsValue(spec: Specification, { schema, values: lists }: Variant, name: string, value: string): boolean {
+function variantAllows(spec: Specification, { schema, values: lists }: Variant, name: string, value: string): boolean {
   spec.visit();
   const listed = lists.get(name);
   if (listed) return listed.has(value);
@@ -707,14 +717,12 @@ function allowsValue(spec: Specification, { schema, values: lists }: Variant, na
   const property = properties.get(name) ?? others ?? true;
   if (property === false) return false;
   // Only the types and values matter here, and neither depends on the hidden fields.
-  const { types, values } = viewOf(spec, property, 'readOnly');
-  const type = jsonType(JSON.parse(value));
-  return (!types || allowsType([...types], type)) && (!values || type === 'null' || values.has(value));
+  return allowsValue(viewOf(spec, property, 'readOnly'), value);
 }
 
 /** The variants that allow these values of the tag, or that list none when no values are given. */
 function variantsFor(spec: Specification, { variants }: View, tag: string, tagged?: string[]): unknown {
-  const matching = variants.filter(variant => tagged ? allowsValue(spec, variant, tag, tagged[0]) : !variant.values.has(tag));
+  const matching = variants.filter(variant => tagged ? variantAllows(spec, variant, tag, tagged[0]) : !variant.values.has(tag));
   if (!matching.length) return;
   const schema = spec.combine('anyOf', matching.map(variant => variant.schema));
   return tagged ? spec.combine('allOf', [schema, spec.tagged(tag, tagged)]) : schema;
@@ -724,11 +732,60 @@ function variantsFor(spec: Specification, { variants }: View, tag: string, tagge
 function tagGroups({ before, after }: Contracts, old: View, current: View, tag: string): string[][] {
   const listed = new Set([...old.variants, ...current.variants].flatMap(({ values }) => [...values.get(tag) ?? []]));
   const groups = Map.groupBy(listed, value => {
-    const allowed = old.variants.map(variant => allowsValue(before, variant, tag, value));
-    return allowed.includes(true) ? [...allowed, ...current.variants.map(variant => allowsValue(after, variant, tag, value))].join() : '';
+    const allowed = old.variants.map(variant => variantAllows(before, variant, tag, value));
+    return allowed.includes(true) ? [...allowed, ...current.variants.map(variant => variantAllows(after, variant, tag, value))].join() : '';
   });
   groups.delete('');
   return [...groups.values()];
+}
+
+/** Whether some value is allowed by both. */
+function sharesValue(first: View, second: View): boolean {
+  if (!first.open || !second.open || commonTypes([...first.open], [...second.open]).length) return true;
+  return [...first.values].some(value => allowsValue(second, value)) || [...second.values].some(value => allowsValue(first, value));
+}
+
+/** Whether the second schema can take over the bodies of the first that leave out the tag. */
+function takesOver(
+  from: Specification, to: Specification, [first, second]: [unknown, unknown], hidden: 'readOnly' | 'writeOnly',
+  tag?: string, seen = new Set<string>(),
+): boolean {
+  const key = `${from.id(from.shape(first))} ${to.id(to.shape(second))} ${tag !== undefined}`;
+  if (seen.has(key)) return true;
+  seen.add(key);
+  const old = viewOf(from, first, hidden);
+  const view = viewOf(to, second, hidden);
+  if (!sharesValue(old, view)) return false;
+  if (old.variants.length && view.variants.length) {
+    if ([...view.required].some(name => name !== tag && !old.required.has(name))) return false;
+    for (const name of old.properties.keys()) {
+      if (name === tag) continue;
+      const schema = fieldSchema(to, view, name);
+      if (schema !== undefined) {
+        if (!takesOver(from, to, [old.properties.get(name), schema], hidden, undefined, seen)) return false;
+      } else if (view.variants.every(variant => !variant.named.has(name) && isClosed(to.shape(variant.schema)))) return false;
+    }
+  }
+  const bothArrays = [old, view].every(({ types }) => !types || types.has('array'));
+  return !bothArrays || takesOver(from, to, [old.items, view.items], hidden, undefined, seen);
+}
+
+// A pattern can allow a name that additionalProperties would refuse.
+const isClosed = ({ others, constraints }: Shape) => others === false && constraints.patternProperties === undefined;
+
+/** Whether a variant that could leave out the tag now has to include it, and no other variant takes over its bodies. */
+function needsTag(from: Specification, to: Specification, old: View, current: View, hidden: 'readOnly' | 'writeOnly', tag: string): boolean {
+  const split = (spec: Specification, { variants }: View) =>
+    Map.groupBy(variants, ({ schema }) => viewOf(spec, schema, hidden).required.has(tag));
+  const now = split(to, current);
+  const needing = now.get(true) ?? [];
+  if (!needing.length) return false;
+  const free = now.get(false) ?? [];
+  return (split(from, old).get(false) ?? []).some(variant => {
+    const matches = needing.some(other => [...variant.values.get(tag) ?? [], ...other.values.get(tag) ?? []]
+      .some(value => variantAllows(from, variant, tag, value) && variantAllows(to, other, tag, value)));
+    return matches && !free.some(other => takesOver(from, to, [variant.schema, other.schema], hidden, tag));
+  });
 }
 
 /** Visit each pair of matching schemas once, at the shallowest place that uses it. */
@@ -753,8 +810,12 @@ function compareSchemas(
       for (const pair of pairs) queue.push({ schemas: pair, at });
       // Together the variants would hide a change to one of them, so compare only the tag here.
       if (pairs.length) {
+        const needed = hidden === 'readOnly'
+          ? needsTag(before, after, oldView, view, hidden, tag) : needsTag(after, before, view, oldView, hidden, tag);
         oldView = onlyField(oldView, tag);
         view = onlyField(view, tag);
+        // The field is required across all variants only when each requires it, and the pairs above always include it.
+        if (needed) (hidden === 'readOnly' ? view : oldView).required.add(tag);
       }
     }
     compare(oldView, view, at);
@@ -775,10 +836,11 @@ function compareSchemas(
   }
 }
 
-// Each type or listed value of the first that the second does not allow.
+/** Whether the first allows a type or listed value that the second does not. */
 function exceeds(first: View, second: View) {
-  if (second.types && !(first.types && [...first.types].every(type => allowsType([...second.types], type)))) return true;
-  return Boolean(second.values && !(first.values?.isSubsetOf(second.values)));
+  if (!second.open) return false;
+  if (!first.open || ![...first.open].every(type => allowsType([...second.open], type))) return true;
+  return [...first.values].some(value => !allowsValue(second, value));
 }
 
 function overlaps({ types: first }: View, { types: second }: View) {
@@ -868,6 +930,28 @@ async function dependentsOf({ root }: Specification, { method, route }: Operatio
   return [...found.values()];
 }
 
+/** The method and path as a comparison may show them. */
+function endpointName({ method, route }: Operation): string {
+  const name = `${method} ${route}`;
+  checkSecret('Specification', name);
+  try {
+    // Only the address matters here, and drafts do not support every method.
+    draftScenario(name, placeholder + route, 'GET', 200);
+    return name;
+  } catch {
+    // Leaving out the change would hide that it breaks consumers.
+    return `${method} (address withheld)`;
+  }
+}
+
+/** Refuse a location that a draft assertion could not contain either. */
+function checkLocation(location: string) {
+  // Some checks only recognize a whole name, so check each one without the text around it.
+  const [, parameter, pointer = ''] = /^(?:\S+ parameter (.*)|\S+ (?:[^\s/]\S* )?\/(.*))$/s.exec(location) ?? [];
+  const names = parameter === undefined ? pointer.split('/').map(name => name.replaceAll('~1', '/').replaceAll('~0', '~')) : [parameter];
+  for (const text of [location, ...names]) checkSecrets(text, ['Specification']);
+}
+
 /**
  * List the changes that can break a consumer of the old specification. The graph must still describe the old one,
  * because indexing the new file removes the links to its deleted endpoints.
@@ -881,7 +965,6 @@ export async function diffOpenApiContracts(
   const current = new Map(contracts.after.operations.map(operation => [address(operation), operation]));
   const changes: ContractBreakingChange[] = [];
   for (const operation of contracts.before.operations) {
-    const endpoint = `${operation.method} ${operation.route}`;
     const reported = new Set<string>();
     const found: Omit<ContractBreakingChange, 'dependents'>[] = [];
     const report: Report = (kind, location) => {
@@ -889,8 +972,8 @@ export async function diffOpenApiContracts(
       const change = `${kind} ${location}`;
       if (reported.has(change)) return;
       reported.add(change);
-      checkSecret('Specification', `${endpoint} ${location ?? ''}`);
-      found.push({ kind, severity: severities[kind], endpoint, ...(location && { location }) });
+      if (location) checkLocation(location);
+      found.push({ kind, severity: severities[kind], endpoint: endpointName(operation), ...(location && { location }) });
     };
     const match = current.get(address(operation));
     if (match) {
