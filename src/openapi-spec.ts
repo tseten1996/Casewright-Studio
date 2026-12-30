@@ -1,6 +1,8 @@
 // A specification is untrusted data. Nothing here opens a file or a network connection.
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseYaml } from 'yaml';
+import { maxNesting, parseYamlText } from './openapi-yaml.js';
+
+export { maxNesting };
 
 export type Node = Record<string, unknown>;
 // One schema with its references followed and its allOf members merged.
@@ -18,13 +20,16 @@ export type Shape = {
 export type Operation = { method: string; route: string; item: Node; operation: Node };
 
 const maxBytes = 2 * 1024 * 1024;
-export const maxNesting = 200;
 // References can expand a small file without end, so count the schemas visited too.
 export const maxVisits = 200_000;
 // One visit can handle many names, values or members, so count those as well.
 const maxWork = 5_000_000;
 // Handling text is much faster than handling separate items.
 const charactersPerItem = 16;
+// Comparing two texts is faster still, but one text can be compared very many times.
+export const comparedPerItem = 256;
+// What a draft or a change contains is copied, validated and screened several times.
+const outputCost = 4;
 
 const methods = ['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace'];
 export const formats = ['email', 'uri', 'uuid', 'date-time', 'date', 'time', 'ipv4', 'ipv6'];
@@ -45,6 +50,10 @@ const isNote = (key: string) => isAnnotation(key) && key !== 'readOnly' && key !
 export const isPrimitive = (value: unknown) => value === null || typeof value !== 'object';
 export const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 export const isNumber = (value: unknown): value is number => typeof value === 'number';
+
+export function tooLarge(): never {
+  throw new Error('The specification is too large when its references are followed.');
+}
 
 export function invalid(): never {
   throw new Error('The file is not a valid OpenAPI specification.');
@@ -67,11 +76,23 @@ export function jsonType(value: unknown) {
 
 export const allowsType = (types: unknown[], type: unknown) => types.includes(type) || (type === 'integer' && types.includes('number'));
 
+/** The same check for a union, which can name very many types. */
+export const allowsTypeIn = (types: Set<unknown>, type: unknown) => types.has(type) || (type === 'integer' && types.has('number'));
+
 export function commonTypes(first: unknown[], second: unknown[]) {
   return [...new Set([...first.filter(type => allowsType(second, type)), ...second.filter(type => allowsType(first, type))])];
 }
 
-const sizeOf = (value: unknown) => isPrimitive(value) ? 0 : Object.keys(value).length;
+const sizes = new WeakMap<object, number>();
+
+/** The number of names or items, counted once so that a caller can spend it before going through them again. */
+export function sizeOf(value: unknown): number {
+  if (isPrimitive(value)) return 0;
+  if (Array.isArray(value)) return value.length;
+  const node = value as object;
+  if (!sizes.has(node)) sizes.set(node, Object.keys(node).length);
+  return sizes.get(node);
+}
 
 /** Add a value to the list under this name, without copying a list that grows. */
 export function addTo<Value>(lists: Map<string, Value[]>, name: string, value: Value) {
@@ -101,7 +122,7 @@ function dropImpliedLimits(constraints: Node) {
   if (isNumber(maximum) && isNumber(exclusiveMaximum)) delete constraints[exclusiveMaximum <= maximum ? 'maximum' : 'exclusiveMaximum'];
 }
 
-function parseDocument(source: string): unknown {
+function parseDocument(source: string, spend: (count: number) => void): unknown {
   if (typeof source !== 'string') throw new Error('The specification must be text.');
   if (Buffer.byteLength(source) > maxBytes) throw new Error('The specification is larger than 2 MiB.');
   const text = source.replace(/^\uFEFF/, '');
@@ -110,13 +131,7 @@ function parseDocument(source: string): unknown {
   } catch {
     // YAML can also start with a brace, so try it next.
   }
-  try {
-    // Aliases stay within the parser's expansion limit, and warnings would print file contents.
-    return parseYaml(text, { logLevel: 'error' });
-  } catch {
-    // Parser errors quote the file.
-    throw new Error('The specification is not valid JSON or YAML.');
-  }
+  return parseYamlText(text, spend);
 }
 
 function checkDocument(document: Node) {
@@ -151,38 +166,51 @@ export class Specification {
   readonly #targets = new Map<string, unknown>();
   // Many schemas can list the same value, which can be long.
   readonly #texts = new Map<unknown, string>();
+  readonly #written = new Map<string, string>();
+  readonly #labels = new Map<unknown, string>();
   readonly #parsed = new Map<string, unknown>();
   readonly #listed = new Map<unknown[], Set<string>>();
   readonly #equal = new Map<string, boolean>();
+  // OpenAPI 3.0 ignores everything beside a reference.
+  readonly #isVersion30: boolean;
   #visits = 0;
   #work = 0;
 
   constructor(source: string) {
-    const document = parseDocument(source);
-    if (!isNode(document) || !/^3(?:\.|$)/.test(String(document.openapi)))
+    const document = parseDocument(source, count => this.spend(count));
+    const version = isNode(document) ? this.label(document.openapi) : '';
+    if (!isNode(document) || !/^3(?:\.|$)/.test(version))
       throw new Error('Only OpenAPI 3.x specifications are supported.');
     checkDocument(document);
     this.root = document;
+    this.#isVersion30 = /^3(?:\.0|$)/.test(version);
     this.operations = Object.entries(nodeOf(document.paths)).filter(([route]) => route.startsWith('/'))
       .flatMap(([route, value]) => {
         const item = this.resolve(value);
+        this.spend(methods.length);
         return methods.filter(method => Object.hasOwn(item, method))
           .map(method => ({ method: method.toUpperCase(), route, item, operation: nodeOf(item[method]) }));
       });
   }
 
   visit() {
-    if (++this.#visits > maxVisits) throw new Error('The specification is too large when its references are followed.');
+    if (++this.#visits > maxVisits) tooLarge();
   }
 
   /** Count work that grows with the size of what is handled. */
   spend(count: number) {
-    if ((this.#work += count) > maxWork) throw new Error('The specification is too large when its references are followed.');
+    if ((this.#work += count) > maxWork) tooLarge();
   }
 
   /** Count reading or writing this many characters. */
   spendText(length: number) {
     this.spend(length / charactersPerItem);
+  }
+
+  /** Count items and characters that go into a draft or a change. */
+  spendOutput(items: number, characters = 0) {
+    this.spend(outputCost * items);
+    this.spendText(outputCost * characters);
   }
 
   /** Count everything inside a value. YAML can repeat a part many times, or put a value inside itself. */
@@ -192,9 +220,8 @@ export class Specification {
       const value = left.pop();
       if (typeof value === 'string') this.spendText(value.length);
       if (isPrimitive(value)) continue;
-      const entries = Object.entries(value);
-      this.spend(entries.length);
-      for (const [name, child] of entries) {
+      this.spend(sizeOf(value));
+      for (const [name, child] of Object.entries(value)) {
         this.spendText(name.length);
         left.push(child);
       }
@@ -205,9 +232,22 @@ export class Specification {
   text(value: unknown): string {
     if (!this.#texts.has(value)) {
       this.#spendValue(value);
-      this.#texts.set(value, JSON.stringify(value));
+      const text = JSON.stringify(value);
+      // Equal texts share one string, so comparing them does not read them again.
+      if (!this.#written.has(text)) this.#written.set(text, text);
+      this.#texts.set(value, this.#written.get(text));
     }
     return this.#texts.get(value);
+  }
+
+  /** A value that should be text, such as a name. A malformed one can be a long list. */
+  label(value: unknown): string {
+    if (isPrimitive(value)) return String(value);
+    if (!this.#labels.has(value)) {
+      this.#spendValue(value);
+      this.#labels.set(value, String(value));
+    }
+    return this.#labels.get(value);
   }
 
   /** The JSON texts of an enum, which every schema that lists it shares. */
@@ -220,11 +260,14 @@ export class Specification {
   }
 
   #commonValues(first: unknown[], second: unknown[]) {
+    this.spend(first.length + second.length);
     const known = new Set(second.map(value => this.text(value)));
     return first.filter(value => known.has(this.text(value)));
   }
 
   #isEqual(first: unknown, second: unknown): boolean {
+    // Two equal texts are read to the end.
+    if (typeof first === 'string' && typeof second === 'string') this.spend(Math.min(first.length, second.length) / comparedPerItem);
     if (first === second) return true;
     if (isPrimitive(first) || isPrimitive(second)) return isDeepStrictEqual(first, second);
     const key = `${this.id(first)} ${this.id(second)}`;
@@ -249,6 +292,7 @@ export class Specification {
   }
 
   target(ref: string): unknown {
+    this.spend(ref.length / comparedPerItem);
     if (!this.#targets.has(ref)) this.#targets.set(ref, this.#find(ref));
     return this.#targets.get(ref);
   }
@@ -294,10 +338,9 @@ export class Specification {
     return this.#combined.get(key);
   }
 
-  // OpenAPI 3.0 ignores everything beside a reference.
   #isAlias(node: Node) {
     if (typeof node.$ref !== 'string') return false;
-    if (/^3(?:\.0|$)/.test(String(this.root.openapi))) return true;
+    if (this.#isVersion30) return true;
     // Many references can lead to one alias with a long list of notes.
     this.spend(sizeOf(node));
     return Object.keys(node).every(key => key === '$ref' || isNote(key));
@@ -336,6 +379,8 @@ export class Specification {
         members.add(this.target($ref));
         if (this.#isAlias(member as Node)) continue;
       }
+      // A long list can repeat one member, which is visited only once.
+      this.spend(listOf(allOf).length);
       for (const part of listOf(allOf)) members.add(part);
       if (!Object.keys(rest).every(isNote)) parts.push(rest);
     }
@@ -429,6 +474,7 @@ export class Specification {
     const { nullable, ...rest } = constraints;
     const beside = properties.size || required.size || others.length || Object.keys(rest).some(key => !isAnnotation(key));
     if (!beside) return { keyword, schemas: listOf(options) };
+    this.spend(properties.size + required.size + Object.keys(rest).length);
     const common = {
       ...rest, properties: Object.fromEntries(properties), required: [...required],
       ...(additionalProperties === undefined ? {} : { additionalProperties }),

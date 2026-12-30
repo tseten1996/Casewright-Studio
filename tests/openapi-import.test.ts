@@ -1132,6 +1132,205 @@ test('what a comparison keeps of each schema is shared or counted first', async 
   assert.deepEqual(summary(await diff(kinds(30, names(200)), kinds(30, names(201)))), ['response-type-widened medium 200 /kind']);
 });
 
+const tooLarge = 'The specification is too large when its references are followed.';
+const many = <Item>(length: number, item: (index: number) => Item) => Array.from({ length }, (_, index) => item(index));
+const fields = (count: number, schema: unknown = {}) => Object.fromEntries(many(count, index => [`f${index}`, schema]));
+const component = (name: string) => ({ $ref: `#/components/${name}` });
+// Many paths that lead to the same operation, so a small file describes far more than it holds.
+const sharing = (count: number, operation: Json, components: Json = {}, extra: Json = {}) => spec(
+  Object.fromEntries(many(count, index => [`/r${index}`, component('item')])), { components: { item: { get: operation }, ...components }, ...extra });
+const answering = (schema: unknown) => ({ responses: { 200: jsonBody(schema) } });
+
+/** Run an import or comparison, and count the characters that it writes as JSON on the way. */
+async function outcome(run: () => unknown) {
+  const { stringify } = JSON;
+  let written = 0;
+  JSON.stringify = ((...args: Parameters<typeof stringify>) => {
+    const text = stringify(...args);
+    written += text?.length ?? 0;
+    return text;
+  }) as typeof stringify;
+  try {
+    const result = await run();
+    return { result, written };
+  } catch (error) {
+    return { result: (error as Error).message, written };
+  } finally {
+    JSON.stringify = stringify;
+  }
+}
+
+test('merging the members of a schema is counted each time', async context => {
+  // The list repeats one member, so visiting each member once does not limit it.
+  const members = (wrappers: number, length: number) => responding(
+    { anyOf: many(wrappers, minimum => ({ allOf: [component('schemas/Shared')], minimum })) },
+    { components: { schemas: { Shared: { allOf: many(length, () => true) } } } });
+  // The values that an earlier member lists are read again for each later one.
+  const values = (later: number, length: number) =>
+    responding({ allOf: [{ enum: many(length, () => 1) }, ...many(later, minimum => ({ enum: [1], minimum }))] });
+  const versions = (count: number) => ({
+    ...responding({ allOf: many(count, minimum => ({ $ref: '#/components/schemas/Shared', minimum })) }, { components: { schemas: { Shared: {} } } }),
+    openapi: ['3.1', ...many(100_000, () => 1)],
+  });
+  const cases: [label: string, small: Json, large: Json | undefined][] = [
+    ['repeated members', members(10, 1_000), members(200, 100_000)],
+    ['listed values', values(10, 1_000), values(1_000, 100_000)],
+    // This value is read once, however many references depend on it.
+    ['a malformed version', versions(500), undefined],
+  ];
+  for (const [label, small, large] of cases) {
+    await context.test(label, async () => {
+      assert.equal(load(small).drafts.length, 1);
+      assert.deepEqual(await diff(small, small), []);
+      if (!large) return;
+      assert.throws(() => load(large), { message: tooLarge });
+      await assert.rejects(diff(large, large), { message: tooLarge });
+    });
+  }
+});
+
+test('an import counts the text of its drafts before it writes them', async context => {
+  const long = 'x'.repeat(100_000);
+  const address = (uses: number, value: unknown) =>
+    ({ servers: [{ url: `http://127.0.0.1/${'{v}'.repeat(uses)}`, variables: { v: { default: value } } }] });
+  const shared = (count: number, schema: unknown) => sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: schema } });
+  const parameters = (count: number) => sharing(count, {
+    ...answering({}), parameters: many(count, index => ({ in: 'query', name: `p${index}` })),
+  });
+  const media = (count: number) => sharing(count, { responses: { 200: component('body') } }, {
+    body: { content: Object.fromEntries(many(count, index => [`application/json;v=${index}`, {}])) },
+  });
+  const statuses = (count: number) => sharing(count, { responses: { 200: {}, ...Object.fromEntries(many(count, index => [`x-${index}`, 1])) } });
+  const cases: [label: string, small: Json, large: Json][] = [
+    ['address variables', sharing(5, answering({}), {}, address(3, 'v')), sharing(5, answering({}), {}, address(100_000, long))],
+    ['a malformed variable', sharing(5, answering({}), {}, address(1, [1])), sharing(5, answering({}), {}, address(1_000, many(100_000, () => 1)))],
+    ['a long address', sharing(5, answering({}), {}, address(1, 'v')), sharing(5_000, answering({}), {}, address(1, long))],
+    ['field names', shared(5, { properties: { [long]: {} } }), shared(1_000, { properties: { [long]: {} } })],
+    ['required names', shared(5, { required: ['a', 'b'] }), shared(5_000, { required: Object.keys(fields(5_000)) })],
+    ['hidden fields', shared(5, { properties: fields(100, { writeOnly: true }) }), shared(5_000, { properties: fields(5_000, { writeOnly: true }) })],
+    ['listed values', shared(5, { enum: [1, 2] }), shared(5_000, { enum: many(5_000, index => index) })],
+    ['listed text', shared(5, { enum: [long] }), shared(1_000, { enum: [long] })],
+    ['keywords', shared(5, { type: 'string', 'x-a': 1 }),
+      shared(5_000, { type: 'string', ...Object.fromEntries(many(5_000, index => [`x-${index}`, 1])) })],
+    ['patterns', shared(5, { type: 'string', pattern: '^\\p{L}+$' }), shared(5_000, { type: 'string', pattern: `[${'\\p{L}'.repeat(100)}]` })],
+    ['parameters', parameters(5), parameters(5_000)],
+    ['media types', media(5), media(5_000)],
+    ['statuses', statuses(5), statuses(5_000)],
+  ];
+  for (const [label, small, large] of cases) {
+    await context.test(label, async () => {
+      assert.equal(load(small).drafts.length, 5);
+      const source = JSON.stringify(large);
+      const { result, written } = await outcome(() => importOpenApi(source));
+      assert.equal(result, tooLarge);
+      // Each draft is written a few times, and a character counts for a quarter of an item.
+      assert.ok(written < 150_000_000, `${written} characters`);
+    });
+  }
+  // A control character takes six characters in JSON, but the text still counts first.
+  const { result, written } = await outcome(() => load(shared(1_000, { enum: ['\u0001'.repeat(100_000)] })));
+  assert.equal(result, tooLarge);
+  assert.ok(written < 600_000_000, `${written} characters`);
+});
+
+test('a comparison counts the text of its changes before it writes them', async context => {
+  const long = 'x'.repeat(200_000);
+  const closed = { type: 'object' };
+  const nested = (name: string, count: number) => ({ properties: { [name]: { ...closed, properties: fields(count) } } });
+  const emptied = (name: string) => responding({ properties: { [name]: closed } });
+  // Versions that repeat after a different number of steps have a separate place for each pair of steps.
+  const cycle = (count: number, name: string, own: Json) => responding(component('schemas/s0'), { components: { schemas: Object.fromEntries(
+    many(count, index => [`s${index}`, { ...closed, properties: { [name]: component(`schemas/s${(index + 1) % count}`), ...own } }])) } });
+  const parameter = (name: string) => ({ parameter: { in: 'query', name, required: true } });
+  const needing = (count: number, name: string) => sharing(count, { ...answering({}), parameters: [component('parameter')] }, parameter(name));
+  const removing = (route: string, count: number) => spec({ [route]: { get: answering({ ...closed, properties: fields(count) }) } });
+  const cases: [label: string, small: [Json, Json], found: number, large: [Json, Json]][] = [
+    ['a long name above many fields', [responding(nested('data', 50)), emptied('data')], 50, [responding(nested(long, 5_000)), emptied(long)]],
+    ['a long path of names', [cycle(2, 'next', fields(1)), cycle(3, 'next', {})], 6,
+      [cycle(100, 'x'.repeat(2_000), fields(1)), cycle(101, 'x'.repeat(2_000), {})]],
+    ['a long parameter name', [sharing(5, answering({})), needing(5, 'page')], 5, [sharing(1_000, answering({})), needing(1_000, long)]],
+    // A longer address is withheld, so this is close to the longest one that each change repeats.
+    ['a long address', [removing('/orders', 5), removing('/orders', 0)], 5, [removing(`/${'x'.repeat(450)}`, 50_000), removing(`/${'x'.repeat(450)}`, 0)]],
+  ];
+  for (const [label, small, found, large] of cases) {
+    await context.test(label, async () => {
+      assert.equal((await diff(...small)).length, found);
+      const [before, after] = large.map(document => JSON.stringify(document));
+      const { result, written } = await outcome(() => diffOpenApiContracts(before, after));
+      assert.equal(result, tooLarge);
+      assert.ok(written < 100_000_000, `${written} characters`);
+    });
+  }
+});
+
+test('the dependents and servers of each change are counted', async () => {
+  let queries = 0;
+  const graph = (count: number) => ({ async queryDependents() {
+    queries++;
+    return many(count, index => ({ kind: 'file' as const, key: `src/${'x'.repeat(100)}${index}.ts`, confidence: 'verified' as const }));
+  } });
+  const compare = (before: Json, after: Json, count: number) =>
+    diffOpenApiContracts(JSON.stringify(before), JSON.stringify(after), graph(count));
+  const without = (count: number): [Json, Json] => [responding({ properties: fields(count) }), responding({ type: 'object' })];
+  // Every change repeats the whole list when the result is written.
+  const changes = await compare(...without(10), 10);
+  assert.deepEqual(changes.map(({ dependents }) => dependents.length), many(10, () => 10));
+  await assert.rejects(compare(...without(5_000), 1_000), { message: tooLarge });
+
+  const servers = (count: number) => ({ servers: many(count, index => ({ url: `http://127.0.0.1/s${index}` })) });
+  const none = spec({ '/other': {} });
+  queries = 0;
+  assert.equal((await compare(sharing(5, answering({}), {}, servers(3)), none, 1)).length, 5);
+  assert.equal(queries, 15);
+  queries = 0;
+  await assert.rejects(compare(sharing(5_000, answering({}), {}, servers(5_000)), none, 1), { message: tooLarge });
+  assert.ok(queries < 100_000, `${queries} queries`);
+});
+
+test('many types in one union are compared without going through every pair', async () => {
+  const types = (count: number, prefix: string) => responding({ anyOf: many(count, index => ({ type: `${prefix}${index}` })) });
+  const { includes } = Array.prototype;
+  let compared = 0;
+  Array.prototype.includes = function (this: unknown[], ...args: Parameters<typeof includes>) {
+    compared += this.length;
+    return includes.apply(this, args);
+  };
+  try {
+    assert.deepEqual(summary(await diff(types(3_000, 'a'), types(3_000, 'b'))), ['response-type-changed high 200']);
+  } finally {
+    Array.prototype.includes = includes;
+  }
+  assert.ok(compared < 1_000_000, `${compared} items`);
+});
+
+test('YAML that the parser would expand or compare without end is refused or read in order', () => {
+  const head = 'openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {} } } } }\n';
+  const yaml = (rest: string, start = '') => () => importOpenApi(start + head + rest).drafts.length;
+  const lines = (count: number, line: (index: number) => string) => many(count, line).join('\n');
+  const merges = (size: number, uses: number) =>
+    `base: &base\n${lines(size, index => ` k${index}: 1`)}\n${lines(uses, index => `m${index}:\n  <<: *base`)}`;
+  const version11 = '%YAML 1.1\n---\n';
+  const invalid = /not valid JSON or YAML/;
+
+  // The parser compared every pair of names, which would take minutes here.
+  assert.equal(yaml(lines(50_000, index => `k${index}: 1`))(), 1);
+  assert.throws(yaml('a: 1\nb: 2\na: 3'), invalid);
+  assert.throws(yaml('x: { a: 1, "a": 2 }'), invalid);
+  assert.equal(yaml('x: { 1: a, "2": b }')(), 1);
+
+  assert.equal(yaml(`x:\n${lines(500, index => `- &a${index} 1\n- *a${index}`)}`)(), 1);
+  assert.throws(yaml(`x:\n${lines(30_000, index => `- &a${index} 1\n- *a${index}`)}`), { message: tooLarge });
+  assert.equal(yaml(merges(100, 50), version11)(), 1);
+  assert.throws(yaml(merges(50_000, 90), version11), { message: tooLarge });
+  assert.equal(yaml(`x: !!omap\n${lines(20_000, index => `- k${index}: 1`)}`, version11)(), 1);
+
+  // One line can hold many names, but not many levels.
+  assert.equal(yaml(`x: { ${many(1_000, index => `"k${index}": 1`).join(', ')} }`)(), 1);
+  for (const indicator of ['- ', '? ', '[', '{ a: ']) assert.throws(yaml(`x:\n  ${indicator.repeat(300)}`), /nested too deeply/, indicator);
+  assert.throws(yaml(`x: [${']'.repeat(100_000)}`), invalid);
+  assert.throws(yaml(`? [${'x'.repeat(1_000)}]\n: 1`), invalid);
+});
+
 test('long chains of references and unions end', async () => {
   const chain = (length: number, link: (ref: Json) => Json) => {
     const schemas = Object.fromEntries(Array.from({ length }, (_, index) =>

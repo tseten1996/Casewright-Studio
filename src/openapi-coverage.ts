@@ -1,6 +1,6 @@
 import {
-  type Shape, type Specification, allowsType, commonTypes, formats, isAnnotation, isImpossible, isNode, isNumber, isPrimitive, jsonType,
-  listOf, maxNesting, typesOf,
+  type Shape, type Specification, allowsType, comparedPerItem, commonTypes, formats, isAnnotation, isImpossible, isNode, isNumber, isPrimitive, jsonType,
+  listOf, maxNesting, sizeOf, tooLarge, typesOf,
 } from './openapi-spec.js';
 
 /** A schema in one of the compared versions. */
@@ -45,7 +45,8 @@ function ownTypes(shape: Shape, only?: string): string[] {
   const all = own.length ? [...own, ...(isNullable(shape) ? ['null'] : [])] : everyType;
   const types = new Set(only ? commonTypes(all, [only]) : all);
   if (types.has('number')) types.delete('integer');
-  return [...types].map(String);
+  // A malformed type can be a long list, which is not worth writing out.
+  return [...types].map(type => isPrimitive(type) ? String(type) : 'unsupported');
 }
 
 /** Whether this holds for each of the other alternatives. A copy of them would cost time that no step counts. */
@@ -89,12 +90,18 @@ export class Coverage {
 
   /** Count a proof, or the items that an operation handles, because one schema can hold very many. */
   #step(count = proofSteps) {
-    if ((this.#steps += count) > maxSteps) throw new Error('The specification is too large when its references are followed.');
+    if ((this.#steps += count) > maxSteps) tooLarge();
   }
 
   #id(value: unknown) {
     if (!this.#sides.has(value)) this.#sides.set(value, this.#sides.size);
     return this.#sides.get(value);
+  }
+
+  /** Whether two values that are not objects are the same. Two equal texts are read to the end. */
+  #isIdentical(first: unknown, second: unknown) {
+    if (typeof first === 'string' && typeof second === 'string') this.#step(Math.min(first.length, second.length) / comparedPerItem);
+    return first === second;
   }
 
   /** Something that only equal JSON values share. */
@@ -103,8 +110,8 @@ export class Coverage {
     if (this.#tokens.has(value)) return this.#tokens.get(value);
     // YAML can write a value that contains itself, which equals nothing else.
     this.#tokens.set(value, value);
+    this.#step(sizeOf(value));
     const entries = Object.entries(value);
-    this.#step(entries.length);
     // The order of names means nothing in an object, and a list is already in order.
     if (!Array.isArray(value)) entries.sort(([one], [two]) => one < two ? -1 : 1);
     const text = JSON.stringify([Array.isArray(value), entries.map(([name, child]) => [name, this.#id(this.#token(child))])]);
@@ -126,7 +133,7 @@ export class Coverage {
   #isRefused(shape: Shape): boolean {
     if (!this.#refused.has(shape)) {
       const { not } = shape.constraints;
-      this.#refused.set(shape, isImpossible(shape) || not === true || (isNode(not) && !Object.keys(not).length));
+      this.#refused.set(shape, isImpossible(shape) || not === true || (isNode(not) && !sizeOf(not)));
     }
     return this.#refused.get(shape);
   }
@@ -220,7 +227,10 @@ export class Coverage {
       this.#step();
       const shape = spec.shape(alternative);
       const union = spec.alternatives(shape);
-      if (union) for (const arm of union.schemas) schemas.add(arm);
+      if (union) {
+        this.#step(union.schemas.length);
+        for (const arm of union.schemas) schemas.add(arm);
+      }
       else if (ownTypes(shape, 'object').length) found.push(this.#field(spec, shape, name) ?? true);
     }
     return spec.combine('anyOf', found);
@@ -239,7 +249,7 @@ export class Coverage {
   /** Whether two schemas and everything they refer to are written the same way. */
   same(first: Located, second: Located): boolean {
     const keyOf = (one: unknown, two: unknown) => `${this.#id(one)} ${this.#id(two)}`;
-    if (isPrimitive(first.schema) || isPrimitive(second.schema)) return first.schema === second.schema;
+    if (isPrimitive(first.schema) || isPrimitive(second.schema)) return this.#isIdentical(first.schema, second.schema);
     const root = keyOf(first.schema, second.schema);
     // Each pair is settled once, together with all that it leads to. A difference then spreads to whatever contains it.
     const parents = new Map<string, string[]>();
@@ -248,7 +258,7 @@ export class Coverage {
     for (const { one, two, parent } of queue) {
       this.#step();
       if (isPrimitive(one) || isPrimitive(two)) {
-        if (one !== two) different.push(parent);
+        if (!this.#isIdentical(one, two)) different.push(parent);
         continue;
       }
       const key = keyOf(one, two);
@@ -262,8 +272,8 @@ export class Coverage {
       }
       parents.set(key, parent ? [parent] : []);
       const [a, b] = [one as Record<string, unknown>, two as Record<string, unknown>];
+      this.#step(sizeOf(a) + sizeOf(b));
       const [names, others] = [Object.keys(a), Object.keys(b)];
-      this.#step(names.length + others.length);
       if (Array.isArray(a) !== Array.isArray(b) || names.length !== others.length || !names.every(name => Object.hasOwn(b, name))) {
         different.push(key);
         continue;
@@ -299,6 +309,7 @@ export class Coverage {
       if (matches > 1) return false;
       return answers.includes(undefined) ? undefined : matches === 1;
     }
+    if (typeof value === 'string') this.#step(value.length / comparedPerItem);
     if (constraints.enum && !this.#values(constraints.enum).has(this.#token(value))) return false;
     const type = jsonType(value);
     const types = typesOf(shape);
@@ -318,9 +329,8 @@ export class Coverage {
 
   /** The keywords that can limit values of a type. */
   #effective({ constraints }: Shape, type: string): string[] {
-    const names = Object.keys(constraints);
-    this.#step(names.length);
-    return names.filter(key => !general.has(key) && !isAnnotation(key) &&
+    this.#step(sizeOf(constraints));
+    return Object.keys(constraints).filter(key => !general.has(key) && !isAnnotation(key) &&
       Object.entries(keywords).every(([owner, keys]) => owner === type || !keys.includes(key)));
   }
 
@@ -367,7 +377,7 @@ export class Coverage {
     const known = keywords[base];
     // Nothing here interprets other keywords, so only the same ones are certain.
     const isKept = (key: string) => key !== 'conflict' && !isNode(other.constraints[key]) &&
-      this.#token(shape.constraints[key]) === this.#token(other.constraints[key]);
+      this.#isIdentical(this.#token(shape.constraints[key]), this.#token(other.constraints[key]));
     const isMerged = (key: string) => key === 'conflict' && other.constraints[key] === 'dictionaries';
     if (!this.#effective(other, base).every(key => known.includes(key) || isMerged(key) || isKept(key))) return false;
     switch (base) {
