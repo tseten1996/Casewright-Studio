@@ -112,6 +112,8 @@ function checkNodes(document: Document, spend: (count: number) => void) {
       const key = isAlias(node.key) ? anchors.get(node.key.source) : node.key;
       // The parser would write the whole collection as text to use it as a name.
       if (isCollection(key)) invalidText();
+      // It would use the text of the alias as the name when the value is a date or bytes.
+      if (isAlias(node.key) && isScalar(key) && typeof (key.value ?? '') === 'object') invalidText();
       const names = namesOf.get(node);
       if (names && isScalar(key)) {
         // The parser writes each name as text, and null as an empty one.

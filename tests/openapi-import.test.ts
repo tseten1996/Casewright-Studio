@@ -1751,6 +1751,14 @@ test('YAML names that become the same text are refused', () => {
   // A field written beside a merged one replaces it.
   assert.equal(read('x: { <<: { 1: a }, "1": b }', '%YAML 1.1\n---\n')(), 1);
   assert.throws(() => importOpenApi('openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {}, "200": {} } } } }'), invalid);
+  // The parser would name a field after the alias itself when it stands for a date or bytes.
+  const version11 = '%YAML 1.1\n---\n';
+  for (const value of ['2020-01-01', '!!binary YQ==']) {
+    assert.throws(read(`x: &n ${value}\ny: { *n : a, "*n": b }`, version11), invalid, value);
+    assert.equal(read(`x: &n ${value}\ny: { a: *n, "*n": b }`, version11)(), 1, value);
+    assert.equal(read(`x: { ${value} : a, other: b }`, version11)(), 1, value);
+  }
+  assert.equal(read('x: &n one\ny: { *n : a, "*n": b }', version11)(), 1);
 });
 
 test('an ordered YAML map is read as a map', () => {
