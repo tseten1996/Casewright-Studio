@@ -102,7 +102,12 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   function object({ properties, required, constraints }: Shape): Node {
     const { additionalProperties } = constraints;
     // Each use writes the names again.
-    for (const names of [properties.keys(), required]) for (const name of names) spec.spendWritten(name);
+    for (const name of properties.keys()) spec.spendWritten(name);
+    for (const name of required) {
+      spec.spendWritten(name);
+      // A required field without a schema is also written as a property below.
+      if (!properties.has(name)) spec.spendWritten(name);
+    }
     // Without the omitted patterns, this keyword would refuse the names they allow.
     const others = constraints.patternProperties === undefined ? additionalProperties : undefined;
     // Assertions exempt a named field from additionalProperties, so repeat it for a required field without a schema.
@@ -223,13 +228,17 @@ function serverAddress(spec: Specification, servers: unknown[]): string | undefi
   const textOf = (match: string, name: string) => Object.hasOwn(values, name) ? spec.label(nodeOf(values[name]).default) : match;
   // A short address can repeat a long value, so count the whole result before any of it is written.
   spec.spendOutput(1, url.length);
-  let { length } = url;
+  let bytes = Buffer.byteLength(url);
+  // How many bytes each variable adds, measured once because an address can repeat it.
+  const added = new Map<string, number>();
   for (const [match, name] of url.matchAll(variable)) {
     const text = textOf(match, name);
     spec.spendOutput(1, text.length);
-    // Like the file itself, an address has a limit.
-    if ((length += text.length - match.length) > maxBytes) tooLarge();
+    if (!added.has(name)) added.set(name, Buffer.byteLength(text) - Buffer.byteLength(match));
+    bytes += added.get(name);
   }
+  // Like the file itself, an address has a limit.
+  if (bytes > maxBytes) tooLarge();
   const address = url.replace(variable, textOf);
   // The lookbehind keeps a long run of slashes from taking quadratic time.
   return address.replace(/(?<!\/)\/+$/, '');

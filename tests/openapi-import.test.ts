@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { evaluateAssertions } from '../src/assertions.js';
 import { openProjects } from '../src/projects.js';
 import { importSource, parseRecording } from '../src/importer.js';
@@ -1463,6 +1466,25 @@ test('a draft counts its text as JSON writes it', async context => {
   }
 });
 
+test('a required name without a schema of its own is counted for both places that repeat it', () => {
+  // Counting the name once would leave these drafts just under the limit.
+  const requiring = (count: number) =>
+    load(sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: { type: 'object', required: ['x'.repeat(80_000)] } } }));
+  const [{ assertions }] = requiring(1).drafts;
+  assert.ok(JSON.stringify(assertions).length > 160_000);
+  assert.throws(() => requiring(210), { message: tooLarge });
+});
+
+test('an expanded address is measured in bytes, and a long one refuses the whole import', () => {
+  const expanding = (value: string) => load(spec({
+    '/a': { get: { ...answering({}), servers: [{ url: 'http://127.0.0.1/{v}{v}', variables: { v: { default: value } } }] } },
+    '/b': { get: answering({}) },
+  }));
+  assert.equal(expanding('\u6587').drafts.length, 2);
+  // Each character takes three bytes, so this is over 2 MiB with fewer than a million characters.
+  assert.throws(() => expanding('\u6587'.repeat(400_000)), { message: tooLarge });
+});
+
 test('every path that reports a change counts the whole location first', async context => {
   const long = 'x'.repeat(100_000);
   const media = (count: number, name: string, schema: unknown = {}) => sharing(count, { responses: { 200: { content: {
@@ -1530,4 +1552,34 @@ test('a graph query stops as soon as it reads too much', async t => {
   assert.equal(reads, 10);
   // A stopped query leaves nothing behind for the next one.
   assert.equal((await graph.queryDependents(endpoints[0])).length, 100);
+});
+
+test('the graph store keeps nothing of a query that has ended', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-memory-test', version: 1 };
+  const [from, to] = [{ kind: 'file', key: 'src/client.ts' }, { kind: 'api_endpoint', key: 'GET /orders' }] as const;
+  await graph.upsertNodes([from, to].map(entity => ({ ...entity, ...fact })));
+  await graph.upsertEdges([{ from, to, confidence: 'verified', ...fact }]);
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const query = async (fails: boolean) => {
+    const specification = { reads: 0 };
+    const found = graph.queryDependents(to, () => {
+      specification.reads++;
+      if (fails) throw Object.assign(new Error('stop'), { specification });
+    });
+    if (fails) await assert.rejects(found, /stop/);
+    else assert.equal((await found).length, 1);
+    assert.equal(specification.reads, 1);
+    return new WeakRef(specification);
+  };
+  for (const fails of [false, true]) {
+    const specification = await query(fails);
+    // A weak reference holds its target until the current task ends.
+    await setImmediate();
+    collect();
+    assert.equal(specification.deref(), undefined, fails ? 'after an error' : 'after a result');
+  }
 });

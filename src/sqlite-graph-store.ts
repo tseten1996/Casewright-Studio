@@ -110,11 +110,11 @@ export function sqliteGraphStore(
   }
 
   // SQLite calls this for each edge of a query, because a limit on the rows would miss the repeated ones that UNION drops.
-  let readEdge: (length: number) => void;
+  let readEdge: ((length: number) => void) | undefined;
   let stopped: { error: unknown } | undefined;
   db.function('graph_read', (length: number) => {
     try {
-      readEdge(length);
+      readEdge?.(length);
       return '1';
     } catch (error) {
       // Node.js 22 ignores an error thrown here, but text that is not JSON ends the query in every version.
@@ -123,9 +123,8 @@ export function sqliteGraphStore(
     }
   });
 
-  function dependents(query: DependentsQuery, onRead: (length: number) => void = () => {}) {
+  function dependents(query: DependentsQuery, onRead?: (length: number) => void) {
     const { kind, key, source = null, confidence = null } = dependentsQuery.parse(query);
-    [readEdge, stopped] = [onRead, undefined];
     // UNION drops repeated rows, so a cycle ends the walk. Adding a depth column would break that.
     const statement = db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
         SELECT ?, ?, 1
@@ -136,12 +135,16 @@ export function sqliteGraphStore(
           AND json(graph_read(length(e.from_key)))
       ) SELECT kind, key, iif(max(verified), 'verified', 'inferred') AS confidence FROM dependents
       WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`);
+    readEdge = onRead;
     try {
       return statement.all(kind, key, source, confidence, kind, key)
         // Never expose raw data from a damaged row.
         .flatMap(row => graphDependent.safeParse(row).data ?? []);
     } catch (error) {
       throw stopped ? stopped.error : error;
+    } finally {
+      // The callback and its error can hold a whole specification.
+      [readEdge, stopped] = [undefined, undefined];
     }
   }
 
