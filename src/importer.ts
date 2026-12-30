@@ -1,6 +1,7 @@
 // Recording input is data. Never import, transpile or run it.
 import ts from 'typescript';
 import { randomUUID } from 'node:crypto';
+import { importOpenApi } from './openapi-import.js';
 import { sensitive } from './sensitive.js';
 import { roles, supportedKey, validateContainer, validateStep, validateUrl, recordingEnvironment } from './plan.js';
 
@@ -533,4 +534,23 @@ export function parseRecording(
     };
   }
   return { title: wrapped?.title ?? '', url, steps, warnings: [...warnings] };
+}
+
+// Decide by the first line of content, because a recorded value can quote a specification.
+function isSpecification(source: string) {
+  if (typeof source !== 'string') return false;
+  const lines = source.replace(/^\uFEFF/, '').split('\n').map(line => line.replace(/^---\s/, ''));
+  const first = lines.find(line => line.trim() && !/^(?:\s*#|---$|%)/.test(line)) ?? '';
+  if (first.trimStart().startsWith('{')) return /["'{,\s](?:openapi|swagger)["']?\s*:/.test(source);
+  // A document can be indented as a whole, so its keys share the indentation of the first one.
+  const [indent] = /^ */.exec(first);
+  const keys = lines.filter(line => line.startsWith(indent)).map(line => line.slice(indent.length));
+  return /^["']?[\w-]+["']?\s*:/.test(first.trimStart()) && keys.some(key => /^["']?(?:openapi|swagger)["']?\s*:/.test(key));
+}
+
+/** Import an OpenAPI specification or a Playwright recording as an unapproved draft. */
+export function importSource(source: string) {
+  return isSpecification(source)
+    ? { kind: 'openapi' as const, ...importOpenApi(source) }
+    : { kind: 'recording' as const, ...parseRecording(source) };
 }

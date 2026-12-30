@@ -6,8 +6,9 @@ interface TracePlan {
   }>;
 }
 
+// The last alternative starts at the dot of a JSON Web Token, so that a long text without one takes linear time.
 export function hasCredential(text: string) {
-  return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\beyJ[\w-]+\.[\w-]+\./i.test(text);
+  return /\b(?:password|passwd|pwd|token|secret|api[-_]?key)\s*[:=]\s*\S|\bBearer\s+\S|\.(?<=\beyJ[\w-]+\.)[\w-]+\./i.test(text);
 }
 
 export function sensitiveWorkflowValue(value: string) {
@@ -21,13 +22,14 @@ export function isFieldValueAction(action: string): action is 'fill' | 'selectOp
 // Heuristic only. Use synthetic data even when recording on a private device.
 export function sensitive(name: string, value: string) {
   const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  // An email address is checked for a second @ first, so that a long text with many dots takes linear time.
   return (
     /password|passwd|passphrase|passcode|pwd|token|secret|apikey|privatekey|authcode|securitycode|verificationcode|onetime|otp|mfacode|2facode|creditcard|cardnumber|cardno|cvv|cvc|socialsecurity|ssn|bankaccount|routingnumber|email|phone|dateofbirth/.test(
       key,
     ) ||
     /^(pin|dob|pan|cc|card|codepin)$/.test(key) ||
     /^(?:bearer |basic |sk-[a-z0-9_-]{12}|gh[pousr]_|github_pat_|eyJ[\w-]+\.[\w-]+\.)/i.test(value) ||
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}-\d{2}-\d{4}$|^(?:\d[ -]?){13,19}$/.test(value)
+    /^(?=[^\s@]+@[^\s@]+$)[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}-\d{2}-\d{4}$|^(?:\d[ -]?){13,19}$/.test(value)
   );
 }
 
