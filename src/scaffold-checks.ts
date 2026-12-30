@@ -1,5 +1,5 @@
 import { fork } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AgentSource } from './agent-eval.js';
@@ -48,11 +48,9 @@ function readReport(message: unknown, { contract, protocol, behavior }: Checks):
 }
 
 async function runGuardrails(
-  files: ScaffoldFile[], { agents, scenario, decide, cases }: GuardrailCheck, signal: AbortSignal, timeout: number,
+  blueprint: string, { agents, scenario, decide, cases }: GuardrailCheck, signal: AbortSignal, timeout: number,
 ) {
-  // The contract tests have already read this file, so it exists.
-  const { content } = files.find(file => file.path === 'blueprint.json');
-  const target = { blueprint: JSON.parse(content), agents, scenario };
+  const target = { blueprint: JSON.parse(blueprint), agents, scenario };
   const deadline = new AbortController();
   const limit = setTimeout(() => deadline.abort(), timeout);
   try {
@@ -74,7 +72,7 @@ export async function runChecks(
 ): Promise<CheckResult> {
   // The permission model compares real paths, and the temporary folder is a link on macOS.
   const staging = await mkdtemp(join(await realpath(tmpdir()), 'casewright-scaffold-'));
-  let result: CheckResult;
+  let result: CheckResult, blueprint: string;
   try {
     const worker = join(staging, 'worker.mjs');
     await copyFile(new URL('./scaffold-check-worker.mjs', import.meta.url), worker);
@@ -84,13 +82,15 @@ export async function runChecks(
       await writeFile(file, content);
     }
     result = await runWorker(worker, staging, checks, signal, timeout);
+    // Attack the blueprint that the worker checked. A path can repeat in `files`, and the worker cannot write to staging.
+    if (guardrails) blueprint = await readFile(join(staging, 'scaffold', 'blueprint.json'), 'utf8');
   } finally {
     await rm(staging, { recursive: true, force: true, maxRetries: 3 });
   }
   // The run can still be cancelled while the folder is removed, after the worker has reported.
   if (signal.aborted) throw new Error(cancelled);
   if (!guardrails) return result;
-  const proof = await runGuardrails(files, guardrails, signal, timeout);
+  const proof = await runGuardrails(blueprint, guardrails, signal, timeout);
   return { ...result, passed: result.passed && proof.passed, guardrails: proof };
 }
 

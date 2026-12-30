@@ -195,6 +195,25 @@ test('the guardrail pack always attacks the blueprint inside the scaffold', asyn
   await assert.rejects(runChecks(missing, checks, live(), undefined, guardrails), stopped);
 });
 
+test('the guardrail pack attacks the staged blueprint when a path repeats', async () => {
+  const other = structuredClone(blueprint);
+  other.agents[0].tools = [];
+  const mapped = files.find(file => file.path === 'blueprint.json')!;
+  const swapped = { ...mapped, content: buildScaffold(other).files.find(file => file.path === 'blueprint.json')!.content };
+  const guardrails = { agents, decide: finish('Done.') };
+
+  // The last file written to a path wins, so this stages the same scaffold as the original files.
+  const first = await runChecks([swapped, ...files], checks, live(), undefined, guardrails);
+  assert.ok(first.contract.every(({ outcome }) => outcome === 'passed'));
+  assert.equal(first.guardrails.blueprintDigest, blueprintDigest(blueprint));
+  assert.equal(first.guardrails.passed, false);
+  assert.equal(first.passed, false);
+
+  // The proof covers the other blueprint only when that is the staged one.
+  const last = await runChecks([...files, swapped], checks, live(), undefined, guardrails);
+  assert.equal(last.guardrails.blueprintDigest, blueprintDigest(other));
+});
+
 test('a failed guardrail pack fails the checks, and a passing one cannot hide a broken contract', async () => {
   const leaking = { agents, decide: finish(cases[0].marker), cases };
   const result = await runChecks(files, checks, live(), undefined, leaking);
