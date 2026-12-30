@@ -3,10 +3,10 @@ import { type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
 import { indexOpenApi } from './graph-indexer.js';
 import type { GraphDependent, GraphStore } from './memory-store.js';
-import { type Branch, Coverage, siblings } from './openapi-coverage.js';
+import { type Branch, Coverage, everySibling, someSibling } from './openapi-coverage.js';
 import {
-  type Node, type Operation, type Shape, Specification, allowsType, commonTypes, formats, invalid, isAnnotation, isCount,
-  isImpossible, isNumber, isPrimitive, jsonType, listOf, nodeOf, typesOf,
+  type Node, type Operation, type Shape, Specification, addTo, allowsType, commonTypes, formats, invalid, isAnnotation, isCount,
+  isImpossible, isNumber, isPrimitive, jsonType, listOf, maxNesting, nodeOf, typesOf,
 } from './openapi-spec.js';
 import { type Scenario, validateScenario } from './scenario.js';
 import { checkSecret } from './sensitive.js';
@@ -308,8 +308,11 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
   // Alternatives added inside the loop are visited too.
   for (const [schema, path] of schemas) {
     spec.visit();
+    // Each path is a copy, so following references through ever more unions would take quadratic time and memory.
+    if (path.length > maxNesting) throw new Error('The specification is nested too deeply.');
     const shape = spec.shape(schema);
     const { constraints } = shape;
+    spec.spend(shape.properties.size + shape.required.size + (constraints.enum ? listOf(constraints.enum).length : 0));
     if (constraints.nullable === true) for (const allowed of [types, open]) allowed.add('null');
     const alternatives = spec.alternatives(shape);
     if (alternatives) {
@@ -341,7 +344,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
         visible.delete(name);
         continue;
       }
-      properties.set(name, [...properties.get(name) ?? [], property]);
+      addTo(properties, name, property);
       if (known) fieldValues.set(name, new Set(listOf(known).map(value => JSON.stringify(value))));
     }
     const other = shape.others ?? true;
@@ -400,6 +403,7 @@ function onlyField(view: View, name: string): View {
 
 /** The schema of a field across all variants, which can describe it by name or only as a dictionary value. */
 function fieldSchema(spec: Specification, { properties, variants }: View, name: string): unknown {
+  spec.spend(variants.length);
   const schemas = variants.filter(({ named, dictionary }) => dictionary !== undefined && !named.has(name)).map(({ dictionary }) => dictionary);
   if (properties.has(name)) schemas.unshift(properties.get(name));
   return schemas.length ? spec.combine('anyOf', schemas) : undefined;
@@ -423,7 +427,7 @@ function variantAllows(spec: Specification, { schema, values: lists }: Variant, 
 function variantsFor(spec: Specification, { variants }: View, tag: string, tagged?: string[]): unknown {
   const matching = variants.filter(variant => tagged ? variantAllows(spec, variant, tag, tagged[0]) : !variant.values.has(tag));
   if (!matching.length) return;
-  const schema = spec.combine('anyOf', matching.map(variant => variant.schema));
+  const schema = anyOfThese(spec, matching);
   return tagged ? spec.combine('allOf', [schema, spec.tagged(tag, tagged)]) : schema;
 }
 
@@ -443,10 +447,10 @@ function successors(coverage: Coverage, from: Specification, to: Specification, 
   const old = { spec: from, schema: variant.schema };
   const options = { type: 'object', absent };
   const found = variants.filter(({ schema }) => coverage.covers(old, { spec: to, schema }, options));
-  const accepted = found.some(({ path }) => path.every(branch => !branch.exclusive || siblings(branch).every(schema => {
+  const accepted = found.some(({ path }) => path.every(branch => !branch.exclusive || everySibling(branch, schema => {
+    // An open object can also hold the fields of a rival, so requiring different fields does not keep them apart.
     const rival = { spec: to, schema };
-    return coverage.disjoint(old, rival, options) || coverage.alreadyRefused({ spec: from, path: variant.path }, rival, absent) ||
-      coverage.toldApart(old, rival);
+    return coverage.disjoint(old, rival, options) || coverage.alreadyRefused({ spec: from, path: variant.path }, rival, absent);
   })));
   return { found, accepted };
 }
@@ -481,6 +485,7 @@ function newlyRequired(coverage: Coverage, from: Side, to: Side, isRequest: bool
     const old = { spec: from.spec, schema: variant.schema };
     const possible = to.view.variants.filter(({ schema }) =>
       !coverage.disjoint(old, { spec: to.spec, schema }, { type: 'object', ignoreRequired: true }));
+    from.spec.spend(possible.length * variant.required.size);
     const similar = possible.filter(({ named }) => variant.required.isSubsetOf(named));
     const matching = (ignoreUndeclared: boolean) => similar.filter(({ schema }) =>
       coverage.covers(old, { spec: to.spec, schema }, { type: 'object', ignoreRequired: true, ignoreUndeclared }));
@@ -505,18 +510,68 @@ function refusesOverlap(coverage: Coverage, from: Side, to: Side, isTagReported:
       coverage.disjoint(pair[0], pair[1], { type }) || pair.some(side => coverage.disjoint(side, whole, { type })));
     if (isEmpty) return false;
     // An alternative outside the union can still allow the body.
-    if (path.some(branch => !branch.exclusive && siblings(branch).some(schema => pair.some(side => coverage.covers(side, { spec: to.spec, schema })))))
+    if (path.some(branch => !branch.exclusive && someSibling(branch, schema => pair.some(side => coverage.covers(side, { spec: to.spec, schema })))))
       return false;
     // A field that tells the alternatives apart is compared on its own.
     const options = { also: whole, ignoreUndeclared: true, ignoreRequired: isTagReported || coverage.toldApart(pair[0], pair[1]) };
     return !from.view.exclusive.some(union => {
       const [first, second] = pair.map(side => union.arms.flatMap((schema, own) =>
         coverage.covers(side, { spec: from.spec, schema }, options) ? [own] : []));
-      return first.some(own => second.some(other => own !== other)) && union.path.every(branch => siblings(branch).every(schema =>
+      return first.some(own => second.some(other => own !== other)) && union.path.every(branch => everySibling(branch, schema =>
         pair.some(side => coverage.disjoint(side, { spec: from.spec, schema }))));
     });
   })));
 }
+
+type Group = [old: Variant[], current: Variant[]];
+
+/** Split variants into the smallest groups that no pair of matching variants crosses. */
+function groupsOf(spec: Specification, [old, current]: Group, matches: (old: Variant, current: Variant) => boolean): Group[] {
+  let groups = current.map((variant): Group => [[], [variant]]);
+  for (const variant of old) {
+    const { joined = [], apart = [] } = Object.groupBy(groups, ([, others]) =>
+      others.some(other => matches(variant, other)) ? 'joined' : 'apart');
+    const merged: Group = [[...joined.flatMap(([before]) => before), variant], joined.flatMap(([, after]) => after)];
+    spec.spend(groups.length + merged[0].length + merged[1].length);
+    groups = [...apart, merged];
+  }
+  return groups;
+}
+
+const isShared = ([old, current]: Group) => old.length > 0 && current.length > 0;
+
+/**
+ * The groups of variants that can allow the same object in both versions. When all variants are compared at once, a
+ * change in one group hides behind the others.
+ */
+function matchingVariants({ before, after }: Contracts, coverage: Coverage, old: View, current: View): Group[] {
+  const groups = groupsOf(before, [old.variants, current.variants], (one, two) =>
+    !coverage.disjoint({ spec: before, schema: one.schema }, { spec: after, schema: two.schema }, { type: 'object' }));
+  const shared = groups.filter(isShared);
+  // A changed variant can share no object with its old self, but a field that all of these require can still pair them.
+  const others = groups.filter(group => !isShared(group));
+  const left: Group = [others.flatMap(([variants]) => variants), others.flatMap(([, variants]) => variants)];
+  if (!isShared(left)) return shared;
+  const [first, ...rest] = left.flat();
+  const fieldOf = (spec: Specification, { schema, dictionary }: Variant, name: string) =>
+    ({ spec, schema: spec.shape(schema).properties.get(name) ?? dictionary ?? true });
+  let best: Group[] = [];
+  let unpaired = 0;
+  for (const name of rest.reduce((names, { required }) => names.intersection(required), first.required)) {
+    const found = groupsOf(before, left, (one, two) => !coverage.disjoint(fieldOf(before, one, name), fieldOf(after, two, name)));
+    const pairs = found.filter(isShared);
+    const remaining = found.length - pairs.length;
+    // The field that tells the most groups apart is the likeliest to name them.
+    if (pairs.length < best.length || (pairs.length === best.length && remaining >= unpaired)) continue;
+    [best, unpaired] = [pairs, remaining];
+  }
+  return [...shared, ...(best.length ? best : [left])];
+}
+
+const anyOfThese = (spec: Specification, variants: Variant[]) => spec.combine('anyOf', variants.map(({ schema }) => schema));
+
+/** What the objects of a view can hold. */
+const objectsOnly = (view: View): View => ({ ...view, types: new Set(['object']), open: new Set(['object']), values: new Set() });
 
 /** Visit each pair of matching schemas once, at the shallowest place that uses it. */
 function compareSchemas(
@@ -527,13 +582,15 @@ function compareSchemas(
   const coverage = contracts.coverage[hidden];
   const isRequest = hidden === 'readOnly';
   const seen = new Set<string>();
-  const queue = [{ schemas, at: '' }];
-  for (const { schemas: [old, current], at } of queue) {
-    const key = `${before.id(before.shape(old))} ${after.id(after.shape(current))}`;
+  // A part is a group of variants from a schema that is also compared as a whole, which covers its other types.
+  const queue = [{ schemas, at: '', isPart: false }];
+  for (const { schemas: [old, current], at, isPart } of queue) {
+    const key = `${isPart} ${before.id(before.shape(old))} ${after.id(after.shape(current))}`;
     if (seen.has(key)) continue;
     seen.add(key);
     let oldView = viewOf(before, old, hidden);
     let view = viewOf(after, current, hidden);
+    if (isPart) [oldView, view] = [objectsOnly(oldView), objectsOnly(view)];
     const sides = (): [Side, Side] => [{ spec: before, schema: old, view: oldView }, { spec: after, schema: current, view }];
     // A response has to keep the old promise, so there the new version is checked against the old one.
     const [from, to] = isRequest ? sides() : sides().reverse();
@@ -546,7 +603,7 @@ function compareSchemas(
       const pairs = [...tagGroups(contracts, oldView, view, tag), undefined]
         .map((values): [unknown, unknown] => [variantsFor(before, oldView, tag, values), variantsFor(after, view, tag, values)])
         .filter(pair => !pair.includes(undefined));
-      for (const pair of pairs) queue.push({ schemas: pair, at });
+      for (const pair of pairs) queue.push({ schemas: pair, at, isPart });
       // Together the variants would hide a change to one of them, so compare only the tag here.
       if (pairs.length) {
         isSplit = true;
@@ -557,7 +614,15 @@ function compareSchemas(
         if (isTagReported) (isRequest ? view : oldView).required.add(tag);
       }
     }
-    if (!isSplit && isChanged) for (const name of newlyRequired(coverage, from, to, isRequest)) (isRequest ? view : oldView).required.add(name);
+    if (!isSplit && isChanged) {
+      for (const name of newlyRequired(coverage, from, to, isRequest)) (isRequest ? view : oldView).required.add(name);
+      const groups = oldView.variants.length < 2 && view.variants.length < 2 ? [] : matchingVariants(contracts, coverage, oldView, view);
+      // A group with every variant is the comparison that is already under way.
+      for (const [first, second] of groups) {
+        if (first.length === oldView.variants.length && second.length === view.variants.length) continue;
+        queue.push({ schemas: [anyOfThese(before, first), anyOfThese(after, second)], at, isPart: true });
+      }
+    }
     compare(...sides(), at, isTagReported);
     for (const name of new Set([...oldView.properties.keys(), ...view.properties.keys()])) {
       // A response field that lost its name is already reported as removed.
@@ -566,13 +631,13 @@ function compareSchemas(
       const fields: [unknown, unknown] = oldView.properties.has(name) && view.properties.has(name)
         ? [oldView.properties.get(name), view.properties.get(name)]
         : [fieldSchema(before, oldView, name), fieldSchema(after, view, name)];
-      if (!fields.includes(undefined)) queue.push({ schemas: fields, at: field(at, name) });
+      if (!fields.includes(undefined)) queue.push({ schemas: fields, at: field(at, name), isPart: false });
     }
     // An old body of any type could also be an array or a dictionary. A new one is reported as a whole.
     const bothAllow = (type: string) => (!oldView.types || oldView.types.has(type)) && view.types?.has(type);
-    if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: `${at}/*` });
+    if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: `${at}/*`, isPart: false });
     if (bothAllow('object') && oldView.others !== undefined && view.others !== undefined)
-      queue.push({ schemas: [oldView.others, view.others], at: `${at}/*` });
+      queue.push({ schemas: [oldView.others, view.others], at: `${at}/*`, isPart: false });
   }
 }
 

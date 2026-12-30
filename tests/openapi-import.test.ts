@@ -3,7 +3,9 @@ import test from 'node:test';
 import { evaluateAssertions } from '../src/assertions.js';
 import { openProjects } from '../src/projects.js';
 import { importSource, parseRecording } from '../src/importer.js';
+import { Coverage } from '../src/openapi-coverage.js';
 import { type ContractBreakingChange, diffOpenApiContracts, importOpenApi } from '../src/openapi-import.js';
+import { Specification } from '../src/openapi-spec.js';
 
 type Json = Record<string, unknown>;
 
@@ -755,6 +757,7 @@ test('a tag that one variant starts to require is flagged unless another variant
   const nested = (kind: string, name: string, required: string[] = []) =>
     variant(kind, { data: order({ [name]: text }, [name]) }, ['data', ...required]);
   const newKind = ['request-field-required high body /kind'];
+  assert.deepEqual([get(a, b), get(tagged, b)].map(document => accepts(document, { a: 'A', b: 'B' })), [false, true]);
   const cases: [before: Json, after: Json, expected: string[]][] = [
     [send(a, b), send(tagged, b), newKind],
     [send(a, b), send(b, tagged), newKind],
@@ -769,7 +772,8 @@ test('a tag that one variant starts to require is flagged unless another variant
     [send(nested('a', 'x'), nested('b', 'y')), send(nested('a', 'x', ['kind']), nested('b', 'y')), newKind],
     [send(variant('a', { a: text }, []), variant('b', {}, [])),
       send(variant('a', { a: text }, ['kind']), { ...variant('b', {}, []), additionalProperties: false }), newKind],
-    [send(tagged, b), send(a, b), []],
+    // A body with both fields and no tag used to match only one variant.
+    [send(tagged, b), send(a, b), newKind],
     [send(tagged, b), send(b, tagged), []],
     [send(a, b), send(b, a), []],
     // Bodies without the tag stay valid through the other variant.
@@ -777,7 +781,9 @@ test('a tag that one variant starts to require is flagged unless another variant
     [send(row('a', text), row('b', text)), send(row('a', text, ['kind']), row('b', text)), []],
     // A response makes the opposite promise.
     [get(tagged, b), get(a, b), ['response-field-optional medium 200 /kind']],
-    [get(a, b), get(tagged, b), []],
+    // A body with both fields and no tag was refused before, and now one variant allows it.
+    [get(a, b), get(tagged, b), ['response-field-optional medium 200 /kind']],
+    [get(a, b), get(b, a), []],
   ];
   for (const [before, after, expected] of cases)
     assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
@@ -949,4 +955,131 @@ test('a comparison of large and recursive unions ends', async () => {
     responding({ [keyword]: Array.from({ length: 1_500 }, (_, index) => ({ type: 'integer', minimum: index, maximum: index })) });
   assert.deepEqual(await diff(long('oneOf'), long('oneOf')), []);
   await assert.rejects(diff(long('anyOf'), long('oneOf')), /too large/);
+});
+
+test('open variants that require different fields still overlap', async () => {
+  const text = { type: 'string' };
+  const open = (kind: string, name: string) => order({ kind: { const: kind }, [name]: text }, [name]);
+  const closed = (kind: string, name: string) => ({ ...open(kind, name), additionalProperties: false });
+  const newKind = ['request-field-required high body /kind'];
+  const [a, b] = [open('a', 'a'), open('b', 'b')];
+  const cases: [first: Json, second: Json, expected: string[]][] = [
+    [a, b, newKind],
+    [b, a, newKind],
+    [closed('a', 'a'), closed('b', 'b'), []],
+    // One closed variant is enough to refuse a body with both fields.
+    [closed('a', 'a'), b, []],
+  ];
+  for (const [first, second, expected] of cases) {
+    const [any, one] = ['anyOf', 'oneOf'].map(keyword => ({ [keyword]: [first, second] }));
+    assert.deepEqual(summary(await diff(posting({ schema: any }), posting({ schema: one }))), expected, JSON.stringify([first, second]));
+    assert.deepEqual(await diff(posting({ schema: one }), posting({ schema: any })), []);
+    const both = { a: 'A', b: 'B' };
+    const isOpen = expected.length > 0;
+    assert.deepEqual([any, one].map(schema => accepts(responding(schema), both)), [first, second].includes(b) ? [true, !isOpen] : [false, false]);
+    if (isOpen) assert.equal(accepts(responding(one), { ...both, kind: 'a' }), true);
+  }
+});
+
+test('a change inside one of several disjoint variants is not hidden by the others', async () => {
+  const text = { type: 'string' }, number = { type: 'number' }, integer = { type: 'integer' }, flag = { type: 'boolean' };
+  const row = (id: Json, x: Json = number, required: string[] = []) => order({ id, data: order({ x }, required) }, ['id', 'data']);
+  const flat = (id: Json, x: Json) => order({ id, x }, ['id', 'x']);
+  const newX = ['request-field-required high body /data/x'];
+  const narrowed = ['response-type-narrowed medium 200 /data/x'];
+  const changed = 'response-type-changed high 200 /x';
+  const old = [row(number), row(text)];
+  for (const keyword of ['oneOf', 'anyOf']) {
+    const send = (...arms: Json[]) => posting({ schema: { [keyword]: arms } });
+    const get = (...arms: Json[]) => responding({ [keyword]: arms });
+    const cases: [before: Json, after: Json, expected: string[]][] = [
+      [send(...old), send(row(number, number, ['x']), row(text)), newX],
+      [send(...old), send(row(text), row(number, number, ['x'])), newX],
+      [send(...old), send(row(text), row(number)), []],
+      [send(...old, row(flag)), send(row(flag), row(text), row(number, number, ['x'])), newX],
+      [get(...old), get(row(number, integer), row(text)), narrowed],
+      [get(...old), get(row(text), row(number, integer)), narrowed],
+      [get(...old), get(row(text), row(number)), []],
+      [get(row(number, integer), row(text)), get(...old), ['response-type-widened medium 200 /data/x']],
+      // Another alternative for null can move between the variants.
+      [get({ ...row(number), type: ['object', 'null'] }, row(text)), get(row(number), { ...row(text), type: ['object', 'null'] }), []],
+      // A closed variant refuses the field of the other one.
+      [send({ ...order({ a: text, data: order({ x: text }) }, ['a']), additionalProperties: false },
+        { ...order({ b: text, data: order({ x: text }) }, ['b']), additionalProperties: false }),
+      send({ ...order({ a: text, data: order({ x: text }, ['x']) }, ['a']), additionalProperties: false },
+        { ...order({ b: text, data: order({ x: text }) }, ['b']), additionalProperties: false }), newX],
+      // A field can leave one variant only.
+      [get(flat(number, text), flat(text, text)), get(order({ id: number }, ['id']), flat(text, text)),
+        ['response-field-optional medium 200 /x', 'response-field-removed high 200 /x']],
+      // No old variant shares a body with a new one here, but the field that told them apart still does.
+      [get(flat(number, number), flat(text, text)), get(flat(number, text), flat(text, number)), [changed]],
+      [get(flat(number, number), flat(text, text)), get(flat(text, number), flat(number, text)), [changed]],
+      [get(flat(number, number), flat(text, { type: ['number', 'string'] })),
+        get(flat(number, text), flat(text, { type: ['number', 'string'] })), [changed]],
+    ];
+    for (const [before, after, expected] of cases)
+      assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+
+    const strict = get(row(number, number, ['x']), row(text)), whole = get(row(number, integer), row(text));
+    assert.deepEqual([get(...old), strict].map(document => accepts(document, { id: 1, data: {} })), [true, false]);
+    assert.deepEqual([get(...old), whole].map(document => accepts(document, { id: 1, data: { x: 1.5 } })), [true, false]);
+  }
+});
+
+test('the work of a proof is indexed or counted', async () => {
+  const empty = new Specification(JSON.stringify(spec({})));
+  const at = (schema: unknown) => ({ spec: empty, schema });
+  const size = 2_000;
+  const names = Array.from({ length: size }, (_, index) => `field${index}`);
+
+  // Each listed object is read a fixed number of times, not once for every value on the other side.
+  let reads = 0;
+  const listed = (offset: number) => ({ enum: names.map((_, index) => ({ get id() { reads++; return index + offset; } })) });
+  assert.equal(new Coverage('readOnly').covers(at(listed(0)), at({ enum: listed(0).enum.toReversed() })), true);
+  assert.equal(new Coverage('readOnly').disjoint(at(listed(0)), at(listed(size))), true);
+  assert.ok(reads < size * 40, `${reads} reads`);
+  // The order of the names inside a listed object does not matter, but its values and the order of a list do.
+  const covers = (first: unknown, second: unknown) => new Coverage('readOnly').covers(at({ enum: [first] }), at({ enum: [second, 0] }));
+  assert.equal(covers({ a: 1, b: [1, '2'] }, { b: [1, '2'], a: 1 }), true);
+  for (const other of [{ a: 1, b: ['2', 1] }, { a: 1, b: [1, 2] }, { a: 1 }, [1, [1, '2']], '{"a":1,"b":[1,"2"]}'])
+    assert.equal(covers({ a: 1, b: [1, '2'] }, other), false, JSON.stringify(other));
+  assert.equal(covers([], {}), false);
+
+  // Each of these proofs fails only at the last name, so a budget that counted proofs alone would allow far too many.
+  const keywords = Object.fromEntries(names.map(name => [name, 1]));
+  const wideCases: [label: string, first: Json, second: Json][] = [
+    ['required fields', { required: names }, { required: [...names, 'missing'] }],
+    ['unknown keywords', { type: 'string', ...keywords }, { type: 'string', ...keywords, missing: 1 }],
+  ];
+  for (const [label, first, second] of wideCases) {
+    const coverage = new Coverage('readOnly');
+    let proofs = 0;
+    assert.throws(() => {
+      for (; proofs < 10_000; proofs++) assert.equal(coverage.covers(at(first), at(second), { absent: `other${proofs}` }), false);
+    }, /too large/, label);
+    assert.ok(proofs <= 8_000_000 / size, `${label}: ${proofs}`);
+  }
+
+  // The same limit reaches a comparison, whose alternatives share the fields beside them.
+  const shared = (keyword: string) => posting({ schema: {
+    ...order(Object.fromEntries(names.map(name => [name, {}])), names),
+    [keyword]: Array.from({ length: 300 }, (_, index) => order({ [`own${index}`]: {} }, [`own${index}`])),
+  } });
+  await assert.rejects(diff(shared('anyOf'), shared('oneOf')), /too large/);
+});
+
+test('long chains of references and unions end', async () => {
+  const chain = (length: number, link: (ref: Json) => Json) => {
+    const schemas = Object.fromEntries(Array.from({ length }, (_, index) =>
+      [`s${index}`, link({ $ref: `#/components/schemas/s${index + 1}` })]));
+    return (last: Json) => responding({ $ref: '#/components/schemas/s0' }, { components: { schemas: { ...schemas, [`s${length}`]: last } } });
+  };
+  const aliases = chain(500, ref => ref);
+  assert.deepEqual(summary(await diff(aliases({ type: 'number' }), aliases({ type: 'integer' }))), ['response-type-narrowed medium 200']);
+  const unions = chain(5_000, ref => ({ anyOf: [ref, { type: 'string' }] }));
+  await assert.rejects(diff(unions({ type: 'number' }), unions({ type: 'integer' })), /nested too deeply/);
+  // A union that only leads back to itself says nothing about a value.
+  const loop = (values: string[]) => responding({ anyOf: [{ enum: values }, { $ref: '#/components/schemas/Loop' }] },
+    { components: { schemas: { Loop: { oneOf: [{ $ref: '#/components/schemas/Loop' }] } } } });
+  assert.deepEqual(summary(await diff(loop(['a', 'b']), loop(['a']))), ['response-type-narrowed medium 200']);
 });

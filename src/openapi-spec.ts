@@ -21,6 +21,8 @@ const maxBytes = 2 * 1024 * 1024;
 export const maxNesting = 200;
 // References can expand a small file without end, so count the schemas visited too.
 export const maxVisits = 200_000;
+// One visit can handle many names, values or members, so count those as well.
+const maxWork = 5_000_000;
 
 const methods = ['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace'];
 export const formats = ['email', 'uri', 'uuid', 'date-time', 'date', 'time', 'ipv4', 'ipv6'];
@@ -70,6 +72,13 @@ export function commonTypes(first: unknown[], second: unknown[]) {
 function commonValues(first: unknown[], second: unknown[]) {
   const known = new Set(second.map(value => JSON.stringify(value)));
   return first.filter(value => known.has(JSON.stringify(value)));
+}
+
+/** Add a value to the list under this name, without copying a list that grows. */
+export function addTo<Value>(lists: Map<string, Value[]>, name: string, value: Value) {
+  const list = lists.get(name);
+  if (list) list.push(value);
+  else lists.set(name, [value]);
 }
 
 // OpenAPI 3.0 writes an exclusive limit as a flag that belongs to the limit in the same schema.
@@ -140,7 +149,9 @@ export class Specification {
   readonly #ids = new Map<unknown, number>();
   readonly #combined = new Map<string, Node>();
   readonly #alternatives = new Map<Shape, Alternatives | undefined>();
+  readonly #targets = new Map<string, unknown>();
   #visits = 0;
+  #work = 0;
 
   constructor(source: string) {
     const document = parseDocument(source);
@@ -160,12 +171,22 @@ export class Specification {
     if (++this.#visits > maxVisits) throw new Error('The specification is too large when its references are followed.');
   }
 
+  /** Count work that grows with the size of what is handled. */
+  spend(count: number) {
+    if ((this.#work += count) > maxWork) throw new Error('The specification is too large when its references are followed.');
+  }
+
   id(value: unknown): number {
     if (!this.#ids.has(value)) this.#ids.set(value, this.#ids.size);
     return this.#ids.get(value);
   }
 
   target(ref: string): unknown {
+    if (!this.#targets.has(ref)) this.#targets.set(ref, this.#find(ref));
+    return this.#targets.get(ref);
+  }
+
+  #find(ref: string): unknown {
     let value: unknown = this.root;
     try {
       for (const part of decodeURIComponent(ref.slice(1)).split('/').slice(1)) {
@@ -190,6 +211,7 @@ export class Specification {
     while (isNode(value) && isAlias(value)) {
       if (seen.has(value)) throw new Error('A $ref in the specification cannot be resolved.');
       seen.add(value);
+      this.spend(1);
       value = this.target(value.$ref as string);
     }
     return value;
@@ -197,6 +219,7 @@ export class Specification {
 
   /** Join schemas into one. The same schemas give the same object, so a recursive schema still repeats. */
   combine(keyword: 'allOf' | 'anyOf', schemas: unknown[]): unknown {
+    this.spend(schemas.length);
     const unique = [...new Set(schemas)];
     if (unique.length === 1) return unique[0];
     const key = [keyword, ...unique.map(schema => this.id(schema))].join();
@@ -218,9 +241,14 @@ export class Specification {
   }
 
   shape(reference: unknown): Shape {
+    if (this.#shapes.has(reference)) return this.#shapes.get(reference);
     const schema = this.#follow(reference, node => this.#isAlias(node));
     const known = this.#shapes.get(schema);
-    if (known) return known;
+    if (known) {
+      // Following a long chain once is enough.
+      this.#shapes.set(reference, known);
+      return known;
+    }
     const members = new Set([schema]);
     const parts: Node[] = [];
     // Members added inside the loop are visited too.
@@ -236,7 +264,7 @@ export class Specification {
       if (!Object.keys(rest).every(isNote)) parts.push(rest);
     }
     const shape = this.#merge(parts);
-    this.#shapes.set(schema, shape);
+    for (const key of [schema, reference]) this.#shapes.set(key, shape);
     return shape;
   }
 
@@ -252,6 +280,8 @@ export class Specification {
     // Without a prototype, a key such as __proto__ is only a key.
     const constraints: Node = Object.create(null);
     for (const { nullable, ...part } of parts.map(withNumericLimits)) {
+      this.spend([part, part.properties, part.required, part.enum].reduce<number>((sum, value) =>
+        sum + (isPrimitive(value) ? 0 : Object.keys(value).length), 0));
       if (part.additionalProperties !== undefined) {
         others.push(part.additionalProperties);
         dictionaries.push({
@@ -263,7 +293,7 @@ export class Specification {
       for (const [key, value] of Object.entries(part)) {
         switch (key) {
           case 'properties':
-            for (const [name, property] of Object.entries(nodeOf(value))) properties.set(name, [...properties.get(name) ?? [], property]);
+            for (const [name, property] of Object.entries(nodeOf(value))) addTo(properties, name, property);
             break;
           case 'required':
             for (const name of listOf(value)) required.add(String(name));
@@ -328,6 +358,7 @@ export class Specification {
       ...rest, properties: Object.fromEntries(properties), required: [...required],
       ...(additionalProperties === undefined ? {} : { additionalProperties }),
     };
+    this.spend(listOf(options).length * (1 + others.length));
     const schemas = listOf(options).map(option => this.combine('allOf', [common, option, ...others]));
     return { keyword, schemas: schemas.filter(schema => !isImpossible(this.shape(schema))) };
   }
