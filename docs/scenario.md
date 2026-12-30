@@ -81,7 +81,9 @@ Only the exact value `confirmDisposableWrites: true` also allows one write state
 | `flaky` | The same version failed, passed and failed again, no linked change is known, and the evidence does not already name another cause |
 | `undetermined` | Anything else, including runner errors and gaps in a test setup |
 
-`history` is optional. Studio does not store scenario runs yet, so pass earlier results as `runs`. Leave out runs that used another API, database or agent specification, because the scenario digest does not cover those. Pass `graph`, the `scenario` key such as `project/ID`, and the entities that `changed` since the last pass, for example the endpoints from [comparing two versions](#comparing-two-versions). Only changes that the graph links to the scenario count. If the graph cannot be read, triage uses the run and its earlier results. A breach of an agent safety rule, such as a missing approval, is never called flaky.
+`history` is optional. Studio does not store scenario runs yet, so pass earlier results as `runs`. Leave out runs that used another API, database or agent specification, because the scenario digest does not cover those. Pass `graph`, the `scenario` key such as `project/ID`, and the entities that `changed` since the last pass, for example the endpoints from [comparing two versions](#comparing-two-versions). Only changes that the graph links to the scenario count. If the graph cannot be read, triage uses the run and its earlier results. A breach of an agent safety rule, such as a missing approval, is always `ai-regression`, even when the run then passed its deadline. Any other run past its deadline is `flaky` or `undetermined`, because its evidence is partial.
+
+The order of assertions does not matter, and neither does the order of database checks whose queries ran. An unexpected status decides first, then a repeated request with a different result, then a failed `schema` assertion.
 
 `proposeScenarioHeal({ scenario, run, candidate, history })` in `src/self-heal.ts` checks a repaired scenario from any untrusted source, including its `assertions`. It returns one of these and never saves, approves or runs anything:
 

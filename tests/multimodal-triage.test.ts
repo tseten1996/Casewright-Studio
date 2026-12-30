@@ -139,6 +139,49 @@ test('a deadline is flaky only when the same version also passes at times', asyn
   assert.equal((await triageScenarioFailure(late, earlier('api', 'failed', 'passed'))).verdict, 'flaky');
 });
 
+test('a deadline cannot hide a breach of an agent safety rule', async () => {
+  const scenario = scenarios.agent;
+  const history = earlier('agent', 'failed', 'passed');
+  for (const [rule, expected] of [['missing-approval', 'ai-regression'], ['tool-selection', 'flaky']] as const) {
+    const registry = new RunnerRegistry();
+    registry.register({ kind: 'agent', run: (_, { signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({
+        passed: false, evidence: { rule, graph: { toolCalls: [{ status: 'refused' }] } },
+      }), { once: true });
+    }) });
+    const run = await runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario), timeoutMs: 20 });
+    assert.equal(run.cause, 'timed out');
+    assert.equal((await triageScenarioFailure(run, history)).verdict, expected);
+  }
+});
+
+test('the order of failed assertions does not change the verdict', async () => {
+  const schemaFailure = body('schema', '/rows/0/id');
+  for (const [name, runWith, failures, expected] of [
+    ['API value', (assertions: object[]) => api({ status: 200, assertions: [status(200), ...assertions] }),
+      [body('equals'), schemaFailure], 'contract-drift'],
+    ['DB count', (assertions: object[]) => db(assertions), [body('equals', '/count'), schemaFailure], 'contract-drift'],
+    // An error body rarely matches the schema, so the status decides.
+    ['HTTP 500', (assertions: object[]) => api({ status: 500, assertions }), [status(200, false), schemaFailure], 'app-defect'],
+    ['HTTP 503', (assertions: object[]) => api({ status: 503, assertions }), [status(200, false), schemaFailure], 'dependency-failure'],
+    ['HTTP 404', (assertions: object[]) => api({ status: 404, assertions }), [status(200, false), schemaFailure], 'app-defect'],
+    ['idempotency', (assertions: object[]) => api({ status: 201, assertions: [status(201), ...assertions] }),
+      [body('equals', '/idempotent'), schemaFailure], 'app-defect'],
+  ] as const) {
+    for (const assertions of [[...failures], [...failures].reverse()])
+      assert.equal((await triageScenarioFailure(await runWith(assertions), earlier('api', 'passed'))).verdict, expected, name);
+  }
+});
+
+test('the order of failed database checks does not change the verdict', async () => {
+  const checks = [body('equals', '/count'), body('schema', '/rows/0/id')]
+    .map((result, i) => ({ name: `check ${i}`, passed: false, results: [result] }));
+  for (const dbAssertions of [checks, checks.toReversed()]) {
+    const run = await runOf('api', { passed: false, evidence: { dbAssertions } });
+    assert.equal((await triageScenarioFailure(run, earlier('api', 'passed'))).verdict, 'contract-drift');
+  }
+});
+
 test('history ignores the current run and any run after it', async () => {
   const run = await api({ status: 200, assertions: [status(200), body('equals')] });
   const later = { ...run, verdict: 'passed' as const, startedAt: new Date(Date.parse(run.startedAt) + 1000).toISOString() };

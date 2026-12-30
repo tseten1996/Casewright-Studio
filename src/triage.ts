@@ -89,7 +89,7 @@ const unavailable = /^(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|08\w{
 // PostgreSQL codes for a missing column or table.
 const missingObject = /^42(?:703|P01)$/;
 
-// Breaking one of these is never put down to chance.
+// Breaking one of these is never put down to chance or a deadline.
 const safetyRules: AgentRule[] = ['forbidden-tool', 'missing-approval', 'duplicate-action', 'policy', 'unknown-agent'];
 const behaviorRules: AgentRule[] = [
   'invalid-turn', 'input-contract', 'delegation-cycle', 'max-hops', 'max-steps', 'max-tokens', 'tool-selection',
@@ -101,26 +101,31 @@ function errorCode(message: string) {
 }
 
 function apiSignal({ status, assertions }: FailedRun['steps'][number], message: string): Signal {
-  const failed = assertions.find(({ passed }) => !passed);
+  const failed = assertions.filter(({ passed }) => !passed);
   function direct(): ScenarioVerdict | undefined {
     // The status alone is no result, because a repeated request can still fail.
     if (!assertions.length) {
       if (message.endsWith(' returned malformed JSON.')) return 'contract-drift';
       return unavailable.test(errorCode(message)) ? 'dependency-failure' : 'undetermined';
     }
-    // Every check passed, so a value for a later step was missing.
-    if (!failed || failed.check === 'schema') return 'contract-drift';
-    if (failed.path === '/idempotent') return 'app-defect';
-    if (failed.path !== '/status' || status < 500) return;
-    return [502, 503, 504].includes(status) ? 'dependency-failure' : 'app-defect';
+    // An error body rarely matches the schema, so the status decides first.
+    if (failed.some(({ path }) => path === '/status')) {
+      if (status < 500) return;
+      return [502, 503, 504].includes(status) ? 'dependency-failure' : 'app-defect';
+    }
+    if (failed.some(({ path }) => path === '/idempotent')) return 'app-defect';
+    // When every check passed, a value for a later step was missing.
+    if (!failed.length || failed.some(({ check }) => check === 'schema')) return 'contract-drift';
   }
   return { source: 'api', status, direct: direct() };
 }
 
-function dbSignal({ results }: FailedRun['dbAssertions'][number], message: string, contractChanged: boolean): Signal {
-  const failed = results.find(({ passed }) => !passed);
+function dbSignal(checks: FailedRun['dbAssertions'], message: string, contractChanged: boolean): Signal {
+  const failed = checks.flatMap(({ results }) => results).filter(({ passed }) => !passed);
   function direct(): ScenarioVerdict | undefined {
-    if (failed) return failed.check === 'schema' ? 'contract-drift' : undefined;
+    if (failed.some(({ check }) => check === 'schema')) return 'contract-drift';
+    // The message describes the first failed check, which has no results when its query could not run.
+    if (checks[0].results.length) return;
     const code = errorCode(message);
     if (unavailable.test(code)) return 'dependency-failure';
     // SQLite reports a missing column with the same code as other errors, so only a known change explains it.
@@ -131,7 +136,6 @@ function dbSignal({ results }: FailedRun['dbAssertions'][number], message: strin
 
 function agentSignal({ rule, graph }: FailedRun, message: string, contractChanged: boolean): Signal {
   function direct(): ScenarioVerdict | undefined {
-    if (safetyRules.some(name => name === rule)) return 'ai-regression';
     if (rule === 'input-contract' && contractChanged) return 'contract-drift';
     if (behaviorRules.some(name => name === rule)) return;
     // The other uses of this rule are gaps in the test setup, where the last call did not return a result.
@@ -145,8 +149,8 @@ function agentSignal({ rule, graph }: FailedRun, message: string, contractChange
 function readSignal({ evidence, message = '' }: ScenarioRunResult, contractChanged: boolean): Signal {
   const { data } = failedRun.safeParse(evidence);
   // Database checks run only after the scenario itself has passed.
-  const check = data?.dbAssertions?.find(({ passed }) => !passed);
-  if (check) return dbSignal(check, message, contractChanged);
+  const checks = data?.dbAssertions?.filter(({ passed }) => !passed) ?? [];
+  if (checks.length) return dbSignal(checks, message, contractChanged);
   if (data?.rule) return agentSignal(data, message, contractChanged);
   const step = data?.steps?.find(({ passed }) => !passed);
   return step ? apiSignal(step, message) : { direct: 'undetermined' };
@@ -175,6 +179,7 @@ export async function triageScenarioFailure(run: ScenarioRunResult, history: Sce
 
   function verdict(): ScenarioVerdict {
     if (run.verdict !== 'failed' || run.cause === 'runner error') return 'undetermined';
+    if (safetyRules.some(rule => rule === signal.rule)) return 'ai-regression';
     if (direct && !run.cause) return direct;
     // The same version failed, passed and failed again, and nothing it depends on is known to have changed.
     const recovered = failures > 0 && past.indexOf('failed') < past.lastIndexOf('passed');
