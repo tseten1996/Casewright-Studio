@@ -1,6 +1,6 @@
 # Scenario format
 
-A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser and agent kinds have a [runner](#running-a-scenario).
+A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser, agent and API kinds have a [runner](#running-a-scenario).
 
 ```json
 {
@@ -227,9 +227,41 @@ The optional `customer` fields are `name`, `email`, `phone` and `address`. Their
 
 Other names, dates of birth and private details with no known pattern can remain. Read the draft before you approve it, then link it to a blueprint to run it.
 
+## API chains
+
+`apiRunner` sends the requests of an `api` scenario to the configured local application, in order. It has no screen, server route or CI gate support yet. The scenario describes the first request. A separate API specification, `casewright-api-scenario/v1`, holds every request:
+
+```json
+{
+  "format": "casewright-api-scenario/v1",
+  "steps": [
+    {
+      "name": "Create an order", "method": "POST", "path": "/orders", "status": 201, "idempotent": true,
+      "headers": { "Authorization": "Bearer {{env.ORDERS_CREDENTIAL}}", "Idempotency-Key": "order-1" },
+      "body": { "item": "lamp" },
+      "assertions": [{ "check": "schema", "path": "/body/id", "schema": { "type": "integer" } }],
+      "extract": { "order": "/body/id" }
+    },
+    { "name": "Read the order", "method": "GET", "path": "/orders/{{order}}", "status": 200 }
+  ]
+}
+```
+
+The first step must have the method, path and status of the scenario. `headers`, `body`, `idempotent`, `assertions` and `extract` are optional, and a chain has up to 50 steps. The body is a JSON object or array. The run stops at the first step that fails.
+
+- **Approval:** the scenario digest does not cover the specification. Take `approvedSpecDigest` from a second stored human approval of `apiSpecDigest(spec)`. A missing or different digest stops the run before any request.
+- **Address:** `appOrigin` comes from the server configuration and must be `http://127.0.0.1:PORT`. A scenario on any other origin is blocked, and redirects are not followed. A path may have a query but no sensitive segment or query name.
+- **Checks:** [assertions](#assertions) read `status`, `headers` with lowercase names, and `body`. A body without a JSON content type is text, and an empty one is null. `idempotent` sends the request twice and expects the same status and body.
+- **Values:** `extract` names text, a number or a boolean for later steps. Write it as `{{order}}` in a path, header or body. A body value that is only a placeholder keeps its type. Placeholders do not work in assertions. An empty value or one of only dots fails the step, and other values are encoded in a path.
+- **Credentials:** write `{{env.NAME}}` in a header or body and pass the value in `credentials`. The runner never reads the environment itself. A sensitive header or field such as `Authorization` or `password` cannot state a value.
+- **Cookies:** cookies that the application sets are sent with later requests in the same run.
+- **Evidence:** `steps` holds each path as written, the received status, and each approved assertion with whether it passed. It never holds request headers, bodies or extracted values, so it does not show what differed.
+
+`compileApiSpec(scenario, spec, { scenario, spec })` in `src/api-runner.ts` exports the chain as a Playwright test. The last argument holds the two approved digests. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` becomes a read of that environment variable, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
+
 ## OpenAPI specifications
 
-`src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet, and `api` scenarios have no runner yet.
+`src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet. To run a draft, write an [API specification](#api-chains) for it.
 
 A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and a specification that expands too far. References, server variables, shared schemas and YAML merges can make a small file describe very much, so what a draft contains is counted before it is written. Over the limit, the whole import stops and returns no drafts. YAML must name each field once and with text. Errors do not quote the file. Bundle a specification that is split across files before you import it.
 
