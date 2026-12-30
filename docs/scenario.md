@@ -249,15 +249,15 @@ Other names, dates of birth and private details with no known pattern can remain
 
 The first step must have the method, path and status of the scenario. `headers`, `body`, `idempotent`, `assertions` and `extract` are optional, and a chain has up to 50 steps. The body is a JSON object or array. The run stops at the first step that fails.
 
-- **Approval:** the scenario digest does not cover the specification. Take `approvedSpecDigest` from a second stored human approval of `apiSpecDigest(spec)`. A missing or different digest stops the run before any request.
+- **Approval:** the scenario digest does not cover the specification. Pass both digests as `approved: { scenario, spec }`, each from its own stored human approval. `apiSpecDigest(spec)` gives the second one. A missing or different digest stops the run before any request, also when `runApiScenario` is called directly.
 - **Address:** `appOrigin` comes from the server configuration and must be `http://127.0.0.1:PORT`. A scenario on any other origin is blocked, and redirects are not followed. A path may have a query but no sensitive segment or query name.
 - **Checks:** [assertions](#assertions) read `status`, `headers` with lowercase names, and `body`. A body without a JSON content type is text, and an empty one is null. `idempotent` sends the request twice and expects the same status and body.
 - **Values:** `extract` names text, a number or a boolean for later steps. Write it as `{{order}}` in a path, header or body. A body value that is only a placeholder keeps its type. Placeholders do not work in assertions. An empty value or one of only dots fails the step, and other values are encoded in a path.
 - **Credentials:** write `{{env.NAME}}` in a header or body and pass the value in `credentials`. The runner never reads the environment itself. A sensitive header or field such as `Authorization` or `password` cannot state a value.
 - **Cookies:** cookies that the application sets are sent with later requests in the same run.
-- **Evidence:** `steps` holds each path as written, the received status, and each approved assertion with whether it passed. It never holds request headers, bodies or extracted values, so it does not show what differed.
+- **Evidence:** `steps` holds each path as written, the received status, and each approved assertion with whether it passed. It never holds request headers, bodies or extracted values, so it does not show what differed. A failed request gives only a fixed message or a known connection code.
 
-`compileApiSpec(scenario, spec, { scenario, spec })` in `src/api-runner.ts` exports the chain as a Playwright test. The last argument holds the two approved digests. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` becomes a read of that environment variable, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
+`compileApiSpec(scenario, spec, { origin, approved })` in `src/api-runner.ts` exports the chain as a Playwright test. It needs the same two approvals and refuses a scenario outside the configured local `origin`. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` becomes a read of that environment variable, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
 
 ## OpenAPI specifications
 

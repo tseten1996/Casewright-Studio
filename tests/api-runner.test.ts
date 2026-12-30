@@ -117,13 +117,15 @@ function scenarioFor(origin: string, spec = crud): Scenario {
   } as Scenario;
 }
 
+const approvalOf = (scenario: Scenario, spec: ApiScenarioSpec) => ({ scenario: scenarioDigest(scenario), spec: apiSpecDigest(spec) });
+
 function run(origin: string, spec: ApiScenarioSpec, options: Partial<ScenarioRunOptions> = {},
   config: Partial<Parameters<typeof apiRunner>[0]> = {}) {
   const registry = new RunnerRegistry();
-  registry.register(apiRunner({
-    appOrigin: origin, spec, approvedSpecDigest: apiSpecDigest(spec), credentials: { DESK_CREDENTIAL: credential }, ...config,
-  }));
   const scenario = scenarioFor(origin, spec);
+  registry.register(apiRunner({
+    appOrigin: origin, spec, approved: approvalOf(scenario, spec), credentials: { DESK_CREDENTIAL: credential }, ...config,
+  }));
   return runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario), ...options });
 }
 
@@ -186,7 +188,7 @@ test('other origins are blocked before any request', async t => {
     Object.assign(scenario.payload, { url });
     const registry = new RunnerRegistry();
     registry.register(apiRunner({
-      appOrigin, spec: crud, approvedSpecDigest: apiSpecDigest(crud), credentials: { DESK_CREDENTIAL: credential },
+      appOrigin, spec: crud, approved: approvalOf(scenario, crud), credentials: { DESK_CREDENTIAL: credential },
     }));
     const result = await runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario) });
     assert.equal(result.cause, 'runner error');
@@ -220,17 +222,66 @@ test('an extracted value cannot change which path is requested', async t => {
 
 test('an unapproved or changed specification and a missing credential stop the run before any request', async t => {
   const { origin, requests } = await orderServer(t);
+  const approved = approvalOf(scenarioFor(origin), crud);
   for (const [config, message] of [
-    [{ approvedSpecDigest: undefined }, /Review and approve this API specification/],
-    [{ approvedSpecDigest: apiSpecDigest(single()) }, /changed after approval/],
+    [{ approved: { ...approved, spec: undefined } }, /Review and approve this API specification/],
+    [{ approved: { ...approved, spec: apiSpecDigest(single()) } }, /changed after approval/],
     [{ credentials: {} }, /Provide a value for DESK_CREDENTIAL/],
-    [{ spec: single(), approvedSpecDigest: apiSpecDigest(single()) }, /first step must have the method, path and status/],
+    [{ spec: single(), approved: { ...approved, spec: apiSpecDigest(single()) } }, /first step must have the method, path and status/],
   ] as const) {
     const result = await run(origin, crud, {}, config);
     assert.equal(result.cause, 'runner error');
     assert.match(result.message, message);
   }
   assert.deepEqual(requests, []);
+});
+
+test('calling the runner directly also needs both approvals', async t => {
+  const { origin, requests } = await listen(t, async () => ({ status: 200 }));
+  const spec = single();
+  const scenario = scenarioFor(origin, spec);
+  const approved = approvalOf(scenario, spec);
+  const cases: [Partial<typeof approved> | undefined, RegExp][] = [
+    [undefined, /Review and approve this scenario/],
+    [{ ...approved, scenario: undefined }, /Review and approve this scenario/],
+    [{ ...approved, spec: undefined }, /Review and approve this API specification/],
+    [{ ...approved, scenario: scenarioDigest(scenarioFor(origin)) }, /does not match its approval/],
+    [{ ...approved, spec: apiSpecDigest(crud) }, /changed after approval/],
+  ];
+  for (const [approval, message] of cases)
+    await assert.rejects(runApiScenario(scenario, spec, { origin, approved: approval as typeof approved }), message);
+  assert.deepEqual(requests, []);
+  assert.equal((await runApiScenario(scenario, spec, { origin, approved })).passed, true);
+});
+
+test('malformed JSON fails without putting response text in the result or the proof', async t => {
+  const server = createServer((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end('EXAMPLE broken');
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const root = await mkdtemp(join(tmpdir(), 'api-run-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const proofs = proofStore(root);
+  const { proofId, ...result } = await run('http://127.0.0.1:' + (server.address() as AddressInfo).port, single(), { proofs });
+  assert.equal(result.message, 'Step "First" returned malformed JSON.');
+  const proof = await text(await proofs.read(proofId, 'verdict.json'));
+  for (const output of [JSON.stringify(result), proof]) assert.ok(!output.includes('EXAMPLE'));
+});
+
+test('a step can use every assertion that the engine allows, in a run and in an export', async t => {
+  const { origin, requests } = await listen(t, async () => ({ status: 200 }));
+  const assertions: ScenarioAssertion[] = Array.from({ length: 100 }, () => ({ check: 'equals', path: '/status', value: 200 }));
+  for (const idempotent of [false, true]) {
+    const spec = single({ idempotent, assertions });
+    const result = await run(origin, spec);
+    assert.equal(result.verdict, 'passed', result.message);
+    const { run: runSpec } = await project(t, exported(origin, spec));
+    const standalone = await runSpec();
+    assert.ok(standalone.passed, standalone.output);
+  }
+  assert.equal(requests.length, 6);
+  assert.throws(() => validateApiSpec(single({ assertions: [...assertions, assertions[0]] })), /Assertions must/);
 });
 
 test('a connection error never quotes the request headers', async t => {
@@ -259,7 +310,8 @@ test('cancellation and the deadline stop a request that never answers', async t 
   const expired = await run(origin, single(), { timeoutMs: 200 });
   assert.equal(expired.message, 'The run exceeded its 200 ms deadline.');
   assert.equal(requests.length, 2);
-  const stopped = await runApiScenario(scenarioFor(origin, single()), single(), { origin }, AbortSignal.abort());
+  const scenario = scenarioFor(origin, single());
+  const stopped = await runApiScenario(scenario, single(), { origin, approved: approvalOf(scenario, single()) }, AbortSignal.abort());
   assert.deepEqual(stopped, { passed: false, steps: [] });
 });
 
@@ -325,11 +377,9 @@ async function project(t: TestContext, code: string) {
   };
 }
 
-const approvalOf = (scenario: Scenario, spec: ApiScenarioSpec) => ({ scenario: scenarioDigest(scenario), spec: apiSpecDigest(spec) });
-
 function exported(origin: string, spec: ApiScenarioSpec) {
   const scenario = scenarioFor(origin, spec);
-  return compileApiSpec(scenario, spec, approvalOf(scenario, spec));
+  return compileApiSpec(scenario, spec, { origin, approved: approvalOf(scenario, spec) });
 }
 
 test('an exported spec compiles, passes on its own and finds the same defect', async t => {
@@ -355,13 +405,25 @@ test('an exported spec compiles, passes on its own and finds the same defect', a
 });
 
 test('exporting needs the approval of both the scenario and the specification', () => {
-  const scenario = scenarioFor('http://127.0.0.1:4010');
+  const origin = 'http://127.0.0.1:4010';
+  const scenario = scenarioFor(origin);
   const approval = approvalOf(scenario, crud);
   for (const missing of [{ ...approval, scenario: undefined }, { ...approval, spec: undefined }])
-    assert.throws(() => compileApiSpec(scenario, crud, missing), /Review and approve/);
-  assert.throws(() => compileApiSpec(scenario, single(), approval), /changed after approval/);
-  const edited = scenarioFor('http://127.0.0.1:4011');
-  assert.throws(() => compileApiSpec(edited, crud, approval), /does not match its approval/);
+    assert.throws(() => compileApiSpec(scenario, crud, { origin, approved: missing }), /Review and approve/);
+  assert.throws(() => compileApiSpec(scenario, single(), { origin, approved: approval }), /changed after approval/);
+  const edited = scenarioFor(origin);
+  edited.payload.title = 'Edited';
+  assert.throws(() => compileApiSpec(edited, crud, { origin, approved: approval }), /does not match its approval/);
+});
+
+test('exporting is limited to the configured local application', () => {
+  for (const [target, origin] of [
+    ['https://example.org', 'http://127.0.0.1:4010'], ['http://127.0.0.1:4011', 'http://127.0.0.1:4010'],
+    ['https://example.org', 'https://example.org'], ['http://127.0.0.1:4010', ''],
+  ]) {
+    const scenario = scenarioFor(target);
+    assert.throws(() => compileApiSpec(scenario, crud, { origin, approved: approvalOf(scenario, crud) }), /configured local application/, target);
+  }
 });
 
 test('exported text stays data', async t => {

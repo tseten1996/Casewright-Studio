@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { agentSpecDigest, runAgentScenario, type AgentSource, validateAgentSpec } from './agent-eval.js';
-import { approvedApiSpec, runApiScenario } from './api-runner.js';
+import { type ApiRunOptions, runApiScenario } from './api-runner.js';
 import { type DbAdapter, dbAssertionsDigest, runDbAssertions } from './db-assertions.js';
 import type { DemoWorkerInput, DemoWorkerOutput } from './demo-worker.js';
 import { runLocal } from './local-runner.js';
@@ -154,17 +154,14 @@ export function agentRunner({ spec, approvedSpecDigest, source }: {
   };
 }
 
-// The specification holds the requests, so it needs its own stored human approval.
-export function apiRunner({ appOrigin, spec, approvedSpecDigest, credentials }: {
-  appOrigin: string; spec: unknown; approvedSpecDigest: string | undefined;
-  // Values for the {{env.NAME}} placeholders in the specification.
-  credentials?: Record<string, string>;
-}): ScenarioRunner {
+// The specification holds the requests, so it needs its own stored human approval beside the scenario's.
+export function apiRunner({ appOrigin, spec, approved, credentials }: {
+  appOrigin: string; spec: unknown;
+} & Pick<ApiRunOptions, 'approved' | 'credentials'>): ScenarioRunner {
   return {
     kind: 'api',
     async run(scenario, { signal }) {
-      const { passed, message, steps } = await runApiScenario(
-        scenario, approvedApiSpec(spec, approvedSpecDigest), { origin: appOrigin, credentials }, signal);
+      const { passed, message, steps } = await runApiScenario(scenario, spec, { origin: appOrigin, approved, credentials }, signal);
       return { passed, message, evidence: { steps } };
     },
   };

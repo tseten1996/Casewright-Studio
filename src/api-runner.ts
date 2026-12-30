@@ -140,31 +140,35 @@ export function apiSpecDigest(input: unknown): string {
   return createHash('sha256').update(JSON.stringify(validateApiSpec(input))).digest('hex');
 }
 
-// The scenario digest does not cover the specification, so it needs its own stored human approval.
-export function approvedApiSpec(input: unknown, approvedDigest: string | undefined): ApiScenarioSpec {
-  if (!approvedDigest) throw new Error('Review and approve this API specification before running or exporting it.');
-  const spec = validateApiSpec(input);
-  if (apiSpecDigest(spec) !== approvedDigest)
-    throw new Error('The API specification changed after approval. Review and approve this version.');
-  return spec;
-}
+export type ApiTarget = {
+  // Comes from the server configuration, never from a scenario.
+  origin: string;
+  // Take both digests from the stored human approvals. Never compute them from the input being used.
+  // The scenario digest does not cover the specification, so it needs its own approval.
+  approved: { scenario: string | undefined; spec: string | undefined };
+};
 
-function checkPair(scenarioInput: unknown, specInput: unknown, approvedDigest?: string) {
-  const scenario = validateScenario(scenarioInput, approvedDigest);
+// Every run and export starts here, so neither can skip an approval or reach another origin.
+function checkApproved(scenarioInput: unknown, specInput: unknown, { origin, approved }: ApiTarget) {
+  if (!approved?.scenario) throw new Error('Review and approve this scenario before running or exporting it.');
+  if (!approved.spec) throw new Error('Review and approve this API specification before running or exporting it.');
+  const scenario = validateScenario(scenarioInput, approved.scenario);
   if (scenario.kind !== 'api') throw new Error('Only an API scenario has requests to send.');
   const spec = validateApiSpec(specInput);
-  const { url, method, status } = scenario.payload;
+  if (apiSpecDigest(spec) !== approved.spec)
+    throw new Error('The API specification changed after approval. Review and approve this version.');
+  const { title, url, method, status } = scenario.payload;
+  checkLocalUrl(url, origin);
   const [first] = spec.steps;
   if (new URL(url).pathname !== first.path.split('?')[0] || method !== first.method || status !== first.status)
     throw new Error('The first step must have the method, path and status of the scenario.');
-  return { payload: scenario.payload, steps: spec.steps };
+  return { title, steps: spec.steps };
 }
 
-function impliedAssertions({ status, idempotent, assertions = [] }: ApiStep): ScenarioAssertion[] {
+function impliedAssertions({ status, idempotent }: ApiStep): ScenarioAssertion[] {
   return [
     { check: 'equals', path: '/status', value: status },
     ...(idempotent ? [{ check: 'equals', path: '/idempotent', value: true } as const] : []),
-    ...assertions,
   ];
 }
 
@@ -189,18 +193,35 @@ export type ApiStepReport = Pick<ApiStep, 'name' | 'method' | 'path'> & {
 };
 export type ApiScenarioResult = { passed: boolean; message?: string; steps: ApiStepReport[] };
 
-export type ApiRunOptions = {
-  // Comes from the server configuration, never from a scenario.
-  origin: string;
+export type ApiRunOptions = ApiTarget & {
   // Values for the {{env.NAME}} placeholders that the host chose to share with this application.
   credentials?: Record<string, string>;
 };
 
+const malformedJson = new Error('returned malformed JSON.');
+
+// Client and parser errors can quote request headers and response text, so name only a known connection failure.
+function requestProblem(error: unknown) {
+  if (error === malformedJson) return malformedJson.message;
+  const code = /\b(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT)\b/.exec(String((error as Error)?.message))?.[0];
+  return `could not run${code ? ` (${code})` : ''}.`;
+}
+
+function parseBody(text: string, contentType = '') {
+  if (!text) return null;
+  if (!/\bjson\b/i.test(contentType)) return text;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw malformedJson;
+  }
+}
+
 export async function runApiScenario(
-  scenarioInput: unknown, specInput: unknown, { origin, credentials = {} }: ApiRunOptions, signal?: AbortSignal,
+  scenarioInput: unknown, specInput: unknown, options: ApiRunOptions, signal?: AbortSignal,
 ): Promise<ApiScenarioResult> {
-  const { payload, steps } = checkPair(scenarioInput, specInput);
-  checkLocalUrl(payload.url, origin);
+  const { steps } = checkApproved(scenarioInput, specInput, options);
+  const { origin, credentials = {} } = options;
   const values = new Map<string, Value>();
   for (const variable of steps.flatMap(requestTexts).flatMap(placeholdersIn).filter(variable => variable.startsWith('env.'))) {
     const key = variable.slice('env.'.length);
@@ -229,9 +250,8 @@ export async function runApiScenario(
       headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, fill(value)])),
       data: body && fillBody(body),
     });
-    const text = await response.text();
-    const isJson = /\bjson\b/i.test(response.headers()['content-type'] ?? '');
-    return { status: response.status(), headers: response.headers(), body: !text ? null : isJson ? JSON.parse(text) : text };
+    const received = response.headers();
+    return { status: response.status(), headers: received, body: parseBody(await response.text(), received['content-type']) };
   }
 
   // Returns the reason for a failure.
@@ -240,9 +260,9 @@ export async function runApiScenario(
     report.status = response.status;
     const { status, body } = step.idempotent ? await send(step) : response;
     const idempotent = isDeepStrictEqual([status, body], [response.status, response.body]);
-    const assertions = impliedAssertions(step);
-    report.assertions = evaluateAssertions({ ...response, idempotent }, assertions)
-      .map(({ passed }, i) => ({ ...assertions[i], passed }));
+    // The engine limits each call, so the implied checks must not use up what the reviewer may write.
+    report.assertions = [impliedAssertions(step), step.assertions ?? []].flatMap(assertions =>
+      evaluateAssertions({ ...response, idempotent }, assertions).map(({ passed }, i) => ({ ...assertions[i], passed })));
     const failed = report.assertions.find(result => !result.passed);
     if (failed) {
       return failed === report.assertions[0]
@@ -263,11 +283,7 @@ export async function runApiScenario(
       const { name, method, path } = step;
       const report: ApiStepReport = { name, method, path, passed: false, assertions: [] };
       reports.push(report);
-      const problem = await runStep(step, report).catch(error => {
-        // Client errors quote the request headers, so keep only a code from the first line.
-        const code = /\bE[A-Z]{4,}\b/.exec(String(error?.message).split('\n')[0])?.[0];
-        return `could not run${code ? ` (${code})` : ''}.`;
-      });
+      const problem = await runStep(step, report).catch(requestProblem);
       report.passed = !problem;
       if (problem) {
         message = `Step "${name}" ${problem}`;
@@ -428,11 +444,8 @@ function compileStep({ name, method, path, headers, body, status, idempotent, as
 }
 
 /** Writes an approved chain as a Playwright test that needs only @playwright/test. Credentials stay in the environment. */
-export function compileApiSpec(
-  scenarioInput: unknown, specInput: unknown, approved: { scenario: string | undefined; spec: string | undefined },
-): string {
-  if (!approved.scenario) throw new Error('Review and approve this scenario before exporting it.');
-  const { payload, steps } = checkPair(scenarioInput, approvedApiSpec(specInput, approved.spec), approved.scenario);
+export function compileApiSpec(scenarioInput: unknown, specInput: unknown, target: ApiTarget): string {
+  const { title, steps } = checkApproved(scenarioInput, specInput, target);
   const assertions = steps.flatMap(step => step.assertions ?? []);
   const schemas = assertions.flatMap(assertion => assertion.check === 'schema' ? [assertion.schema] : []);
   const extracts = steps.some(step => Object.keys(step.extract ?? {}).length);
@@ -442,7 +455,7 @@ export function compileApiSpec(
     ...(schemas.length ? ["import { isDeepStrictEqual } from 'node:util';"] : []),
     "import { test, expect, type APIRequestContext } from '@playwright/test';",
     '',
-    `test.use({ baseURL: ${quote(new URL(payload.url).origin)} });`,
+    `test.use({ baseURL: ${quote(target.origin)} });`,
     '',
     sendHelper, '',
     ...(assertions.length || extracts ? [valueAtHelper, ''] : []),
@@ -452,7 +465,7 @@ export function compileApiSpec(
       'const formats: Record<string, (value: string) => boolean> = {', ...formats, '};', '',
       schemaHelper, '',
     ] : []),
-    `test(${quote(payload.title)}, async ({ request }) => {`,
+    `test(${quote(title)}, async ({ request }) => {`,
     ...(extracts ? ['  const values: Record<string, string | number | boolean> = {};', ''] : []),
     ...steps.flatMap(compileStep),
     '});',
