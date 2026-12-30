@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { deliver, deliveryText, type Integration } from './integrations.js';
+import { type ScenarioAssertion, validateAssertions } from './assertions.js';
+import { deliver, deliveryText, type Integration, integrationErrors } from './integrations.js';
 import { scenarioDigest, type Scenario, validateScenario } from './scenario.js';
-import type { ScenarioRunResult } from './scenario-runner.js';
+import { replaceValues, type ScenarioRunResult, typedValues } from './scenario-runner.js';
 import { emptyReport, scrubText, secretsFromEnv } from './scrubber.js';
-import { isFieldValueAction, sensitiveSegment, sensitiveWorkflowValue } from './sensitive.js';
+import { isFieldValueAction, sensitive, sensitiveSegment, sensitiveWorkflowValue } from './sensitive.js';
 import { triageScenarioFailure, type ScenarioHistory, type ScenarioTriage, type ScenarioVerdict } from './triage.js';
 
 export type FailureIssueDraft = { title: string; body: string; commit: string; scenarioDigest: string };
@@ -32,8 +33,15 @@ const causes: Record<ScenarioVerdict, string> = {
   undetermined: 'Undetermined failure',
 };
 
+// Only these fields state what an assertion expects. Any other field could hold a received value.
+const expectedFields: Record<ScenarioAssertion['check'], string[]> = {
+  equals: ['value'], schema: ['schema'], threshold: ['op', 'value'], matches: ['pattern', 'flags'], oneOf: ['values'],
+};
+
 // Evidence is untrusted. Parts with another shape are left out, and the message still describes the failure.
-const checks = z.array(z.looseObject({ check: z.string(), path: z.string(), passed: z.boolean() }));
+const checks = z.array(z.looseObject({
+  check: z.enum(['equals', 'schema', 'threshold', 'matches', 'oneOf']), path: z.string(), passed: z.boolean(),
+}));
 const evidenceSchema = z.object({
   steps: z.array(z.object({
     name: z.string(), method: z.string(), path: z.string(), status: z.number().optional(), assertions: checks,
@@ -44,25 +52,23 @@ const evidenceSchema = z.object({
 type Evidence = z.infer<typeof evidenceSchema>;
 type Clean = (text: string, max?: number) => string;
 
-function typedValues(scenario: Scenario) {
-  if (scenario.kind !== 'browser') return [];
-  const { steps, rows = [] } = scenario.payload;
-  const values = [...steps.flatMap(({ action, value }) => action === 'fill' ? [value] : []), ...rows.flatMap(row => Object.values(row.values))];
-  // Shorter values would match inside ordinary words. The runner has already scrubbed them from its output.
-  return values.filter(value => value.length >= 4);
+// The shared checks miss a quoted name and skip weak values, because plans and traces may use such words.
+// An issue does not need them. In plain text, names such as "Reset" are usually prose, so check only quoted ones strictly.
+function namesCredential(text: string) {
+  const quoted = text.matchAll(/["'`”’]([^"'`“”‘’\\\n]{1,100})\\*["'`”’]\s*[:=]\s*(?!null\b|\\*["']\[REDACTED\]\\*["'])(?=\S)/g);
+  const plain = text.matchAll(/(?<![\w.-])([\w.-]+)\s*[:=]\s*(?=\S)/g);
+  return [...quoted].some(([, name]) => sensitiveSegment(name.trim())) ||
+    [...plain].some(([, name]) => sensitive(name, '') || /^(?:(?:set-)?cookie|(?:proxy-)?authorization)$/i.test(name));
 }
 
-function cleaner(secrets: string[]): Clean {
+function cleaner(secrets: string[], typed: string[]): Clean {
   // Remove hidden characters first, because one inside a secret would stop it from being recognized.
   const visible = (text: string) => text.replace(hiddenCharacters, '');
-  const known = secrets.map(visible).filter(Boolean).sort((a, b) => b.length - a.length);
+  const [knownSecrets, knownTyped] = [secrets, typed].map(values => values.map(visible));
   return (input, max = 160) => {
-    let text = visible(input);
-    // The scrubber skips secrets under eight characters.
-    for (const secret of known) text = text.replaceAll(secret, marker);
-    text = scrubText(text, emptyReport());
-    // The scrubber keeps weak values such as "password: hunter" to leave trace files readable. An issue has no such need.
-    if (sensitiveWorkflowValue(text)) return marker;
+    const report = emptyReport();
+    const text = scrubText(replaceValues(visible(input), knownSecrets, knownTyped, report) as string, report);
+    if (sensitiveWorkflowValue(text) || namesCredential(text)) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
   };
@@ -84,17 +90,30 @@ function valueText(value: unknown, clean: Clean) {
   })));
 }
 
+function expectation(result: Evidence['steps'][number]['assertions'][number], clean: Clean) {
+  const { check, path } = result;
+  const expected = Object.fromEntries(expectedFields[check].filter(key => key in result).map(key => [key, result[key]]));
+  try {
+    // Also refuses unknown fields inside a schema and values of sensitive fields.
+    validateAssertions([{ check, path, ...expected }]);
+  } catch {
+    return 'not available';
+  }
+  return valueText(expected, clean);
+}
+
 function failedChecks({ steps, dbAssertions }: Evidence, clean: Clean): string[] {
   const sources = [
     ...steps.map(({ name, status, assertions }) => ({ name, results: assertions, actual: { '/status': status } })),
     ...dbAssertions.map(({ name, count, results }) => ({ name, results, actual: { '/count': count } })),
   ];
   return sources.flatMap(({ name, results, actual }) => results.filter(({ passed }) => !passed)
-    .map(({ check, path, passed, ...expected }) => [
-      `${oneLine(clean(name))}: ${oneLine(clean(check))} at ${oneLine(clean(path)) || 'the whole result'}`,
-      `- expected: ${path.split('/').some(sensitiveSegment) ? marker : valueText(expected, clean)}`,
+    .map(result => [
+      // No colon after the name, because "Create token:" would look like a credential.
+      `${oneLine(clean(name))} (${result.check} at ${oneLine(clean(result.path)) || 'the whole result'})`,
+      `- expected: ${expectation(result, clean)}`,
       // Runners leave out other received values, because they can be private.
-      `+ actual: ${(actual as Record<string, number>)[path] ?? 'not recorded'}`,
+      `+ actual: ${clean(String((actual as Record<string, number>)[result.path] ?? 'not recorded'))}`,
     ].join('\n')));
 }
 
@@ -118,7 +137,7 @@ function causeLines({ verdict, evidence }: ScenarioTriage, clean: Clean) {
   return [
     `**${causes[verdict]}** (\`${verdict}\`). Fixed triage rules chose this cause. Confirm it before fixing.`, '',
     ...(source ? [`- Failed part: ${source}`] : []),
-    ...(status ? [`- Response: HTTP ${status}`] : []),
+    ...(status ? [`- Response: HTTP ${clean(String(status))}`] : []),
     ...(rule ? [`- Agent rule: \`${oneLine(clean(rule)).replaceAll('`', '')}\``] : []),
     `- Earlier runs of this version: ${passes} passed, ${failures} failed`,
   ];
@@ -133,7 +152,7 @@ export async function draftFailureIssue({ scenario: input, run, commit, history,
     throw new Error('Choose a failed run of this scenario version.');
   const triage = await triageScenarioFailure(run, history);
   const evidence = evidenceSchema.parse(run.evidence);
-  const clean = cleaner([...secretsFromEnv([]), ...secrets, ...typedValues(scenario)]);
+  const clean = cleaner([...secretsFromEnv([]), ...secrets], typedValues(scenario));
 
   const failed = failedChecks(evidence, clean);
   const { changes } = triage.evidence;
@@ -185,7 +204,9 @@ export function failureIssueDigest(draft: unknown): string {
 
 // Refuses text that may hold a secret or a redaction.
 function issueText({ title, body }: FailureIssueDraft) {
-  return deliveryText([block('text', [title]), '', body].join('\n'));
+  const text = deliveryText([block('text', [title]), '', body].join('\n'));
+  if (namesCredential(text)) throw Object.assign(new Error(integrationErrors.summarySecret), { status: 400 });
+  return text;
 }
 
 // Take the digest from the stored human approval. Never compute it from the draft being exported.

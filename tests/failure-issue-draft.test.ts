@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  draftFailureIssue, failureIssueDelivery, failureIssueDigest, type FailureIssueDraft,
+  approvedFailureIssue, draftFailureIssue, failureIssueDelivery, failureIssueDigest, type FailureIssueDraft,
 } from '../src/failure-issue-draft.js';
 import { fakeAdapter, parseRef } from '../src/integrations.js';
 import { buildProof } from '../src/proof.js';
@@ -43,7 +43,7 @@ test('a draft states the cause, diff, linked components, steps and exact digests
   assert.equal(draft.scenarioDigest, scenarioDigest(orders));
   assert.ok(draft.body.includes(commit) && draft.body.includes(scenarioDigest(orders)));
   assert.match(draft.body, /HTTP 500/);
-  assert.match(draft.body, /```diff\nList: equals at \/status\n- expected: \{"value":200\}\n\+ actual: 500\n```/);
+  assert.match(draft.body, /```diff\nList \(equals at \/status\)\n- expected: \{"value":200\}\n\+ actual: 500\n```/);
   assert.match(draft.body, /api_endpoint GET \/orders/);
   assert.doesNotMatch(draft.body, /other\.ts/);
   assert.match(draft.body, /POST \/orders\nGET \/orders/);
@@ -62,8 +62,8 @@ test('a database draft shows the failed check and says when a value was not reco
       ] },
     ] },
   }) });
-  assert.match(body, /Totals: equals at \/count\n- expected: \{"value":1\}\n\+ actual: 3\n/);
-  assert.match(body, /\/rows\/0\/total\n- expected: \{"value":5\}\n\+ actual: not recorded\n/);
+  assert.match(body, /Totals \(equals at \/count\)\n- expected: \{"value":1\}\n\+ actual: 3\n/);
+  assert.match(body, /\/rows\/0\/total\)\n- expected: \{"value":5\}\n\+ actual: not recorded\n/);
   assert.doesNotMatch(body, /Fine/);
   assert.match(body, /SELECT id FROM orders/);
 });
@@ -214,4 +214,83 @@ test('a Proof Pack includes only the approved version of a draft', async () => {
   const unsafe = { ...draft, body: draft.body + '\ntoken=abcd1234efgh' };
   assert.throws(() => buildProof({ ...input, failureIssue: { draft: unsafe, approvedDigest: failureIssueDigest(unsafe) } }),
     /may contain secrets/);
+});
+
+test('a named credential in a run message never reaches the draft, whatever its value', async () => {
+  for (const message of [
+    '{"apiKey":"plainword"}', '{"client_password": "plainword"}', "{'token': 'plainword'}", '{"session":"plainword"}',
+    String.raw`body {\"apiKey\":\"plainword\"}`, '{"pin":\n"plainword"}', 'client_password=plainword', 'Cookie: plainword',
+  ]) {
+    const { body } = await draftFailureIssue({ scenario: orders, commit, run: await runOf(orders, { ...serverError, message }) });
+    assert.doesNotMatch(body, /plainword/, message);
+  }
+});
+
+test('an edit cannot add a named credential to a delivery or a Proof Pack', async () => {
+  const draft = await ordersDraft();
+  const refused = /may contain secrets or redacted data/;
+  for (const line of ['{"apiKey":"plainword"}', "{'token': 'plainword'}", '{"client_password": "plainword"}', 'client_password=plainword']) {
+    const edited = { ...draft, body: `${draft.body}\n${line}` };
+    const { adapter, review } = delivery();
+    assert.throws(() => review(edited, destination), refused, line);
+    assert.equal(adapter.sent.length, 0);
+    assert.throws(() => approvedFailureIssue(edited, failureIssueDigest(edited)), refused, line);
+  }
+});
+
+test('a step named after a credential does not block delivery', async () => {
+  const run = { ...await runOf(orders, serverError), message: 'Failed.', evidence: { steps: [
+    { name: 'Create token', method: 'GET', path: '/orders', status: 500, passed: false, assertions: [statusCheck] },
+  ] } };
+  const draft = await draftFailureIssue({ scenario: orders, run, commit });
+  assert.match(draft.body, /Create token/);
+  assert.ok(delivery().review(draft, destination).confirmation);
+});
+
+test('a known value is hidden when evidence holds it as a number', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'db',
+    payload: { title: 'One order', query: 'SELECT id FROM orders', rows: 1 } };
+  const count = await runOf(scenario, { passed: false, message: 'Failed.', evidence: { dbAssertions: [
+    { name: 'Totals', passed: false, count: 4821, results: [{ check: 'equals', path: '/count', value: 1, passed: false }] },
+  ] } });
+  assert.doesNotMatch((await draftFailureIssue({ scenario, run: count, commit, secrets: ['4821'] })).body.replace(count.scenarioDigest, ''), /4821/);
+  const status = await runOf(orders, serverError);
+  assert.doesNotMatch((await draftFailureIssue({ scenario: orders, run: { ...status, message: 'Failed.' }, commit, secrets: ['500'] }))
+    .body.replace(status.scenarioDigest, ''), /\b500\b/);
+});
+
+test('a short typed value is hidden as a whole word, even when a hidden character splits it', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'browser', payload: {
+    title: 'Send form', url: 'http://127.0.0.1:4000/form',
+    steps: [
+      { action: 'fill', locator: { by: 'label', name: 'Nickname' }, value: 'zoe' },
+      { action: 'visible', locator: { by: 'text', name: 'Thanks' } },
+    ],
+  } };
+  const run = await runOf(scenario, { passed: false, message: 'Saw z\u200boe near the zoetrope.', evidence: { failedStep: 1 } });
+  const { body } = await draftFailureIssue({ scenario, run, commit });
+  assert.doesNotMatch(body, /\bzoe\b/);
+  assert.match(body, /zoetrope/);
+});
+
+test('fields that are not part of an assertion never reach the draft', async () => {
+  const extra = { actual: 'private response', trace: { note: 'private trace' }, diff: ['private diff'] };
+  const assertions = [
+    { check: 'equals', path: '/body/a', value: 1 }, { check: 'schema', path: '/body/b', schema: { type: 'string' } },
+    { check: 'threshold', path: '/body/c', op: '<', value: 5 }, { check: 'matches', path: '/body/d', pattern: '^ok$', flags: 'i' },
+    { check: 'oneOf', path: '/body/e', values: [1, 2] },
+  ];
+  const evidenceOf = (list: object[]) => ({ steps: [{ name: 'List', method: 'GET', path: '/orders', status: 200, passed: false,
+    ...extra, assertions: list.map(assertion => ({ ...assertion, passed: false, ...extra })) }] });
+  const { body } = await draftFailureIssue({ scenario: orders, commit,
+    run: await runOf(orders, { passed: false, message: 'Failed.', evidence: evidenceOf(assertions) }) });
+  assert.doesNotMatch(body, /private/);
+  for (const { check, path, ...expected } of assertions)
+    assert.ok(body.includes(`(${check} at ${path})\n- expected: ${JSON.stringify(expected)}\n`), check);
+
+  const nested = [{ check: 'schema', path: '/body', schema: { type: 'string', actual: 'private response' } }];
+  const invalid = await draftFailureIssue({ scenario: orders, commit,
+    run: await runOf(orders, { passed: false, message: 'Failed.', evidence: evidenceOf(nested) }) });
+  assert.match(invalid.body, /- expected: not available\n/);
+  assert.doesNotMatch(invalid.body, /private/);
 });
