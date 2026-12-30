@@ -45,6 +45,14 @@ type ApiStep = ApiScenarioSpec['steps'][number];
 
 const responsePath = /^\/(?:status$|headers\/|body(?:\/|$))/;
 
+// The private-name policy of src/cassette.ts, which does not export it. A test compares the two.
+const credentialName = /(?:password|passwd|passphrase|passcode|pwd|token|secret|(?:api|private|secret|access)[-_ ]?key)$/i;
+const credentialHeaderName = /^(?:(?:[\w-]+-)?(?:authorization|cookie2?)|x-(?:[\w-]+-)?(?:auth(?:-key)?|session(?:-?id)?|credentials?))$/i;
+
+function privateName(name: string) {
+  return sensitiveSegment(name) || credentialName.test(name) || credentialHeaderName.test(name);
+}
+
 function placeholdersIn(text: string) {
   return [...text.matchAll(placeholder)].map(match => match[1]);
 }
@@ -67,7 +75,7 @@ function checkBody(field: string, value: Json, sensitiveField = false) {
   for (const [key, item] of Object.entries(value)) {
     checkText(field, key);
     if (placeholdersIn(key).length) throw new Error(`${field} has a placeholder in a field name.`);
-    checkBody(field, item, sensitiveField || sensitiveSegment(key));
+    checkBody(field, item, sensitiveField || privateName(key));
   }
 }
 
@@ -86,12 +94,25 @@ function checkPath(field: string, path: string) {
     throw new Error(`${field} contains invalid percent encoding.`);
   }
   checkSecrets(decoded, [field]);
-  if ([...decoded.split('?')[0].split('/'), ...url.searchParams.keys()].some(sensitiveSegment))
+  if ([...decoded.split('?')[0].split('/'), ...url.searchParams.keys()].some(privateName))
     throw new Error(`${field} contains a possible credential.`);
+}
+
+// An exported test would hold the expected value, so only the form of a private response header can be checked.
+function checkHeaderAssertion(field: string, assertion: ScenarioAssertion) {
+  const [, source, header] = assertion.path.split('/');
+  if (source !== 'headers' || !privateName(header)) return;
+  if (assertion.check !== 'schema' || /"(?:const|enum|pattern)":/.test(JSON.stringify(assertion.schema)))
+    throw new Error(`${field} states a possible credential. Check a private header only with a schema that has no literal value.`);
 }
 
 function requestTexts({ path, headers = {}, body }: ApiStep) {
   return [path, ...Object.values(headers), JSON.stringify(body ?? null)];
+}
+
+function credentialNames(steps: ApiStep[]) {
+  return [...new Set(steps.flatMap(requestTexts).flatMap(placeholdersIn)
+    .filter(variable => variable.startsWith('env.')).map(variable => variable.slice('env.'.length)))];
 }
 
 export function validateApiSpec(input: unknown): ApiScenarioSpec {
@@ -117,7 +138,7 @@ export function validateApiSpec(input: unknown): ApiScenarioSpec {
     checkSecrets(step.name, [field('name')]);
     checkPath(field('path'), step.path);
     for (const [header, value] of Object.entries(step.headers ?? {}))
-      checkText(field('headers'), value, sensitiveSegment(header));
+      checkText(field('headers'), value, privateName(header));
     if (step.body) checkBody(field('body'), step.body);
     if (step.assertions) step.assertions = validateAssertions(step.assertions);
     const extracted = Object.entries(step.extract ?? {});
@@ -125,6 +146,7 @@ export function validateApiSpec(input: unknown): ApiScenarioSpec {
     validateAssertions(extracted.map(([, path]) => ({ check: 'schema', path, schema: {} })));
     if (![...(step.assertions ?? []).map(({ path }) => path), ...extracted.map(([, path]) => path)].every(path => responsePath.test(path)))
       throw new Error(`Paths in steps[${i}] must start with /status, /headers or /body.`);
+    step.assertions?.forEach(assertion => checkHeaderAssertion(field('assertions'), assertion));
     if (requestTexts(step).flatMap(placeholdersIn).some(variable => !variable.startsWith('env.') && !known.has(variable)))
       throw new Error(`steps[${i}] uses a value that no earlier step extracts.`);
     for (const [variable] of extracted) {
@@ -223,10 +245,9 @@ export async function runApiScenario(
   const { steps } = checkApproved(scenarioInput, specInput, options);
   const { origin, credentials = {} } = options;
   const values = new Map<string, Value>();
-  for (const variable of steps.flatMap(requestTexts).flatMap(placeholdersIn).filter(variable => variable.startsWith('env.'))) {
-    const key = variable.slice('env.'.length);
+  for (const key of credentialNames(steps)) {
     if (!Object.hasOwn(credentials, key) || !credentials[key]) throw new Error(`Provide a value for ${key} before running this scenario.`);
-    values.set(variable, credentials[key]);
+    values.set(`env.${key}`, credentials[key]);
   }
 
   const fill = (text: string, encode: (value: Value) => string = String) =>
@@ -386,7 +407,7 @@ function compileFormat(format: string) {
 const quote = (value: unknown) => JSON.stringify(value);
 
 function compileVariable(variable: string) {
-  return variable.startsWith('env.') ? `env(${quote(variable.slice('env.'.length))})` : `values.${variable}`;
+  return variable.startsWith('env.') ? variable.replace('env.', 'credentials.') : `values.${variable}`;
 }
 
 function compileText(text: string, wrap = (code: string) => code) {
@@ -449,7 +470,7 @@ export function compileApiSpec(scenarioInput: unknown, specInput: unknown, targe
   const assertions = steps.flatMap(step => step.assertions ?? []);
   const schemas = assertions.flatMap(assertion => assertion.check === 'schema' ? [assertion.schema] : []);
   const extracts = steps.some(step => Object.keys(step.extract ?? {}).length);
-  const usesEnv = steps.flatMap(requestTexts).flatMap(placeholdersIn).some(variable => variable.startsWith('env.'));
+  const credentials = credentialNames(steps);
   const formats = [...formatsUsed(schemas)].map(format => `  ${quote(format)}: ${compileFormat(format)},`);
   return [
     ...(schemas.length ? ["import { isDeepStrictEqual } from 'node:util';"] : []),
@@ -460,12 +481,14 @@ export function compileApiSpec(scenarioInput: unknown, specInput: unknown, targe
     sendHelper, '',
     ...(assertions.length || extracts ? [valueAtHelper, ''] : []),
     ...(extracts ? [usableHelper, ''] : []),
-    ...(usesEnv ? [envHelper, ''] : []),
+    ...(credentials.length ? [envHelper, ''] : []),
     ...(schemas.length ? [
       'const formats: Record<string, (value: string) => boolean> = {', ...formats, '};', '',
       schemaHelper, '',
     ] : []),
     `test(${quote(title)}, async ({ request }) => {`,
+    // Read every credential first, so a missing one cannot stop the test after it has written something.
+    ...(credentials.length ? [`  const credentials = { ${credentials.map(key => `${key}: env(${quote(key)})`).join(', ')} };`, ''] : []),
     ...(extracts ? ['  const values: Record<string, string | number | boolean> = {};', ''] : []),
     ...steps.flatMap(compileStep),
     '});',

@@ -12,6 +12,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import typescript from 'typescript';
 import { apiSpecDigest, compileApiSpec, runApiScenario, validateApiSpec, type ApiScenarioSpec } from '../src/api-runner.js';
 import { evaluateAssertions, type ScenarioAssertion } from '../src/assertions.js';
+import { recordCassette } from '../src/cassette.js';
 import { proofStore } from '../src/proof-store.js';
 import { scenarioDigest, type Scenario } from '../src/scenario.js';
 import { apiRunner, RunnerRegistry, runScenario, type ScenarioRunOptions } from '../src/scenario-runner.js';
@@ -347,6 +348,7 @@ test('unsafe and malformed specifications are rejected without quoting them', ()
     ['text body', single({ method: 'POST', body: 'hunter2' as never })],
     ['prototype key', single({ method: 'POST', body: JSON.parse('{"__proto__":{"a":1}}') })],
     ['unknown assertion path', single({ assertions: [{ check: 'equals', path: '/hunter2', value: 1 }] })],
+    ['all headers at once', single({ assertions: [{ check: 'equals', path: '/headers', value: {} }] })],
     ['unknown extract path', single({ extract: { order: '/hunter2' } })],
     ['malformed extract path', single({ extract: { order: '/body/~2' } })],
     ['unknown field', { ...single(), hunter2: true }],
@@ -359,6 +361,33 @@ test('unsafe and malformed specifications are rejected without quoting them', ()
   assert.equal(JSON.stringify(validateApiSpec(crud).steps[1].assertions), JSON.stringify(crud.steps[1].assertions));
   const login = single({ method: 'POST', body: { password: '{{env.DESK}}', remember: true, pin: null } });
   assert.deepEqual(validateApiSpec(login), login);
+});
+
+test('credential headers follow the same policy as recorded cassettes', async () => {
+  const names = [
+    'Authorization', 'Proxy-Authorization', 'X-Authorization', 'X-Auth', 'X-Auth-Key', 'X-Session-Id', 'X-Desk-Session', 'X-Credentials',
+    'Cookie', 'X-Api-Key', 'X-Access-Key', 'X-CSRF-Token', 'Idempotency-Key', 'X-Request-Id', 'Accept', 'X-Author',
+  ];
+  const recorder = recordCassette();
+  await recorder.call('tool', 'headers', { headers: Object.fromEntries(names.map(name => [name, 'plain'])) }, async () => null);
+  const [{ request }] = recorder.cassette().entries as unknown as { request: { headers: Record<string, string> } }[];
+  for (const name of names) {
+    const isPrivate = request.headers[name] !== 'plain';
+    assert.equal(isPrivate, names.indexOf(name) < names.indexOf('Idempotency-Key'), name);
+    for (const header of [name, name.toLowerCase(), name.toUpperCase()]) {
+      const literal = () => validateApiSpec(single({ headers: { [header]: 'plain' } }));
+      const expected = () => validateApiSpec(single({ assertions: [{ check: 'equals', path: '/headers/' + header, value: 'plain' }] }));
+      for (const check of [literal, expected]) {
+        if (isPrivate) assert.throws(check, /possible (?:credential|secret)/, header);
+        else check();
+      }
+      validateApiSpec(single({ headers: { [header]: '{{env.DESK}}' } }));
+    }
+  }
+  const schema = (node: JsonSchema) => single({ assertions: [{ check: 'schema', path: '/headers/x-session-id', schema: node }] });
+  validateApiSpec(schema({ type: 'string', minLength: 1 }));
+  assert.throws(() => validateApiSpec(schema({ anyOf: [{ const: 'plain' }] })), /possible credential/);
+  assert.throws(() => validateApiSpec(single({ method: 'POST', body: { 'X-Session-Id': 'plain' } })), /possible credential/);
 });
 
 // Exported tests must work in a project that has only @playwright/test.
@@ -402,6 +431,22 @@ test('an exported spec compiles, passes on its own and finds the same defect', a
   assert.ok(!failing.passed);
   assert.match(failing.output, /Create an order/);
   assert.equal(broken.requests.length, 3);
+});
+
+test('a credential that only a later step needs is checked before the first request', async t => {
+  const { origin, requests } = await listen(t, async () => ({ status: 200 }));
+  const spec = single({ method: 'POST' }, {
+    name: 'Clean up', method: 'DELETE', path: '/first', status: 200, headers: { Authorization: 'Bearer {{env.CLEANUP_CREDENTIAL}}' },
+  });
+  assert.match((await run(origin, spec)).message, /Provide a value for CLEANUP_CREDENTIAL/);
+  const { run: runSpec } = await project(t, exported(origin, spec));
+  const missing = await runSpec({ CLEANUP_CREDENTIAL: '' });
+  assert.ok(!missing.passed);
+  assert.match(missing.output, /Set CLEANUP_CREDENTIAL/);
+  assert.deepEqual(requests, []);
+  const complete = await runSpec({ CLEANUP_CREDENTIAL: credential });
+  assert.ok(complete.passed, complete.output);
+  assert.deepEqual(requests, ['POST /first', 'DELETE /first']);
 });
 
 test('exporting needs the approval of both the scenario and the specification', () => {
