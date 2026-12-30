@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { evaluateAssertions } from '../src/assertions.js';
 import { openProjects } from '../src/projects.js';
 import { importSource, parseRecording } from '../src/importer.js';
@@ -1345,4 +1348,238 @@ test('long chains of references and unions end', async () => {
   const loop = (values: string[]) => responding({ anyOf: [{ enum: values }, { $ref: '#/components/schemas/Loop' }] },
     { components: { schemas: { Loop: { oneOf: [{ $ref: '#/components/schemas/Loop' }] } } } });
   assert.deepEqual(summary(await diff(loop(['a', 'b']), loop(['a']))), ['response-type-narrowed medium 200']);
+});
+
+/** Check that a small input is still handled, and that a large one of the same form is refused as a whole. */
+async function refusesOnlyLarge(run: (source: string) => unknown, small: string, large: string) {
+  assert.notEqual((await outcome(() => run(small))).result, tooLarge);
+  const { result, written } = await outcome(() => run(large));
+  assert.equal(result, tooLarge);
+  return written;
+}
+
+test('each pass over the members of a schema is counted', async () => {
+  // The shared member is copied and read again for every wrapper.
+  const wrappers = (count: number, keywords: number) => JSON.stringify(responding(
+    { anyOf: many(count, minLength => ({ allOf: [component('schemas/Shared')], minLength })) },
+    { components: { schemas: { Shared: { type: 'string', ...Object.fromEntries(many(keywords, index => [`x-${index}`, 1])) } } } }));
+  assert.equal(importOpenApi(wrappers(18, 100)).drafts[0].assertions.length, 1);
+  await refusesOnlyLarge(importOpenApi, wrappers(18, 100), wrappers(18, 100_000));
+});
+
+test('an equality check counts both values before it compares them', async () => {
+  // The first value of each pair is small, and the second is a long one that every pair shares.
+  const pairs = (count: number, size: number) => JSON.stringify(responding(
+    { anyOf: many(count, minLength => ({ allOf: [{ if: { a: 1 } }, component('schemas/Shared')], minLength })) },
+    { components: { schemas: { Shared: { type: 'string', if: fields(size) } } } }));
+  assert.equal(importOpenApi(pairs(5, 10)).warnings.length, 1);
+  await refusesOnlyLarge(importOpenApi, pairs(5, 10), pairs(200, 100_000));
+});
+
+test('a proof writes each text once or counts it', async context => {
+  await context.test('a malformed format', async () => {
+    // Every pair of alternatives compares the same long list.
+    const apart = (keyword: string) => responding(
+      { [keyword]: many(30, length => ({ allOf: [component('schemas/Shared')], minLength: length, maxLength: length })) },
+      { components: { schemas: { Shared: { type: 'string', format: many(20_000, () => 1) } } } });
+    const { toString } = Array.prototype;
+    let converted = 0;
+    Array.prototype.toString = function (this: unknown[]) {
+      const text = toString.call(this);
+      converted += text.length;
+      return text;
+    };
+    try {
+      assert.deepEqual(await diff(apart('anyOf'), apart('oneOf')), []);
+    } finally {
+      Array.prototype.toString = toString;
+    }
+    assert.ok(converted < 200_000, `${converted} characters`);
+  });
+  await context.test('a malformed type', async () => {
+    const empty = new Specification(JSON.stringify(spec({})));
+    const type = ['string', 'x'.repeat(40_000)];
+    const at = (maxLength: number) => ({ spec: empty, schema: { type, maxLength } });
+    const coverage = new Coverage('readOnly');
+    const { result, written } = await outcome(() => many(200, index => coverage.covers(at(index), at(index + 200))));
+    assert.deepEqual(result, many(200, () => true));
+    assert.ok(written < 200_000, `${written} characters`);
+  });
+  await context.test('the names in merged maps', async () => {
+    // Every map repeats the long name, although the file holds it once.
+    const merged = (count: number, length: number) => `%YAML 1.1
+---
+x-base: &base
+  ? ${'x'.repeat(length)}
+  : 1
+openapi: 3.1.0
+paths: { /a: { get: { responses: { 200: { content: { application/json: { schema: {
+  oneOf: [${many(count, index => `{ type: string, then: [{ <<: *base, k: ${index} }] }`).join(', ')}] } } } } } } } }
+`;
+    const run = (source: string) => diffOpenApiContracts(source, source.replace('oneOf: [', 'oneOf: [{ type: integer }, '));
+    assert.deepEqual(summary(await run(merged(5, 10))), ['response-type-widened medium 200']);
+    const written = await refusesOnlyLarge(run, merged(5, 10), merged(60, 1_500_000));
+    assert.ok(written < 150_000_000, `${written} characters`);
+  });
+});
+
+test('an address is counted as a whole before its variables are written', async () => {
+  const address = (uses: number, length: number) => JSON.stringify(spec({ '/a': { get: answering({}) } }, {
+    servers: [{ url: `http://127.0.0.1/${'{v}'.repeat(uses)}`, variables: { v: { default: 'x'.repeat(length) } } }],
+  }));
+  const { replace } = String.prototype;
+  let longest = 0;
+  String.prototype.replace = function (this: string, ...args: unknown[]) {
+    const text = Reflect.apply(replace, this, args) as string;
+    longest = Math.max(longest, text.length);
+    return text;
+  } as typeof replace;
+  try {
+    assert.deepEqual(importOpenApi(address(3, 2)).drafts.map(({ scenario }) => scenario.payload), [
+      { title: 'GET /a', url: 'http://127.0.0.1/xxxxxx/a', method: 'GET', status: 200 },
+    ]);
+    await refusesOnlyLarge(importOpenApi, address(3, 2), address(150, 100_000));
+    assert.ok(longest < 2_100_000, `${longest} characters`);
+  } finally {
+    String.prototype.replace = replace;
+  }
+});
+
+test('a draft counts its text as JSON writes it', async context => {
+  // Each of these characters takes six in JSON.
+  const long = '\u0001'.repeat(100_000);
+  const cases: [label: string, schema: (text: string) => Json][] = [
+    ['a listed value', text => ({ enum: [text] })],
+    ['a field name', text => ({ properties: { [text]: {} } })],
+    ['a required name', text => ({ type: 'object', required: [text] })],
+    ['a pattern', text => ({ type: 'string', pattern: text })],
+  ];
+  for (const [label, schema] of cases) {
+    await context.test(label, async () => {
+      const shared = (count: number, text: string) =>
+        JSON.stringify(sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: schema(text) } }));
+      const { drafts } = importOpenApi(shared(5, 'a\u0001'));
+      assert.deepEqual(drafts.map(({ assertions }) => assertions.length), many(5, () => 1));
+      const written = await refusesOnlyLarge(importOpenApi, shared(5, 'a\u0001'), shared(1_000, long));
+      assert.ok(written < 130_000_000, `${written} characters`);
+    });
+  }
+});
+
+test('a required name without a schema of its own is counted for both places that repeat it', () => {
+  // Counting the name once would leave these drafts just under the limit.
+  const requiring = (count: number) =>
+    load(sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: { type: 'object', required: ['x'.repeat(80_000)] } } }));
+  const [{ assertions }] = requiring(1).drafts;
+  assert.ok(JSON.stringify(assertions).length > 160_000);
+  assert.throws(() => requiring(210), { message: tooLarge });
+});
+
+test('an expanded address is measured in bytes, and a long one refuses the whole import', () => {
+  const expanding = (value: string) => load(spec({
+    '/a': { get: { ...answering({}), servers: [{ url: 'http://127.0.0.1/{v}{v}', variables: { v: { default: value } } }] } },
+    '/b': { get: answering({}) },
+  }));
+  assert.equal(expanding('\u6587').drafts.length, 2);
+  // Each character takes three bytes, so this is over 2 MiB with fewer than a million characters.
+  assert.throws(() => expanding('\u6587'.repeat(400_000)), { message: tooLarge });
+});
+
+test('every path that reports a change counts the whole location first', async context => {
+  const long = 'x'.repeat(100_000);
+  const media = (count: number, name: string, schema: unknown = {}) => sharing(count, { responses: { 200: { content: {
+    'application/json': { schema: {} }, [`application/json;v=${name}`]: { schema },
+  } } } });
+  const statuses = (count: number, status: string) => sharing(count, { responses: { 200: {}, [status]: {} } });
+  const cases: [label: string, build: (count: number, name: string) => Json, after: (count: number, name: string) => Json, counts: [number, string]][] = [
+    ['a removed status', statuses, count => sharing(count, { responses: { 200: {} } }), [1_000, `2${long}`]],
+    ['a removed media type', media, count => sharing(count, answering({})), [400, long]],
+    ['a changed media type', (count, name) => media(count, name, { type: 'string' }), (count, name) => media(count, name, { type: 'number' }), [400, long]],
+    // Each part of a location is screened on its own.
+    ['a status with many parts', statuses, count => sharing(count, { responses: { 200: {} } }), [30, `2 ${'/a'.repeat(50_000)}`]],
+  ];
+  for (const [label, build, after, [count, name]] of cases) {
+    await context.test(label, async () => {
+      assert.equal((await diff(build(5, '2a'), after(5, '2a'))).length, 5);
+      const { result } = await outcome(() => diff(build(count, name), after(count, name)));
+      assert.equal(Array.isArray(result) ? result.length : result, tooLarge);
+    });
+  }
+});
+
+test('YAML aliases are counted by what the parser goes through for each', async context => {
+  const head = 'openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {} } } } }\nx:\n';
+  const lines = (count: number, line: (index: number) => string) => many(count, line).join('\n');
+  const cases: [label: string, build: (size: number) => string, small: number, large: number][] = [
+    // The parser looks through every anchor, even when they all have one name.
+    ['repeated anchor names', size => `${head}${lines(size * 100, () => '- &a 1')}\n${lines(size, () => '- &a 1\n- *a')}`, 5, 1_000],
+    // It reads the whole file for each alias inside a part that another alias uses.
+    ['aliases inside an anchored part', size => `${head}${lines(90, index => `- &a${index} 1`)}\n- &list [${many(90, index => `*a${index}`)}]\n- *list\n${lines(size, () => '- 1')}`, 500, 300_000],
+    // A part without a value of its own is read again for each use.
+    ['a part that holds only aliases', size => `${head}- &a []\n- &list [${many(size, () => '*a')}]\n${lines(size, () => '- *list')}`, 20, 400],
+    // A merged map resolves its aliases again for each use.
+    ['aliases inside a merged map',
+      size => `%YAML 1.1\n---\n${head}${lines(size * 220, index => `- &a${index} 1`)}\n- &base\n${
+        lines(300, index => `  k${index}: *a${size * 220 - 1 - index}`)}\n${lines(size, () => '- <<: *base')}`, 2, 45],
+  ];
+  for (const [label, build, small, large] of cases) {
+    await context.test(label, async () => {
+      assert.equal(importOpenApi(build(small)).drafts.length, 1);
+      await refusesOnlyLarge(importOpenApi, build(small), build(large));
+    });
+  }
+});
+
+test('a graph query stops as soon as it reads too much', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-limit-test', version: 1 };
+  const files = many(100, index => ({ kind: 'file' as const, key: `src/${'x'.repeat(1_000)}${index}.ts` }));
+  const endpoints = many(12, index => ({ kind: 'api_endpoint' as const, key: `GET /v1/r${index}` }));
+  await graph.upsertNodes([...files, ...endpoints].map(entity => ({ ...entity, ...fact })));
+  // Few files, but every one of them uses all the others.
+  await graph.upsertEdges([...files, ...endpoints].flatMap(to => (to.kind === 'file' ? files : [files[0]])
+    .map(from => ({ from, to, confidence: 'verified' as const, ...fact }))));
+  const compare = (count: number) =>
+    diffOpenApiContracts(JSON.stringify(sharing(count, answering({}))), JSON.stringify(spec({ '/other': {} })), graph);
+  assert.deepEqual((await compare(2)).map(({ dependents }) => dependents.length), [100, 100]);
+  await assert.rejects(compare(12), { message: tooLarge });
+
+  let reads = 0;
+  const stop = new Error('stop');
+  await assert.rejects(graph.queryDependents(endpoints[0], () => { if (++reads === 10) throw stop; }), stop);
+  assert.equal(reads, 10);
+  // A stopped query leaves nothing behind for the next one.
+  assert.equal((await graph.queryDependents(endpoints[0])).length, 100);
+});
+
+test('the graph store keeps nothing of a query that has ended', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-memory-test', version: 1 };
+  const [from, to] = [{ kind: 'file', key: 'src/client.ts' }, { kind: 'api_endpoint', key: 'GET /orders' }] as const;
+  await graph.upsertNodes([from, to].map(entity => ({ ...entity, ...fact })));
+  await graph.upsertEdges([{ from, to, confidence: 'verified', ...fact }]);
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const query = async (fails: boolean) => {
+    const specification = { reads: 0 };
+    const found = graph.queryDependents(to, () => {
+      specification.reads++;
+      if (fails) throw Object.assign(new Error('stop'), { specification });
+    });
+    if (fails) await assert.rejects(found, /stop/);
+    else assert.equal((await found).length, 1);
+    assert.equal(specification.reads, 1);
+    return new WeakRef(specification);
+  };
+  for (const fails of [false, true]) {
+    const specification = await query(fails);
+    // A weak reference holds its target until the current task ends.
+    await setImmediate();
+    collect();
+    assert.equal(specification.deref(), undefined, fails ? 'after an error' : 'after a result');
+  }
 });

@@ -288,7 +288,7 @@ The first step must have the method, path and status of the scenario. `headers`,
 
 `src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet. To run a draft, write an [API specification](#api-chains) for it.
 
-A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and a specification that expands too far. References, server variables, shared schemas and YAML merges can make a small file describe very much, so what a draft contains is counted before it is written. Over the limit, the whole import stops and returns no drafts. YAML must name each field once and with text. Errors do not quote the file. Bundle a specification that is split across files before you import it.
+A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and a specification that expands too far. References, server variables, shared schemas, and YAML aliases and merges can make a small file describe very much, so what a draft contains is counted before it is written. An address whose variables expand it past 2 MiB is refused too. Over the limit, the whole import stops and returns no drafts. YAML must name each field once and with text. Errors do not quote the file. Bundle a specification that is split across files before you import it.
 
 ### Drafting scenarios
 
@@ -325,7 +325,7 @@ JSON bodies are matched by media type. When several alternatives of a body list 
 
 Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`, where `*` stands for any array item or dictionary value. The location also names the media type when the old body has more than one JSON type. A schema used several times in one body is reported where it first appears. An address that an import would skip is replaced by `(address withheld)`, so the change is still listed. A possible secret in a location, or a recognizable one in an address, stops the comparison without being quoted. Renaming a path parameter is not a change.
 
-`dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
+`dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. What each query reads counts toward the same limit, so a very dense graph can also stop a comparison. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
 
 The comparison does not cover server addresses, security requirements, response headers, bodies that are not JSON, removed request media types, other request types, request bodies that only an overlap in `oneOf` refuses when no tag tells the variants apart, or changes to limits such as `maxLength` on their own.
 

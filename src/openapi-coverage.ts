@@ -1,6 +1,6 @@
 import {
-  type Shape, type Specification, allowsType, comparedPerItem, commonTypes, formats, isAnnotation, isImpossible, isNode, isNumber, isPrimitive, jsonType,
-  listOf, maxNesting, sizeOf, tooLarge, typesOf,
+  type Shape, type Specification, allowsType, charactersPerItem, comparedPerItem, commonTypes, formats, isAnnotation, isImpossible, isNode, isNumber,
+  isPrimitive, jsonType, listOf, maxNesting, sizeOf, tooLarge, typesOf,
 } from './openapi-spec.js';
 
 /** A schema in one of the compared versions. */
@@ -93,7 +93,13 @@ export class Coverage {
     if ((this.#steps += count) > maxSteps) tooLarge();
   }
 
+  /** Count reading or writing a text. */
+  #stepText(text: string) {
+    this.#step(text.length / charactersPerItem);
+  }
+
   #id(value: unknown) {
+    if (typeof value === 'string') this.#step(value.length / comparedPerItem);
     if (!this.#sides.has(value)) this.#sides.set(value, this.#sides.size);
     return this.#sides.get(value);
   }
@@ -112,6 +118,8 @@ export class Coverage {
     this.#tokens.set(value, value);
     this.#step(sizeOf(value));
     const entries = Object.entries(value);
+    // Merged maps can repeat a long name that the file holds once.
+    for (const [name] of entries) this.#stepText(name);
     // The order of names means nothing in an object, and a list is already in order.
     if (!Array.isArray(value)) entries.sort(([one], [two]) => one < two ? -1 : 1);
     const text = JSON.stringify([Array.isArray(value), entries.map(([name, child]) => [name, this.#id(this.#token(child))])]);
@@ -140,16 +148,21 @@ export class Coverage {
 
   /** The number of characters in a text, counted once. */
   #length(text: string): number {
-    if (!this.#lengths.has(text)) this.#lengths.set(text, [...text].length);
+    if (!this.#lengths.has(text)) {
+      this.#stepText(text);
+      this.#lengths.set(text, [...text].length);
+    }
     return this.#lengths.get(text);
   }
 
   #key(first: Located, second: Located, { type, absent, within, also, ignoreRequired, ignoreUndeclared }: Options) {
     this.#step(within?.path.length ?? 0);
+    // A malformed type or a field name can be a long text, so the key only holds its number.
+    const idOf = (text?: string) => text === undefined ? undefined : this.#id(text);
     return JSON.stringify([
-      this.#id(first.spec.shape(first.schema)), this.#id(second.spec.shape(second.schema)), type,
-      absent === undefined ? undefined : this.#id(absent), ignoreRequired, ignoreUndeclared,
-      also && this.#id(also.spec.shape(also.schema)), within?.path.filter(({ exclusive }) => exclusive).map(({ arms, own }) => [this.#id(arms), own]),
+      this.#id(first.spec.shape(first.schema)), this.#id(second.spec.shape(second.schema)), idOf(type), idOf(absent),
+      ignoreRequired, ignoreUndeclared, also && this.#id(also.spec.shape(also.schema)),
+      within?.path.filter(({ exclusive }) => exclusive).map(({ arms, own }) => [this.#id(arms), own]),
     ]);
   }
 
@@ -461,8 +474,9 @@ export class Coverage {
         return [[a.low, b.high], [b.low, a.high]].some(([low, high]) => low.at > high.at || (low.at === high.at && (low.open || high.open)));
       }
       case 'string': {
-        const [a, b] = [one, two].map(({ constraints }) => String(constraints.format));
-        return isLonger('minLength', 'maxLength') || (a !== b && [a, b].every(format => distinctFormats.includes(format)));
+        const formatOf = ({ spec }: Located, { constraints }: Shape) => spec.label(constraints.format);
+        const [a, b] = [formatOf(first, one), formatOf(second, two)];
+        return isLonger('minLength', 'maxLength') || ([a, b].every(format => distinctFormats.includes(format)) && a !== b);
       }
       case 'array': {
         const [a, b] = [one, two].map(({ constraints }) => constraints);

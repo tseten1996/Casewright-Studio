@@ -6,7 +6,7 @@ import type { GraphDependent, GraphStore } from './memory-store.js';
 import { type Branch, Coverage, everySibling, someSibling } from './openapi-coverage.js';
 import {
   type Node, type Operation, type Shape, Specification, addTo, allowsTypeIn, comparedPerItem, formats, invalid, isAnnotation, isCount,
-  isImpossible, isNumber, isPrimitive, jsonType, listOf, maxNesting, nodeOf, sizeOf, typesOf,
+  isImpossible, isNumber, isPrimitive, jsonType, listOf, maxBytes, maxNesting, nodeOf, sizeOf, tooLarge, typesOf,
 } from './openapi-spec.js';
 import { type Scenario, validateScenario } from './scenario.js';
 import { checkSecret } from './sensitive.js';
@@ -81,7 +81,7 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
 
   function isPattern(value: unknown) {
     if (typeof value !== 'string') return false;
-    spec.spendOutput(1, value.length);
+    spec.spendWritten(value);
     const classes = (letters: RegExp) => value.split(letters).length - 1;
     spec.spend(unicodeClassCost * classes(/\\p/i) + plainClassCost * classes(/\\[dsw]/i));
     try {
@@ -102,8 +102,12 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   function object({ properties, required, constraints }: Shape): Node {
     const { additionalProperties } = constraints;
     // Each use writes the names again.
-    spec.spendOutput(properties.size + required.size);
-    for (const names of [properties.keys(), required]) for (const name of names) spec.spendOutput(0, name.length);
+    for (const name of properties.keys()) spec.spendWritten(name);
+    for (const name of required) {
+      spec.spendWritten(name);
+      // A required field without a schema is also written as a property below.
+      if (!properties.has(name)) spec.spendWritten(name);
+    }
     // Without the omitted patterns, this keyword would refuse the names they allow.
     const others = constraints.patternProperties === undefined ? additionalProperties : undefined;
     // Assertions exempt a named field from additionalProperties, so repeat it for a required field without a schema.
@@ -150,8 +154,10 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
       const { type, enum: _, nullable, format, ...limits } = constraints;
       if (shape.unions.length || formats.includes(format as string) || Object.keys(limits).some(key => checked.has(key))) omit();
       const values = listOf(constraints.enum);
-      spec.spendOutput(values.length);
-      for (const value of values) if (typeof value === 'string') spec.spendOutput(0, value.length);
+      for (const value of values) {
+        if (typeof value === 'string') spec.spendWritten(value);
+        else spec.spendOutput(1);
+      }
       return values.length && values.every(isPrimitive) ? { enum: values } : omit();
     }
     const alternatives = spec.alternatives(shape);
@@ -218,13 +224,22 @@ function serverAddress(spec: Specification, servers: unknown[]): string | undefi
   const { url, variables = {} } = nodeOf(servers[0]);
   if (typeof url !== 'string') invalid();
   const values = nodeOf(variables);
-  spec.spendText(url.length);
-  const address = url.replace(/\{([^{}]+)\}/g, (match, name: string) => {
-    const text = Object.hasOwn(values, name) ? spec.label(nodeOf(values[name]).default) : match;
-    // A short address can repeat a long value, so count each one before they are joined.
+  const variable = /\{([^{}]+)\}/g;
+  const textOf = (match: string, name: string) => Object.hasOwn(values, name) ? spec.label(nodeOf(values[name]).default) : match;
+  // A short address can repeat a long value, so count the whole result before any of it is written.
+  spec.spendOutput(1, url.length);
+  let bytes = Buffer.byteLength(url);
+  // How many bytes each variable adds, measured once because an address can repeat it.
+  const added = new Map<string, number>();
+  for (const [match, name] of url.matchAll(variable)) {
+    const text = textOf(match, name);
     spec.spendOutput(1, text.length);
-    return text;
-  });
+    if (!added.has(name)) added.set(name, Buffer.byteLength(text) - Buffer.byteLength(match));
+    bytes += added.get(name);
+  }
+  // Like the file itself, an address has a limit.
+  if (bytes > maxBytes) tooLarge();
+  const address = url.replace(variable, textOf);
   // The lookbehind keeps a long run of slashes from taking quadratic time.
   return address.replace(/(?<!\/)\/+$/, '');
 }
@@ -254,7 +269,9 @@ function parametersOf(spec: Specification, { item, operation }: Operation): Map<
 /** Count a scenario before its address and title are written. */
 function spendScenario(spec: Specification, route: string, address = '') {
   // A scenario has a fixed number of fields besides the text.
-  spec.spendOutput(8, address.length + 3 * route.length);
+  spec.spendOutput(8);
+  // The title, the address and two warnings can each repeat the route.
+  for (const text of [address, route, route, route, route]) spec.spendWritten(text);
 }
 
 /** Refuses an address that is unsupported or may hold a credential. Drafts and comparisons both rely on this check. */
@@ -468,21 +485,24 @@ const allowsValue = ({ open, values }: View, value: string) =>
   !open || allowsTypeIn(open, typeOfText(value)) || values.has(value);
 
 // A place in a schema. Each one keeps only its own name, because a path can repeat a long name in very many places.
+// The length is that of the whole path as JSON writes it.
 type Place = { parent?: Place; text: string; depth: number; length: number };
 
-function inside(parent: Place | undefined, text: string): Place {
-  return { parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + text.length };
+function inside(parent: Place | undefined, text: string, length = text.length): Place {
+  return { parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + length };
 }
 
 function field(spec: Specification, parent: Place | undefined, name: string): Place {
   spec.spendText(name.length);
-  return inside(parent, `/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`);
+  const text = name.replaceAll('~', '~0').replaceAll('/', '~1');
+  return inside(parent, `/${text}`, spec.text(text).length);
 }
 
 /** Write a location, which is counted first. */
 function locationOf(spec: Specification, start: string, at?: Place): string {
+  spec.spendWritten(start);
   if (!at) return start;
-  spec.spendOutput(at.depth, start.length + at.length);
+  spec.spendOutput(at.depth, at.length);
   const texts: string[] = [];
   for (let place = at; place; place = place.parent) texts.push(place.text);
   return `${start} ${texts.reverse().join('')}`;
@@ -490,7 +510,8 @@ function locationOf(spec: Specification, start: string, at?: Place): string {
 
 type Contracts = { before: Specification; after: Specification; coverage: Record<'readOnly' | 'writeOnly', Coverage> };
 type Side = { spec: Specification; schema: unknown; view: View };
-type Report = (kind: ContractBreakingChange['kind'], location?: string) => void;
+// The start of a location is a status, a parameter or "body". The report counts and writes the whole location.
+type Report = (kind: ContractBreakingChange['kind'], start?: string, at?: Place) => void;
 
 /** A field that tells variants apart, because they list different values for it. */
 function tagOf({ variants }: View): string | undefined {
@@ -777,12 +798,14 @@ function overlaps({ types: first }: View, { types: second }: View) {
   return [...first].some(type => allowsTypeIn(second, type)) || [...second].some(type => allowsTypeIn(first, type));
 }
 
-function compareTypes(coverage: Coverage, before: Side, after: Side, location: () => string, isTagReported: boolean, report: Report) {
+function compareTypes(
+  coverage: Coverage, before: Side, after: Side, isTagReported: boolean, report: (kind: ContractBreakingChange['kind']) => void,
+) {
   // Without a documented type, a consumer had no guarantee to lose.
   if (!before.view.types?.size) return;
-  if (!overlaps(before.view, after.view)) return report('response-type-changed', location());
-  if (exceeds(before.view, after.view) || refusesOverlap(coverage, before, after, isTagReported)) report('response-type-narrowed', location());
-  if (exceeds(after.view, before.view) || refusesOverlap(coverage, after, before, isTagReported)) report('response-type-widened', location());
+  if (!overlaps(before.view, after.view)) return report('response-type-changed');
+  if (exceeds(before.view, after.view) || refusesOverlap(coverage, before, after, isTagReported)) report('response-type-narrowed');
+  if (exceeds(after.view, before.view) || refusesOverlap(coverage, after, before, isTagReported)) report('response-type-widened');
 }
 
 function responseFor(responses: Node, status: string): unknown {
@@ -815,15 +838,14 @@ function compareResponses(contracts: Contracts, before: Operation, after: Operat
 }
 
 function compareBodies(contracts: Contracts, schemas: [before: unknown, after: unknown], start: string, report: Report) {
-  const location = (at?: Place) => locationOf(contracts.before, start, at);
-  const fieldAt = (at: Place | undefined, name: string) => location(field(contracts.before, at, name));
   compareSchemas(contracts, schemas, 'writeOnly', (before, after, at, isTagReported) => {
-    compareTypes(contracts.coverage.writeOnly, before, after, () => location(at), isTagReported, report);
+    compareTypes(contracts.coverage.writeOnly, before, after, isTagReported, kind => report(kind, start, at));
     const [old, view] = [before.view, after.view];
     if (!view.types?.has('object')) return;
+    const fieldAt = (name: string) => field(contracts.before, at, name);
     for (const name of old.properties.keys()) {
-      if (!view.properties.has(name)) report('response-field-removed', fieldAt(at, name));
-      else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', fieldAt(at, name));
+      if (!view.properties.has(name)) report('response-field-removed', start, fieldAt(name));
+      else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', start, fieldAt(name));
     }
   });
 }
@@ -833,9 +855,7 @@ function compareRequests(contracts: Contracts, before: Operation, after: Operati
   for (const [key, { in: position, name, required }] of parametersOf(contracts.after, after)) {
     // A path value is part of the address, so its name can change.
     if (position === 'path' || required !== true || known.get(key)?.required === true) continue;
-    const [kind, label] = [contracts.after.label(position), contracts.after.label(name)];
-    contracts.before.spendOutput(1, kind.length + label.length);
-    report('request-field-required', `${kind} parameter ${label}`);
+    report('request-field-required', `${contracts.after.label(position)} parameter ${contracts.after.label(name)}`);
   }
 
   const bodyOf = (spec: Specification, { requestBody = {} }: Node) => spec.resolve(requestBody);
@@ -848,8 +868,8 @@ function compareRequests(contracts: Contracts, before: Operation, after: Operati
     if (!schemas.has(type)) continue;
     const start = oldSchemas.size > 1 ? `body ${type}` : 'body';
     compareSchemas(contracts, [oldSchema, schemas.get(type)], 'readOnly', ({ view: old }, { view }, at) => {
-      for (const name of view.required) if (!old.required.has(name)) 
-        report('request-field-required', locationOf(contracts.before, start, field(contracts.before, at, name)));
+      for (const name of view.required) if (!old.required.has(name))
+        report('request-field-required', start, field(contracts.before, at, name));
     });
   }
 }
@@ -865,7 +885,12 @@ async function dependentsOf(spec: Specification, { method, route }: Operation, g
   const found = new Map<string, GraphDependent>();
   for (const { from } of edges) {
     spec.spend(queryCost);
-    for (const dependent of await graph.queryDependents(from)) {
+    // A few entities can depend on each other in very many ways, so count what the query reads as well as what it returns.
+    const dependents = await graph.queryDependents(from, length => {
+      spec.spend(1);
+      spec.spendText(length);
+    });
+    for (const dependent of dependents) {
       spec.spendOutput(1, dependent.key.length);
       const key = JSON.stringify([dependent.kind, dependent.key]);
       if (dependent.confidence === 'verified' || !found.has(key)) found.set(key, dependent);
@@ -890,10 +915,11 @@ function endpointName(spec: Specification, { method, route }: Operation): string
 }
 
 /** Refuse a location that a draft assertion could not contain either. */
-function checkLocation(location: string) {
+function checkLocation(spec: Specification, location: string) {
   // Some checks only recognize a whole name, so check each one without the text around it.
   const [, parameter, pointer = ''] = /^(?:\S+ parameter (.*)|\S+ (?:[^\s/]\S* )?\/(.*))$/s.exec(location) ?? [];
   const names = parameter === undefined ? pointer.split('/').map(name => name.replaceAll('~1', '/').replaceAll('~0', '~')) : [parameter];
+  spec.spendOutput(names.length);
   for (const text of [location, ...names]) checkSecrets(text, ['Specification']);
 }
 
@@ -919,12 +945,13 @@ export async function diffOpenApiContracts(
     const reported = new Set<string>();
     const found: Omit<ContractBreakingChange, 'dependents'>[] = [];
     let endpoint: string | undefined;
-    const report: Report = (kind, location) => {
+    const report: Report = (kind, start, at) => {
+      const location = start === undefined ? undefined : locationOf(contracts.before, start, at);
       // Several variants of a body can have the same change.
       const change = `${kind} ${location}`;
       if (reported.has(change)) return;
       reported.add(change);
-      if (location) checkLocation(location);
+      if (location) checkLocation(contracts.before, location);
       endpoint ??= endpointName(contracts.before, operation);
       // Each change repeats the address when the list is written out.
       contracts.before.spendOutput(1, endpoint.length);
