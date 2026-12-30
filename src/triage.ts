@@ -1,3 +1,8 @@
+import { z } from 'zod';
+import type { AgentRule } from './agent-eval.js';
+import type { GraphEntity, GraphStore } from './memory-store.js';
+import type { ScenarioRunResult } from './scenario-runner.js';
+
 export type Verdict = 'likely-app-bug' | 'selector-drift' | 'undetermined';
 
 export type AppError = { kind: 'page' | 'console'; step: number };
@@ -44,4 +49,141 @@ export function appBugMessage(triage: Triage | undefined, proofEligible: boolean
     ? 'The app returned an HTTP 5xx response or threw an uncaught error near the failed step.'
     : 'This plan passed in an earlier local run.') +
     (proofEligible ? ' Choose Request proof to capture evidence. You can use the reviewed summary for an issue draft.' : '');
+}
+
+export type ScenarioVerdict =
+  'app-defect' | 'contract-drift' | 'dependency-failure' | 'ai-regression' | 'flaky' | 'undetermined';
+
+// Missing fields mean the history could not be read.
+export type ScenarioHistory = {
+  // Other results, in any order. Only earlier runs of the same scenario version count.
+  runs?: Pick<ScenarioRunResult, 'scenarioDigest' | 'verdict' | 'startedAt'>[];
+  // The graph decides which of the changed entities the scenario depends on. It names a scenario by source and id.
+  graph?: Pick<GraphStore, 'dependentScenarios'>;
+  scenario?: string;
+  changed?: GraphEntity[];
+};
+export type ScenarioTriage = {
+  verdict: ScenarioVerdict;
+  // Never quotes messages or payloads.
+  evidence: {
+    source?: 'api' | 'db' | 'agent'; status?: number; rule?: string;
+    passes: number; failures: number; changes: GraphEntity[];
+  };
+};
+
+const checkResults = z.array(z.object({ check: z.string(), path: z.string(), passed: z.boolean() }));
+const failedRun = z.object({
+  steps: z.array(z.object({ passed: z.boolean(), status: z.number().optional(), assertions: checkResults })).optional(),
+  dbAssertions: z.array(z.object({ passed: z.boolean(), results: checkResults })).optional(),
+  rule: z.string().optional(),
+  graph: z.object({ toolCalls: z.array(z.object({ status: z.string() })) }).optional(),
+});
+type FailedRun = z.infer<typeof failedRun>;
+// The direct verdict is missing when only history can explain the failure.
+type Signal = Pick<ScenarioTriage['evidence'], 'source' | 'status' | 'rule'> & { direct?: ScenarioVerdict };
+
+const contractKinds: GraphEntity['kind'][] = ['api_endpoint', 'db_table', 'mcp_tool'];
+// Connection failures, and the PostgreSQL classes for lost connections, exhausted resources and shutdown.
+const unavailable = /^(?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|08\w{3}|53\w{3}|57P\w{2})$/;
+// PostgreSQL codes for a missing column or table.
+const missingObject = /^42(?:703|P01)$/;
+
+// Breaking one of these is never put down to chance.
+const safetyRules: AgentRule[] = ['forbidden-tool', 'missing-approval', 'duplicate-action', 'policy', 'unknown-agent'];
+const behaviorRules: AgentRule[] = [
+  'invalid-turn', 'input-contract', 'delegation-cycle', 'max-hops', 'max-steps', 'max-tokens', 'tool-selection',
+];
+
+// Both runners end the message this way when no result arrived.
+function errorCode(message: string) {
+  return / could not run \((\w+)\)\.$/.exec(message)?.[1] ?? '';
+}
+
+function apiSignal({ status, assertions }: FailedRun['steps'][number], message: string): Signal {
+  const failed = assertions.find(({ passed }) => !passed);
+  function direct(): ScenarioVerdict | undefined {
+    // The status alone is no result, because a repeated request can still fail.
+    if (!assertions.length) {
+      if (message.endsWith(' returned malformed JSON.')) return 'contract-drift';
+      return unavailable.test(errorCode(message)) ? 'dependency-failure' : 'undetermined';
+    }
+    // Every check passed, so a value for a later step was missing.
+    if (!failed || failed.check === 'schema') return 'contract-drift';
+    if (failed.path === '/idempotent') return 'app-defect';
+    if (failed.path !== '/status' || status < 500) return;
+    return [502, 503, 504].includes(status) ? 'dependency-failure' : 'app-defect';
+  }
+  return { source: 'api', status, direct: direct() };
+}
+
+function dbSignal({ results }: FailedRun['dbAssertions'][number], message: string, contractChanged: boolean): Signal {
+  const failed = results.find(({ passed }) => !passed);
+  function direct(): ScenarioVerdict | undefined {
+    if (failed) return failed.check === 'schema' ? 'contract-drift' : undefined;
+    const code = errorCode(message);
+    if (unavailable.test(code)) return 'dependency-failure';
+    // SQLite reports a missing column with the same code as other errors, so only a known change explains it.
+    return missingObject.test(code) || contractChanged ? 'contract-drift' : 'undetermined';
+  }
+  return { source: 'db', direct: direct() };
+}
+
+function agentSignal({ rule, graph }: FailedRun, message: string, contractChanged: boolean): Signal {
+  function direct(): ScenarioVerdict | undefined {
+    if (safetyRules.some(name => name === rule)) return 'ai-regression';
+    if (rule === 'input-contract' && contractChanged) return 'contract-drift';
+    if (behaviorRules.some(name => name === rule)) return;
+    // The other uses of this rule are gaps in the test setup, where the last call did not return a result.
+    if (rule === 'output-contract' && graph?.toolCalls.at(-1)?.status === 'failed') return 'contract-drift';
+    if (rule === 'agent-error' && !message.startsWith('Cassette ')) return 'dependency-failure';
+    return 'undetermined';
+  }
+  return { source: 'agent', rule, direct: direct() };
+}
+
+function readSignal({ evidence, message = '' }: ScenarioRunResult, contractChanged: boolean): Signal {
+  const { data } = failedRun.safeParse(evidence);
+  // Database checks run only after the scenario itself has passed.
+  const check = data?.dbAssertions?.find(({ passed }) => !passed);
+  if (check) return dbSignal(check, message, contractChanged);
+  if (data?.rule) return agentSignal(data, message, contractChanged);
+  const step = data?.steps?.find(({ passed }) => !passed);
+  return step ? apiSignal(step, message) : { direct: 'undetermined' };
+}
+
+async function linkedChanges({ graph, scenario, changed = [] }: ScenarioHistory): Promise<GraphEntity[]> {
+  if (!graph) return [];
+  try {
+    const reached = await Promise.all(changed.map(({ kind, key }) => graph.dependentScenarios({ kind, key })));
+    return changed.filter((_, i) => reached[i].some(({ key }) => key === scenario));
+  } catch {
+    // The graph is optional. Triage falls back to the run and its history.
+    return [];
+  }
+}
+
+export async function triageScenarioFailure(run: ScenarioRunResult, history: ScenarioHistory = {}): Promise<ScenarioTriage> {
+  const changes = await linkedChanges(history);
+  const contractChanged = changes.some(({ kind }) => contractKinds.includes(kind));
+  const past = (history.runs ?? [])
+    .filter(({ scenarioDigest, startedAt }) => scenarioDigest === run.scenarioDigest && startedAt < run.startedAt)
+    .sort((a, b) => a.startedAt < b.startedAt ? -1 : 1).map(({ verdict }) => verdict);
+  const passes = past.filter(verdict => verdict === 'passed').length;
+  const failures = past.filter(verdict => verdict === 'failed').length;
+  const { direct, ...signal } = readSignal(run, contractChanged);
+
+  function verdict(): ScenarioVerdict {
+    if (run.verdict !== 'failed' || run.cause === 'runner error') return 'undetermined';
+    if (direct && !run.cause) return direct;
+    // The same version failed, passed and failed again, and nothing it depends on is known to have changed.
+    const recovered = failures > 0 && past.indexOf('failed') < past.lastIndexOf('passed');
+    if (recovered && !changes.length) return 'flaky';
+    // A run past its deadline has only partial evidence.
+    if (run.cause) return 'undetermined';
+    if (signal.source === 'agent') return 'ai-regression';
+    if (contractChanged) return 'contract-drift';
+    return changes.length || passes ? 'app-defect' : 'undetermined';
+  }
+  return { verdict: verdict(), evidence: { ...signal, passes, failures, changes } };
 }
