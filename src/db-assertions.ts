@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
@@ -113,6 +112,9 @@ export function sqliteReadOnlyAdapter(file: string): DbAdapter {
       const code = withoutIdentifiers(sql);
       if (/[:@$]|\?\d/.test(code) || code.split('?').length - 1 !== params.length)
         throw new Error('Use one "?" for each parameter.');
+      // Load SQLite only for a query. Node 22 prints a warning when it loads, which would end up in the output of
+      // commands that never use it, such as the CI gate.
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
       const db = new DatabaseSync(file, { readOnly: true });
       try {
         db.exec('PRAGMA busy_timeout = 2000');
