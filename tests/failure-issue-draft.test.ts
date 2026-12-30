@@ -238,6 +238,33 @@ test('an edit cannot add a named credential to a delivery or a Proof Pack', asyn
   }
 });
 
+test('a URL password or session ID never reaches a draft, a delivery or a Proof Pack', async () => {
+  const draft = await ordersDraft();
+  for (const line of [
+    'Failed at https://qa:plainw@shop.example/orders', String.raw`{"url":"https:\/\/qa:plainw@shop.example"}`,
+    '/login?next=https%3A%2F%2Fqa%3Aplainw%40shop.example',
+    'GET /orders?session_id=plainw', 'GET /orders?page=2&session_id=plainw&sort=up', 'GET /orders?page=2&amp;session=plainw',
+    'GET /orders?user%5Bsession_id%5D=plainw', 'GET /orders;jsessionid=plainw', 'X-Session-Id: plainw',
+  ]) {
+    const run = await runOf(orders, { ...serverError, message: line });
+    assert.doesNotMatch((await draftFailureIssue({ scenario: orders, commit, run })).body, /plainw/, line);
+
+    const edited = { ...draft, body: `${draft.body}\n${line}` };
+    const { adapter, review } = delivery();
+    const refused = /may contain secrets or redacted data/;
+    assert.throws(() => review(edited, destination), refused, line);
+    assert.equal(adapter.sent.length, 0);
+    assert.throws(() => approvedFailureIssue(edited, failureIssueDigest(edited)), refused, line);
+  }
+});
+
+test('an ordinary URL and prose stay in the draft and can be delivered', async () => {
+  const message = 'Reset: failed at http://127.0.0.1:4000/@team/orders?page=2&sort=up (100%).';
+  const draft = await draftFailureIssue({ scenario: orders, commit, run: await runOf(orders, { ...serverError, message }) });
+  assert.ok(draft.body.includes(message));
+  assert.ok(delivery().review(draft, destination).confirmation);
+});
+
 test('a step named after a credential does not block delivery', async () => {
   const run = { ...await runOf(orders, serverError), message: 'Failed.', evidence: { steps: [
     { name: 'Create token', method: 'GET', path: '/orders', status: 500, passed: false, assertions: [statusCheck] },

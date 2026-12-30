@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { type ScenarioAssertion, validateAssertions } from './assertions.js';
+import { urlCredentials } from './blueprint.js';
 import { deliver, deliveryText, type Integration, integrationErrors } from './integrations.js';
 import { scenarioDigest, type Scenario, validateScenario } from './scenario.js';
 import { replaceValues, type ScenarioRunResult, typedValues } from './scenario-runner.js';
@@ -53,12 +54,20 @@ type Evidence = z.infer<typeof evidenceSchema>;
 type Clean = (text: string, max?: number) => string;
 
 // The shared checks miss a quoted name and skip weak values, because plans and traces may use such words.
-// An issue does not need them. In plain text, names such as "Reset" are usually prose, so check only quoted ones strictly.
+// An issue does not need them. Before a colon, names such as "Reset" are usually prose, so check only the others strictly.
 function namesCredential(text: string) {
   const quoted = text.matchAll(/["'`”’]([^"'`“”‘’\\\n]{1,100})\\*["'`”’]\s*[:=]\s*(?!null\b|\\*["']\[REDACTED\]\\*["'])(?=\S)/g);
-  const plain = text.matchAll(/(?<![\w.-])([\w.-]+)\s*[:=]\s*(?=\S)/g);
+  // Includes query parameters, such as "session_id=x" and "user[session_id]=x".
+  const plain = text.matchAll(/(?<![\w.-])([\w.-]+)\]?(=|\s*[:=])\s*(?=\S)/g);
   return [...quoted].some(([, name]) => sensitiveSegment(name.trim())) ||
-    [...plain].some(([, name]) => sensitive(name, '') || /^(?:(?:set-)?cookie|(?:proxy-)?authorization)$/i.test(name));
+    [...plain].some(([, name, separator]) => sensitive(name, '') || /(?:cookie|authorization|sess(?:ion)?[-_]?id)$/i.test(name) ||
+      (separator === '=' && sensitiveSegment(name)));
+}
+
+function holdsCredential(text: string) {
+  // URLs in logs can have escaped slashes or percent encoding.
+  const decoded = text.replaceAll('\\/', '/').replace(/%([2-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+  return [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
 function cleaner(secrets: string[], typed: string[]): Clean {
@@ -68,7 +77,7 @@ function cleaner(secrets: string[], typed: string[]): Clean {
   return (input, max = 160) => {
     const report = emptyReport();
     const text = scrubText(replaceValues(visible(input), knownSecrets, knownTyped, report) as string, report);
-    if (sensitiveWorkflowValue(text) || namesCredential(text)) return marker;
+    if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
   };
@@ -205,7 +214,7 @@ export function failureIssueDigest(draft: unknown): string {
 // Refuses text that may hold a secret or a redaction.
 function issueText({ title, body }: FailureIssueDraft) {
   const text = deliveryText([block('text', [title]), '', body].join('\n'));
-  if (namesCredential(text)) throw Object.assign(new Error(integrationErrors.summarySecret), { status: 400 });
+  if (holdsCredential(text)) throw Object.assign(new Error(integrationErrors.summarySecret), { status: 400 });
   return text;
 }
 
