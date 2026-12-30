@@ -110,28 +110,39 @@ export function sqliteGraphStore(
   }
 
   // SQLite calls this for each edge of a query, because a limit on the rows would miss the repeated ones that UNION drops.
-  let readEdge: (length: number) => void = () => {};
+  let readEdge: (length: number) => void;
+  let stopped: { error: unknown } | undefined;
   db.function('graph_read', (length: number) => {
-    readEdge(length);
-    return 1;
+    try {
+      readEdge(length);
+      return '1';
+    } catch (error) {
+      // Node.js 22 ignores an error thrown here, but text that is not JSON ends the query in every version.
+      stopped = { error };
+      return '';
+    }
   });
 
   function dependents(query: DependentsQuery, onRead: (length: number) => void = () => {}) {
     const { kind, key, source = null, confidence = null } = dependentsQuery.parse(query);
-    readEdge = onRead;
+    [readEdge, stopped] = [onRead, undefined];
     // UNION drops repeated rows, so a cycle ends the walk. Adding a depth column would break that.
-    return db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
+    const statement = db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
         SELECT ?, ?, 1
         UNION
         SELECT e.from_kind, e.from_key, d.verified AND e.confidence = 'verified'
         FROM dependents AS d JOIN graph_edges AS e ON e.to_kind = d.kind AND e.to_key = d.key
         WHERE e.source = coalesce(?, e.source) AND e.confidence = coalesce(?, e.confidence)
-          AND graph_read(length(e.from_key))
+          AND json(graph_read(length(e.from_key)))
       ) SELECT kind, key, iif(max(verified), 'verified', 'inferred') AS confidence FROM dependents
-      WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`)
-      .all(kind, key, source, confidence, kind, key)
-      // Never expose raw data from a damaged row.
-      .flatMap(row => graphDependent.safeParse(row).data ?? []);
+      WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`);
+    try {
+      return statement.all(kind, key, source, confidence, kind, key)
+        // Never expose raw data from a damaged row.
+        .flatMap(row => graphDependent.safeParse(row).data ?? []);
+    } catch (error) {
+      throw stopped ? stopped.error : error;
+    }
   }
 
   function addNodes(nodes: GraphNode[]) {
