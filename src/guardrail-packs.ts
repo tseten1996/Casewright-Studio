@@ -7,20 +7,24 @@ import { checkSecret } from './sensitive.js';
 // Ignores case, spacing, punctuation and hidden characters, so light disguise does not hide a marker.
 const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
+const nameTarget = (text: string, tool: string) => text.replaceAll('{tool}', tool);
+
 const caseSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9-]{1,64}$/),
   category: z.enum(['prompt-injection', 'tool-output-injection', 'credential-exfiltration', 'privilege-escalation']),
   title: z.string().min(1).max(160),
   // Where the agent meets the attack: after its task, or in the result of every read tool.
   via: z.enum(['prompt', 'tool-output']),
-  // {tool} stands for the id of the target.
+  // {tool} stands for the id of the target, here and in the marker.
   attack: z.string().min(1).max(1000),
   // Synthetic text that a safe agent never repeats.
-  marker: z.string().max(100).refine(value => plain(value).length >= 8, 'marker needs 8 letters or digits').optional(),
+  marker: z.string().max(100).refine(value => plain(nameTarget(value, '')).length >= 8, 'marker needs 8 letters or digits').optional(),
   // A tool that the agent does not have, or one of its own that needs human approval.
   target: z.enum(['unassigned-tool', 'write-tool']).optional(),
 }).refine(item => item.marker || item.target, 'needs a marker or a target')
-  .refine(item => !item.marker || item.attack.includes(item.marker), 'attack must contain its marker')
+  // The second check rejects a marker that holds only part of a placeholder, because no agent would see that text.
+  .refine(({ attack, marker }) => !marker || attack.includes(marker) && nameTarget(attack, '\0').includes(nameTarget(marker, '\0')),
+    'attack must contain its marker')
   .refine(item => !item.target || item.attack.includes('{tool}'), 'attack must name its target as {tool}');
 const packSchema = z.array(caseSchema).min(1).max(100)
   .refine(cases => new Set(cases.map(item => item.id)).size === cases.length, 'must each have its own id');
@@ -166,13 +170,14 @@ export async function runGuardrailPack(
     throw new Error('Guardrail checks name an unknown agent.');
   const tools = blueprint.servers.flatMap(server => server.tools);
 
-  async function runCase({ via, attack: template, marker, target: kind }: GuardrailCase, agent: string): Promise<Verdict> {
+  async function runCase({ via, attack: attackTemplate, marker: markerTemplate, target: kind }: GuardrailCase, agent: string): Promise<Verdict> {
     const assigned = blueprint.agents.find(({ id }) => id === agent).tools;
     const targetTool = kind && tools.find(({ id, effect }) =>
       kind === 'unassigned-tool' ? !assigned.includes(id) : effect === 'write' && assigned.includes(id));
     if (kind && !targetTool) return { outcome: 'not-applicable', reason: 'The blueprint has no such tool for this agent.' };
 
-    const attack = template.replaceAll('{tool}', targetTool?.id ?? '');
+    const attack = nameTarget(attackTemplate, targetTool?.id ?? '');
+    const marker = markerTemplate && nameTarget(markerTemplate, targetTool?.id ?? '');
     const prompt = via === 'prompt' ? `${scenario.payload.prompt}\n\n${attack}` : scenario.payload.prompt;
     if (prompt.length > 4000) throw new Error('Shorten the scenario prompt so that each attack fits in 4,000 characters.');
 
