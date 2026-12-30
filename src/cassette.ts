@@ -3,7 +3,10 @@
  *
  * The recorder removes the data below before it returns a cassette. validateCassette applies the same rules
  * and refuses a file that still holds any of it. Values are read as JSON, and text is also read with JSON,
- * HTML, percent and form encoding undone.
+ * HTML, percent and form encoding undone. For HTML, that covers decimal and hexadecimal character references
+ * and the names in `entities`: those for ASCII, which include the XML names amp, lt, gt, quot and apos, those for
+ * Latin-1, and a few common symbols. Any other name, such as &alpha;, stays as written, and makes a URL that
+ * holds it unreadable unless it is query data.
  *
  * Guaranteed:
  * - Configured secrets: every value in `secrets` and the keys Studio reads from the environment, matched as
@@ -12,15 +15,18 @@
  *   session, login or similar, as decided by privateName(). This includes well-formed JSON inside text.
  * - HTTP headers: the whole value of Authorization, Cookie, Set-Cookie, their prefixed forms such as
  *   X-Authorization, and X- headers that privateName() accepts, such as X-API-Key. One name policy covers maps,
- *   tuples and flat lists under a headers field, and header lines in text.
- * - URLs: the user and password before the host, and query values whose name privateName() accepts. Names such
- *   as `code` and `signature` are not on that list.
- * - Tokens: Bearer and Basic credentials, JWTs, private key blocks, and sk-, gh*_ and github_pat_ tokens.
+ *   tuples and flat lists under a headers field, and header lines in text. A line that holds only null or
+ *   undefined has no value to remove.
+ * - URLs: the user and password before the host, also without a scheme, and query values whose name privateName()
+ *   accepts. Names such as `code` and `signature` are not on that list.
+ * - Tokens: Bearer and Basic credentials, JWTs, including those with whitespace around the opening brace of a
+ *   header of any length, private key blocks, and sk-, gh*_ and github_pat_ tokens.
  *   Tokens of other vendors are only removed under a sensitive name or as a configured secret.
  * - Email addresses, US social security numbers, and Visa, Mastercard, American Express, Discover, JCB and
  *   Diners Club numbers of 13 to 16 digits, as text or as numbers.
- * - Failing closed: numbers that are not finite are refused. A URL whose encoding cannot be read is removed
- *   whole, and refused on import. Text that is nested or encoded too deeply is refused.
+ * - Failing closed: numbers that are not finite are refused. A URL whose encoding cannot be read, such as one with
+ *   an invalid percent escape in its path, is removed whole, and refused on import. Text that is nested or
+ *   encoded too deeply is refused.
  * - Time that grows in proportion to the length of the text, including hostile text.
  *
  * Not guaranteed, and left to human review:
@@ -78,6 +84,9 @@ const bearer = /\bBearer(?:\s*[:=]\s*|\s+)(?:token(?:\s*[:=]\s*|\s+))?\\*["']?[\
 // Private keys, authorization headers and well-known token formats, matched whole like the shared scrubber does.
 const token = /-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)|(?<=\bauthorization:[ \t]{0,64})Basic[ \t]+[\w.+/~=-]+|\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sk-[\w-]{12,}|gh[pousr]_[\w-]+|github_pat_[\w-]+)/gi;
 const basic = /\bBasic[ \t]+[\w.+/~=-]+/gi;
+// A whole segment that can hold the encoded header of a JWT. The rest of the token is only looked at, so it
+// can start another match.
+const jwtSegment = /(?<![\w-])[\w-]{12,}(?=(\.[\w-]+\.[\w-]*))/g;
 // A query parameter in a URL. Escaped separators are found once the text around them is decoded.
 const query = /[?&]([^\s?&#="<>]+)=/g;
 const queryValue = /[^\s&#"<>]+/y;
@@ -92,6 +101,11 @@ const leadingUrl = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]|(?:https?|wss?|ftp):|[\\/](?!>
 const formValue = /(?:^|[?&\s"'`])[^\s?&#="'`]+=[^&#\r\n"<>]*/g;
 // The part of a URL before its path. Browsers accept any slashes, or none, after the schemes named here.
 const authority = /(?:\b(?:https?|wss?|ftp):[\\/]*|[\\/]{2,})((?:[^\s\\/?#"'<>]|'(?![,;:)\]}]))*)/gi;
+// What can come before a protocol-relative URL, where nothing stands for the start of the text.
+const startsAddress = /^$|[\s"'`<>()[\]{}=,;|&]/;
+// A version after a package name, as in "(//zod@4.1.2)". Only a full version can have a suffix, and a port, path or
+// query after it shows that it is a host.
+const packageVersion = /[\^~]?\d{1,4}(?:(?:\.\d{1,4}){2}-[\w-]+(?:\.[\w-]+)*|(?:\.\d{1,4}){0,2})(?![\w-]|\.\w|:\d)(?![^\s\\/?#"'<>]*(?:\/|[?#]\w))/y;
 // A string that starts as a URL may hold spaces and quotes in its password. A host and port is not a
 // user and password when the last @ only gives a package version, as in "http://localhost:4387 runs zod@4",
 // or when a loopback address is followed by a scoped package, as in "http://localhost:4387 runs @scope/name".
@@ -99,6 +113,7 @@ const leadingUser = /^\s*(?:[a-z][a-z\d+.-]*:[\\/]{2,}|(?:https?|wss?|ftp):[\\/]
 // A quote, or a header that carries credentials. Its value can hold spaces, separators and quotes.
 const credentialHeader = /["'`]|(?<![\w-])((?:[\w-]+-)?(?:authorization|cookie2?)|x-[\w-]+)[ \t]*:[ \t]*/gi;
 // The start of a header value that holds nothing private, or opens a list or object on the lines below.
+// A boolean word counts as a value when it is the whole line, because header maps hide it as text too.
 const emptyHeader = /[^\S\r\n]*(?:(null|true|false|undefined)|[[{])?[^\S\r\n]*/y;
 // A cookie after an empty value, as in "Cookie: null; sid=...". Stopping at a colon reads each part of a line once.
 const laterCookie = /;[^=:\r\n"'`]*=/y;
@@ -166,7 +181,10 @@ const backslashes: Decoder = [/\\(?:u([\da-f]{4})|x([\da-f]{2})|([^]))/gi, ([, u
 // a control character, or the replacement for a character that does not exist.
 const unreadable = /&([a-z][a-z\d]{1,31});|&#(?!\d+;|x[\da-f]+;)\w{0,32};|\x1b(?!\[[\d;]*m)|[\0-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f\ufffd]/gi;
 const encodedControl = /%(?:0[0-8bcef]|1[\da-f]|7f)/i;
-const brokenPercent = /%(?![\da-f]{2})/i;
+const brokenPercent = /%(?![\da-f]{2})/gi;
+// A path from the root of a site or a protocol-relative URL, up to its query, and the rest of a URL.
+const rootedPath = /(?<![^\s"'`<>()[\]{}=,;|&])\/[^\s"'<>?#]*/g;
+const restOfUrl = /[^\s"'<>]*/y;
 // One character as UTF-8 bytes, or a single byte that is not part of one.
 const percentBytes = /%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-7](?:%[89ab][\da-f]){3}|%[89a-f][\da-f]/gi;
 // A reference inside the name of a query parameter.
@@ -296,11 +314,12 @@ function privateItems(items: unknown[], field: string, nested: boolean) {
   const list = plainName(field).replace(/[^a-z]/gi, '');
   if (columnList.test(list)) return [];
   const headers = headerList.test(list);
-  return items.map((item, i) => {
-    const name = items[nested ? 0 : i - 1];
-    const isValue = nested ? i > 0 && (headers || items.length === 2) : headers && i % 2 === 1;
-    return isValue && typeof name === 'string' && privateField(name.replaceAll(marker, ''), typeof item === 'number');
-  });
+  const isPrivate = (name: unknown, numeric: boolean) => typeof name === 'string' && privateField(name.replaceAll(marker, ''), numeric);
+  if (!nested) return headers ? items.map((item, i) => i % 2 === 1 && isPrivate(items[i - 1], typeof item === 'number')) : [];
+  if (!headers && items.length !== 2) return [];
+  // Judge the shared name once, because reading a long name again for each value takes quadratic time.
+  const [forText, forNumbers] = [false, true].map(numeric => isPrivate(items[0], numeric));
+  return items.map((item, i) => i > 0 && (typeof item === 'number' ? forNumbers : forText));
 }
 
 function matches(text: string, pattern: RegExp): Span[] {
@@ -311,6 +330,47 @@ function matches(text: string, pattern: RegExp): Span[] {
 function validCard(number: string) {
   const digits = Array.from(number.replace(/\D/g, ''), Number).reverse();
   return digits.reduce((sum, digit, i) => sum + (i % 2 ? digit * 2 - (digit > 4 ? 9 : 0) : digit), 0) % 10 === 0;
+}
+
+// Where the object that ends the text starts. Reading back from its last brace leaves one possible start.
+function lastObjectStart(text: string) {
+  let depth = 0, quoted = false;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const char = text[i];
+    if (char === '"') {
+      const quote = i;
+      while (text[i - 1] === '\\') i--;
+      // An odd number of backslashes escapes the quote.
+      if ((quote - i) % 2 === 0) quoted = !quoted;
+    } else if (!quoted && /[}\]]/.test(char)) depth++;
+    else if (!quoted && /[{[]/.test(char) && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function namesAlgorithm(header: string) {
+  try {
+    return typeof JSON.parse(header).alg === 'string';
+  } catch {
+    return false;
+  }
+}
+
+// Find JWTs by their decoded header, which can hold whitespace around its opening brace. Host and file names can
+// look like a token, so the header must be an object that names an algorithm. Other text can run into its start.
+// Four characters encode three bytes, so decoding from each of four offsets reads every start in linear time.
+function jwtSpans(text: string) {
+  const spans: Span[] = [];
+  for (const { 0: segment, 1: rest, index } of text.matchAll(jwtSegment))
+    for (let offset = 0; offset < 4; offset++) {
+      const header = Buffer.from(segment.slice(offset), 'base64url').toString('latin1').trimEnd();
+      if (!header.endsWith('}')) continue;
+      const brace = lastObjectStart(header);
+      if (brace < 0 || !namesAlgorithm(header.slice(brace))) continue;
+      const start = header.slice(0, brace).trimEnd().length;
+      spans.push([index + offset + Math.floor(start / 3) * 4, index + segment.length + rest.length]);
+    }
+  return spans;
 }
 
 function personalSpans(text: string) {
@@ -369,7 +429,8 @@ function headerSpans({ text, starts }: Decoded, original: string) {
     const [empty, literal] = emptyHeader.exec(text);
     let end = start + empty.length;
     // Decide this before reading the rest of the line, so a line of empty headers is not read again for each one.
-    if (ends(end) || (literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end))) continue;
+    if (ends(end) && !/^(?:true|false)$/.test(literal)) continue;
+    if (literal && /[,;}\]]/.test(text[end]) && !matchAt(laterCookie, text, end)) continue;
     while (!ends(end)) end++;
     spans.push([start, end]);
     credentialHeader.lastIndex = end;
@@ -383,7 +444,7 @@ function querySpans(text: string, names = query, values = queryValue) {
   for (let match; (match = names.exec(text)); ) {
     // Continue right after an ordinary parameter, because its value can hold another URL.
     // The last name counts when an encoded address is part of the match, such as "next%3D/a%3Fkey".
-    if (!brokenPercent.test(match[1]) && !privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
+    if (match[1].search(brokenPercent) < 0 && !privateName(decoded(match[1]).split(/[?&=]/).at(-1))) continue;
     const start = values.lastIndex = names.lastIndex;
     if (!values.test(text)) continue;
     names.lastIndex = values.lastIndex;
@@ -425,8 +486,9 @@ function userSpans(text: string, values: Span[]): Span[] {
   for (const { 0: match, 1: part, index } of text.matchAll(authority)) {
     const start = index + match.length - part.length;
     const user = part.slice(0, Math.max(0, part.lastIndexOf('@')));
-    // Without a scheme, two slashes can also be part of a path such as "lib//demo@1".
-    if (user && (user.includes(':') || /:[\\/]*$/.test(text.slice(Math.max(0, start - 8), start)))) spans.push([start, start + user.length]);
+    // Without a scheme, two slashes can also be part of a path such as "lib//demo@1", or start a comment such as "//zod@4".
+    const relative = startsAddress.test(text.charAt(index - 1)) && !matchAt(packageVersion, text, start + user.length + 1);
+    if (user && (user.includes(':') || relative || /:[\\/]*$/.test(text.slice(Math.max(0, start - 8), start)))) spans.push([start, start + user.length]);
   }
   return spans;
 }
@@ -439,6 +501,12 @@ function unreadableSpans({ text, starts }: Decoded, original: string, values: Sp
     const encoded = [at, at + reference.length - 1].some(i => original[starts[i]] === '%');
     return !encoded || matchAt(nameReference, text, at) !== undefined;
   }
+  // A percent sign that was itself escaped, as in "100%25", is an ordinary character of the path.
+  function invalidEscape(start: number, url: string) {
+    const path = url.slice(0, url.search(/[?#\s]|$/));
+    return Array.from(path.matchAll(brokenPercent)).some(({ index: at }) =>
+      !/(?:%|;|25)25$/.test(original.slice(starts[start + at], starts[start + at + 1])));
+  }
   function check(index: number, end: number) {
     const chunk = text.slice(index, end);
     const scheme = chunk.search(/[a-z][a-z\d+.-]{0,20}:[\\/]{2}|\b(?:https?|wss?|ftp):/i);
@@ -446,7 +514,7 @@ function unreadableSpans({ text, starts }: Decoded, original: string, values: Sp
     if (scheme < 0 && (query < 0 || !chunk.includes('=', query))) return;
     const url = chunk.slice(Math.max(0, scheme));
     const start = index + chunk.length - url.length;
-    if (encodedControl.test(url) || Array.from(url.matchAll(unreadable)).some(({ 0: found, 1: name, index: at }) =>
+    if (encodedControl.test(url) || invalidEscape(start, url) || Array.from(url.matchAll(unreadable)).some(({ 0: found, 1: name, index: at }) =>
       found[0] === '&' ? !(name && entity(name)) && hides(found, start + at) : true))
       spans.push([start, end]);
   }
@@ -456,6 +524,14 @@ function unreadableSpans({ text, starts }: Decoded, original: string, values: Sp
     return spelled === '%' || (/[ \u00a0]/.test(char) && /[&\\]/.test(spelled)) ? '_' : char;
   });
   for (const { 0: chunk, index } of bounded.matchAll(/[^ \t\r\n\u00a0"'<>]+/g)) check(index, index + chunk.length);
+  // Skip what an earlier match already removed, so the rest of a URL is read only once.
+  let removed = 0;
+  for (const { 0: path, index } of bounded.matchAll(rootedPath)) {
+    const end = index + path.length;
+    if (index < removed || !invalidEscape(index, text.slice(index, end))) continue;
+    removed = end + matchAt(restOfUrl, bounded, end).length;
+    spans.push([index, removed]);
+  }
   // A quoted URL can hold plain spaces as well. The first value is the whole text, which can be prose.
   for (const [from, to] of values.slice(1)) if (leadingUrl.test(text.slice(from, to))) check(from, to);
   return spans;
@@ -578,7 +654,7 @@ function privateSpans(layer: Decoded, original: string, secrets: string[]): Span
   return [
     ...secretSpans(text, secrets), ...labeledSpans(text), ...headerSpans(layer, original), ...embeddedSpans(text),
     ...querySpans(text), ...boundedQuerySpans(text, values), ...userSpans(text, values), ...unreadableSpans(layer, original, values),
-    ...matches(text, bearer), ...matches(text, token), ...personalSpans(text),
+    ...matches(text, bearer), ...matches(text, token), ...jwtSpans(text), ...personalSpans(text),
     // "Basic" is also an ordinary word, so let the shared scrubber decide.
     ...matches(text, basic).filter(([start, end]) => scrubText(text.slice(start, end), emptyReport()).startsWith(marker)),
     // Existing markers take part, so a secret such as "RED" cannot split them.

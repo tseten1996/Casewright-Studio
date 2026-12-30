@@ -41,6 +41,33 @@ Pass the digest from the stored human approval as `approvedDigest`. Never comput
 
 `browserRunner` runs `/demo` plans in the healthy demo and other plans on the configured local application. It refuses screenshot steps, which need a reviewed baseline, and data rows in the demo. Each demo runs in a separate process group, which is killed on cancellation or at the deadline. A trace still being saved at that point is discarded, for demo and local runs alike.
 
+### Database checks
+
+Pass `postDbAssertions` to `runScenario` to check the database after a scenario passes, such as whether a request created exactly one row. `src/db-assertions.ts` runs the checks. They are skipped when the scenario fails or is stopped. A failed check fails the run and keeps the evidence of the scenario.
+
+```json
+[{
+  "name": "One order for the desk",
+  "sql": "SELECT id, status FROM orders WHERE item = ?",
+  "params": ["desk"],
+  "assertions": [
+    { "check": "equals", "path": "/count", "value": 1 },
+    { "check": "equals", "path": "/rows/0/status", "value": "new" }
+  ]
+}]
+```
+
+The [assertions](#assertions) read `count` and `rows`. To check references, select the rows whose parent is missing and expect a `count` of 0. A query that returns more than 1,000 rows fails.
+
+- **Approval:** the scenario digest does not cover these checks. Pass them as `specs`, with an `approvedDigest` from a second stored human approval of `dbAssertionsDigest(specs)`. A missing or different digest stops the run before the scenario starts.
+- **Statements:** each check is one `SELECT`, which may start with `WITH`. Write statements are refused before any query runs, and so are semicolons, comments, text literals, backslashes, square brackets and backticks. Put values in `params`, as text, numbers or null. Quote a column that is named after a keyword, such as `"update"`.
+- **SQLite:** `sqliteReadOnlyAdapter(file)` opens the file read-only and takes one `?` for each parameter. SQLite can still create `-wal` and `-shm` files beside a database in WAL mode. A query cannot be interrupted once it starts, not even by the deadline, so keep it short. No further query starts after the deadline.
+- **PostgreSQL:** `postgresReadOnlyAdapter(connect)` takes a function that returns a connected `Client` from the `pg` package, version 8.12 or later. Studio does not include `pg`. Parameters are `$1`, `$2` and so on. Each query has its own connection and read-only transaction, and cancelling disconnects it. A read-only transaction does not stop every function with side effects, so also connect as a role that can only read. PostgreSQL returns `count(*)` as text, so write `count(*)::int` to compare it with a number.
+- **Credentials:** a connection string in a check is refused. Read it from a local environment variable inside `connect`, and also pass it in `secrets` so it is scrubbed.
+- **Evidence:** `dbAssertions` holds the row count and repeats each approved assertion with whether it passed. It never quotes stored values or keys, so it does not show what differed. A query error gives only its code.
+
+Only the exact value `confirmDisposableWrites: true` also allows one write statement in each check. Set it only after a person confirms that the database is disposable. Both adapters above stay read-only, so a write also needs your own `DbAdapter`.
+
 ## CI regression gate
 
 `src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
@@ -280,7 +307,7 @@ Before each call, the evaluator counts one token for every byte of the request, 
 
 ## Assertions
 
-`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
+`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself, as [database checks](#database-checks) do.
 
 Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/latency/p95`, and an empty path means the whole payload. A missing value fails every check.
 
