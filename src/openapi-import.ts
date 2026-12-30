@@ -469,11 +469,11 @@ function serverAddress(servers: unknown[]): string | undefined {
   return address.replace(/(?<!\/)\/+$/, '');
 }
 
-/** The lowest documented success or redirect status. A range such as 2XX counts as 200. */
+/** The lowest documented success or redirect status. The 2XX range counts as 200, after an exact 200. */
 function expectedResponse(responses: Node): { status: number; response: unknown } | undefined {
   // Object keys that look like numbers are already in ascending order.
-  const key = Object.keys(responses).find(status => /^[23]\d\d$/.test(status)) ??
-    ['2XX', '2xx', 'default'].find(status => Object.hasOwn(responses, status));
+  const exact = Object.keys(responses).filter(status => /^[23]\d\d$/.test(status));
+  const key = ['200', '2XX', '2xx', ...exact, 'default'].find(status => Object.hasOwn(responses, status));
   return key && { status: Number(key) || 200, response: responses[key] };
 }
 
@@ -548,8 +548,9 @@ type View = {
   required: Set<string>;
   items: unknown;
   // The alternatives that can be an object, with the values that each lists for its fields.
-  variants: { schema: unknown; values: Map<string, Set<string>> }[];
+  variants: Variant[];
 };
+type Variant = { schema: unknown; values: Map<string, Set<string>> };
 
 function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Set([root]);
@@ -635,22 +636,39 @@ function onlyField(view: View, name: string): View {
   };
 }
 
-/** The variants that allow these values of the tag, or that allow any value when none are given. */
+/** Whether a variant allows this JSON value for a field, which it may describe without listing values. */
+function allowsValue(spec: Specification, { schema, values: lists }: Variant, name: string, value: string): boolean {
+  spec.visit();
+  const listed = lists.get(name);
+  if (listed) return listed.has(value);
+  const { properties, constraints } = spec.shape(schema);
+  // A pattern can allow a name that additionalProperties would refuse.
+  const others = constraints.patternProperties === undefined ? constraints.additionalProperties : true;
+  const property = properties.get(name) ?? others ?? true;
+  if (property === false) return false;
+  // Only the types and values matter here, and neither depends on the hidden fields.
+  const { types, values } = viewOf(spec, property, 'readOnly');
+  const type = jsonType(JSON.parse(value));
+  return (!types || allowsType([...types], type)) && (!values || type === 'null' || values.has(value));
+}
+
+/** The variants that allow these values of the tag, or that list none when no values are given. */
 function variantsFor(spec: Specification, { variants }: View, tag: string, tagged?: string[]): unknown {
-  const matching = variants.filter(({ values }) => !values.has(tag) || (tagged && values.get(tag).has(tagged[0])));
+  const matching = variants.filter(variant => tagged ? allowsValue(spec, variant, tag, tagged[0]) : !variant.values.has(tag));
   if (!matching.length) return;
   const schema = spec.combine('anyOf', matching.map(variant => variant.schema));
   return tagged ? spec.combine('allOf', [schema, spec.tagged(tag, tagged)]) : schema;
 }
 
-/** The tag values of the old variants, grouped by the variants that allow them. */
-function tagGroups({ before }: Contracts, old: View, current: View, tag: string): string[][] {
-  const variants = [...old.variants, ...current.variants];
-  const listed = new Set(old.variants.flatMap(({ values }) => [...values.get(tag) ?? []]));
-  return [...Map.groupBy(listed, value => variants.map(({ values }) => {
-    before.visit();
-    return values.get(tag)?.has(value);
-  }).join()).values()];
+/** The tag values listed in either version that the old one allows, grouped by the variants that allow them. */
+function tagGroups({ before, after }: Contracts, old: View, current: View, tag: string): string[][] {
+  const listed = new Set([...old.variants, ...current.variants].flatMap(({ values }) => [...values.get(tag) ?? []]));
+  const groups = Map.groupBy(listed, value => {
+    const allowed = old.variants.map(variant => allowsValue(before, variant, tag, value));
+    return allowed.includes(true) ? [...allowed, ...current.variants.map(variant => allowsValue(after, variant, tag, value))].join() : '';
+  });
+  groups.delete('');
+  return [...groups.values()];
 }
 
 /** Visit each pair of matching schemas once, at the shallowest place that uses it. */
@@ -669,13 +687,15 @@ function compareSchemas(
     let view = viewOf(after, current, hidden);
     const tag = tagOf(oldView) ?? tagOf(view);
     if (tag !== undefined) {
+      const pairs = [...tagGroups(contracts, oldView, view, tag), undefined]
+        .map((values): [unknown, unknown] => [variantsFor(before, oldView, tag, values), variantsFor(after, view, tag, values)])
+        .filter(pair => !pair.includes(undefined));
+      for (const pair of pairs) queue.push({ schemas: pair, at });
       // Together the variants would hide a change to one of them, so compare only the tag here.
-      for (const values of [...tagGroups(contracts, oldView, view, tag), undefined]) {
-        const pair: [unknown, unknown] = [variantsFor(before, oldView, tag, values), variantsFor(after, view, tag, values)];
-        if (!pair.includes(undefined)) queue.push({ schemas: pair, at });
+      if (pairs.length) {
+        oldView = onlyField(oldView, tag);
+        view = onlyField(view, tag);
       }
-      oldView = onlyField(oldView, tag);
-      view = onlyField(view, tag);
     }
     compare(oldView, view, at);
     for (const [name, property] of oldView.properties)
@@ -714,7 +734,7 @@ function compareResponses(contracts: Contracts, before: Operation, after: Operat
   // A status that only one version names was covered by a range or the default in the other.
   for (const status of new Set([...Object.keys(documented), ...Object.keys(current)])) {
     const old = responseFor(documented, status);
-    if (old === undefined || isAnnotation(status)) continue;
+    if (old === undefined || status.startsWith('x-')) continue;
     const response = responseFor(current, status);
     const success = /^2/.test(status);
     if (response === undefined) {

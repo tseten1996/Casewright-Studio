@@ -215,7 +215,7 @@ A specification is untrusted. The importer never opens a file or a network addre
 
 `importOpenApi` returns `drafts` and `warnings`. Each operation becomes one unapproved draft with an `api` `scenario` and its `assertions`:
 
-- **Status:** the lowest documented 2xx or 3xx status. A `2XX` range or `default` counts as 200.
+- **Status:** the lowest documented 2xx or 3xx status. A `2XX` range counts as 200 unless 200 has its own entry, so it comes before a redirect. `default` counts as 200 when nothing else matches.
 - **Address:** the first server and the path. Without an absolute server address the draft uses `http://127.0.0.1`. Check the address before approval, because a specification often names a production server.
 - **Assertion:** one `schema` [assertion](#assertions) for the JSON response body, with `$ref` and `allOf` resolved. A schema with `properties` or `items` but no `type` is read as an object or array.
 
@@ -240,7 +240,7 @@ An `api` payload has no parameters or request body. A warning names each draft t
 
 Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON.
 
-JSON bodies are matched by media type. When several alternatives of a body list different values for one field, such as a `kind` tag, each value is compared on its own. A change to one variant is then found, and their order does not matter.
+JSON bodies are matched by media type. When several alternatives of a body list different values for one field, such as a `kind` tag, each value is compared on its own. A change to one variant is then found, and their order does not matter. This also applies when only the new version has such variants: each value that the old schema allowed is compared with the variant that now describes it.
 
 Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`. The location also names the media type when the old body has more than one JSON type. A schema used several times in one body is reported where it first appears. Renaming a path parameter is not a change.
 

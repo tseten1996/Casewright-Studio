@@ -486,3 +486,67 @@ test('header names ignore case and other parameter names do not', async () => {
   assert.deepEqual(summary(await diff(get('query', 'Region'), get('query', 'region'))),
     ['request-field-required high query parameter region']);
 });
+
+test('a changed default response is flagged beside an extension', async () => {
+  const get = (fallback: Json, note: unknown) => spec({ '/orders': { get: { responses: {
+    200: jsonBody({ type: 'string' }), default: jsonBody(fallback), 'x-note': note,
+  } } } });
+  const number = { type: 'number' };
+  assert.deepEqual(summary(await diff(get(number, 'example'), get({ type: 'integer' }, 'example'))),
+    ['response-type-narrowed medium default']);
+  assert.deepEqual(await diff(get(number, jsonBody(number)), get(number, jsonBody({ type: 'string' }))), []);
+});
+
+test('variants introduced for a field are compared with the old schema that allowed their values', async () => {
+  const variant = (kind: unknown, required: string[] = [], properties: Json = { id: { type: 'string' } }) =>
+    order({ kind: { const: kind }, ...properties }, ['kind', ...required]);
+  const post = (schema: Json) => spec({ '/orders': { post: { requestBody: jsonBody(schema), responses: { 201: {} } } } });
+  const open = (kind: Json, required: string[] = []) => order({ kind, id: { type: 'string' } }, ['kind', ...required]);
+  const text = { type: 'string' };
+  const both = { oneOf: [variant('a', ['id']), variant('b', ['id'])] };
+  const one = { oneOf: [variant('a'), variant('b', ['id'])] };
+  const neither = { oneOf: [variant('a'), variant('b')] };
+  const newId = ['request-field-required high body /id'];
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [post(open(text)), post(both), newId],
+    [post(open(text)), post(one), newId],
+    [post(open(text)), post(neither), []],
+    [post(open(text, ['id'])), post(both), []],
+    [post(open({ anyOf: [{ const: 'a' }, { const: 'b' }] })), post(one), newId],
+    // Only the variant that the old schema allowed can break a client.
+    [post(open({ anyOf: [{ const: 'a' }, { const: 'c' }] })), post(one), []],
+    [post(open({ type: ['integer', 'null'] })), post({ oneOf: [variant('a', ['id']), variant(1), variant(null)] }), []],
+    [post(open({ type: ['integer', 'null'] })), post({ oneOf: [variant('a'), variant(1), variant(null, ['id'])] }), newId],
+    // An undeclared field can hold any value unless the schema is closed.
+    [post(order({ id: text })), post(one), ['request-field-required high body /kind', ...newId]],
+    [post({ ...order({ id: text }), additionalProperties: false }), post(one), ['request-field-required high body /kind']],
+    [post({ ...order({ id: text }), additionalProperties: false }), post(both), ['request-field-required high body /kind', ...newId]],
+    // Without a shared value, the variants are compared as a whole.
+    [post(open({ const: 'c' })), post(both), newId],
+    // An old alternative for other types says nothing about these values.
+    [post({ oneOf: [open({ type: 'integer' }), open(text, ['id'])] }), post(both), []],
+    [responding(open(text, ['id'])), responding(one),
+      ['response-type-narrowed medium 200 /kind', 'response-field-optional medium 200 /id']],
+    [responding(open(text)), responding({ oneOf: [variant('a'), variant('b', [], {})] }),
+      ['response-type-narrowed medium 200 /kind', 'response-field-removed high 200 /id']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)).sort(), [...expected].sort(), JSON.stringify([before, after]));
+});
+
+test('a draft expects success before a redirect and keeps the schema of that response', () => {
+  const text = { type: 'string' }, number = { type: 'number' };
+  const cases: [responses: Json, status: number, schema: Json | undefined][] = [
+    [{ '2XX': jsonBody(text), 302: {} }, 200, text],
+    [{ 200: jsonBody(number), '2XX': jsonBody(text), 302: {} }, 200, number],
+    [{ '2XX': jsonBody(text), 201: jsonBody(number) }, 200, text],
+    [{ 201: jsonBody(number), 302: {} }, 201, number],
+    [{ 302: {}, default: jsonBody(text) }, 302, undefined],
+    [{ default: jsonBody(text) }, 200, text],
+  ];
+  for (const [responses, status, schema] of cases) {
+    const [{ scenario, assertions }] = load(spec({ '/orders': { get: { responses } } })).drafts;
+    assert.equal('status' in scenario.payload && scenario.payload.status, status, JSON.stringify(responses));
+    assert.deepEqual(JSON.parse(JSON.stringify(assertions)), schema ? [{ check: 'schema', path: '', schema }] : [], JSON.stringify(responses));
+  }
+});
