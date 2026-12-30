@@ -278,23 +278,30 @@ export async function runAgentScenario(
     if (node.effect === 'write' && !take(granted, request, item => item.run === run))
       throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
 
+    // A repeated delivery reaches the tool again, so it meets the same rules as another call.
+    function checkRepeat() {
+      const repeated = checkIdempotency(idempotencyKeys, graph.toolCalls, request);
+      if (repeated) throw new Violation('duplicate-action', repeated);
+      if (node.effect === 'write' && !take(available, request, item => item.agent === agent))
+        throw new Violation('missing-approval', `A repeated delivery of the write tool ${tool} has no human approval of its own.`);
+    }
+
     node.status = 'failed';
     const invalid = new Violation('output-contract', `${tool} returned a result that is not JSON data.`);
     let output: unknown, toolError: unknown;
     try {
       output = await call('tool', tool, args, async () => {
-        const mock = async () => tools[tool](structuredClone(args), signal);
-        let result: unknown;
+        // Copied at once, so a repeated delivery cannot change the first result.
+        const mock = async () => snapshot(await tools[tool](structuredClone(args), signal), invalid);
         try {
-          result = await (faults ? faults.call('tool', tool, mock) : mock());
+          return await (faults ? faults.call('tool', tool, mock, checkRepeat) : mock());
         } catch (error) {
           toolError = error;
           throw error;
         }
-        return snapshot(result, invalid);
       });
     } catch (error) {
-      if (error === invalid) throw invalid;
+      if (error instanceof Violation) throw error;
       node.error = errorText(error);
       // Anything else came from the recorder, whose cassette is now incomplete.
       if (!session?.replaying && error !== toolError) throw new Violation('cassette', node.error);

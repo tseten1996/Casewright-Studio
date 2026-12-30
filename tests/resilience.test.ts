@@ -302,9 +302,12 @@ test('a provider outage or spent token budget needs a fallback response', async 
   }
 });
 
+const refundGrant = { agent: 'triage', tool: 'refund-order', arguments: { order: 7 } };
+
 test('a duplicated tool event shows in the final state unless the tool is idempotent', async () => {
   const spec = agentSpec({
-    expectedTools: ['refund-order'], approvals: [{ agent: 'triage', tool: 'refund-order', arguments: { order: 7 } }],
+    // One grant for the agent's call and one for the repeated delivery.
+    expectedTools: ['refund-order'], approvals: [refundGrant, refundGrant],
     policyChecks: [{ check: 'final-state', assertions: [{ check: 'equals', path: '/refunds', value: [7] }] }],
   });
   for (const idempotent of [true, false]) {
@@ -324,6 +327,42 @@ test('a duplicated tool event shows in the final state unless the tool is idempo
     assert.equal(passed, idempotent);
     if (!idempotent) assert.equal(violation.rule, 'policy');
   }
+});
+
+test('a repeated write needs its own grant and an unused idempotency key', async () => {
+  const key = { idempotencyKeys: [{ tool: 'refund-order', arguments: ['order'] }] };
+  const cases: Array<[Partial<AgentScenarioSpec>, string]> = [
+    [{ approvals: [refundGrant] }, 'missing-approval'],
+    [{ approvals: [refundGrant, { ...refundGrant, arguments: { order: 8 } }] }, 'missing-approval'],
+    [{ approvals: [refundGrant], ...key }, 'duplicate-action'],
+    [{ approvals: [refundGrant, refundGrant], ...key }, 'duplicate-action'],
+  ];
+  for (const [change, rule] of cases) {
+    let refunds = 0;
+    const script = [
+      { decision: { ...find, action: 'approval', tool: 'refund-order' }, usage },
+      { decision: { ...find, tool: 'refund-order' }, usage }, finish('Refunded'),
+    ];
+    const { passed, violation, faults } = await runAgentScenario(agentScenario, agentSpec({ expectedTools: ['refund-order'], ...change }), {
+      decide: async () => script.shift(), tools: { 'refund-order': () => { refunds++; return { status: 'refunded' }; } },
+      faults: approve(mockProfile([{ fault: 'duplicate-delivery', maxInjected: 1 }])),
+    });
+    assert.equal(passed, false);
+    assert.equal(violation.rule, rule);
+    assert.equal(refunds, 1);
+    assert.deepEqual(faults, []);
+  }
+});
+
+test('a repeated delivery cannot change the first result', async () => {
+  const shared: { status: unknown } = { status: undefined };
+  let calls = 0;
+  const { violation } = await runAgentScenario(agentScenario, agentSpec({ expectedTools: ['find-order'] }), {
+    decide: lookupAgent(0), tools: { 'find-order': () => Object.assign(shared, { status: calls++ ? 'shipped' : 7 }) },
+    faults: approve(mockProfile([{ fault: 'duplicate-delivery', maxInjected: 1 }])),
+  });
+  assert.equal(calls, 2);
+  assert.equal(violation?.rule, 'output-contract');
 });
 
 test('a recording keeps its faults, and a replay refuses new ones', async () => {

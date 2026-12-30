@@ -317,6 +317,7 @@ An API chain needs the `loopback` layer with the same `origin` as the applicatio
 - **Order:** each call takes the first fault in the list that still applies, so one call never meets two. `target` is an API step name, a tool id, or for the last two faults an agent id. Without it, a fault applies to any call of its kind. An unknown target is refused.
 - **API chains:** the runner does not retry. Write one step for each expected reply, such as a step that expects 429 followed by the same request with status 201.
 - **Agents:** a failed tool call returns its error to the agent, which may retry or finish with a fallback. Each attempt counts in `expectedTools`, and a repeated write needs its own approval. When a fault stops the provider, `fallback(request, fault)` in `source` decides instead. Without one the run fails with `agent-error`.
+- **Repeated writes:** a second delivery to a tool meets the same rules as another call. A write needs one more matching entry in `approvals`, or the run fails with `missing-approval` before the tool runs again. A tool with a matching key in `idempotencyKeys` fails with `duplicate-action`. To test that a tool itself ignores a repeated event, leave out its key, grant the write twice and check the `final-state`.
 - **Cassettes:** record a run with its faults, then replay it without the profile. A replay refuses a profile.
 - **Evidence:** `faults` lists each injected `fault`, its `target` and `atMs` since the start. An empty list means that the run met no faults and proves nothing about them.
 

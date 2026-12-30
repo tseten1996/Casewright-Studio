@@ -131,13 +131,15 @@ export function withFaultInjection(approved: ApprovedFaults, scope: FaultScope, 
     return faults[index];
   }
 
-  async function call<T>(kind: CallKind, target: string, live: () => Promise<T>): Promise<T> {
+  // checkRepeat runs before a second delivery, and an error from it stops the call.
+  async function call<T>(kind: CallKind, target: string, live: () => Promise<T>, checkRepeat?: () => void): Promise<T> {
     const policy = take(kind, target);
     if (!policy) return live();
     const record = () => injected.push({ fault: policy.fault, kind, target, atMs: Math.round(elapsed()) });
     if (policy.fault === 'duplicate-delivery') {
       const first = await live();
       if (stopped()) return first;
+      checkRepeat?.();
       record();
       // Refusing a repeated event is correct, so an error here is not a failure. A later check reads the effect.
       await live().catch(() => {});
