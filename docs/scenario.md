@@ -30,7 +30,7 @@ The scenario digest is a SHA-256 hash of the validated envelope. Key order does 
 
 ## Running a scenario
 
-`runScenario` in `src/scenario-runner.ts` is the shared entry point for every kind. It has no server route or MCP tool yet. Each kind has one `ScenarioRunner` in a `RunnerRegistry`.
+`runScenario` in `src/scenario-runner.ts` is the shared entry point for every kind. It has no server route or MCP tool yet. The [CI gate](#ci-regression-gate) runs it from the command line. Each kind has one `ScenarioRunner` in a `RunnerRegistry`.
 
 Pass the digest from the stored human approval as `approvedDigest`. Never compute it from the scenario being run. A missing digest throws `ApprovalRequiredError` and a different one throws `StaleApprovalError`, both before the runner starts. The caller still confirms a local application run, as described in the [runner guide](runner.md#local-application-runs).
 
@@ -40,6 +40,88 @@ Pass the digest from the stored human approval as `approvedDigest`. Never comput
 - **Proof:** pass `proofs` to save `verdict.json` and `scrub-report.json` as a [Proof Pack](runner.md#pr-proof-packs). It has no `summary.md` or trace, and counts toward the ten packs that Studio keeps.
 
 `browserRunner` runs `/demo` plans in the healthy demo and other plans on the configured local application. It refuses screenshot steps, which need a reviewed baseline, and data rows in the demo. Each demo runs in a separate process group, which is killed on cancellation or at the deadline. A trace still being saved at that point is discarded, for demo and local runs alike.
+
+### Database checks
+
+Pass `postDbAssertions` to `runScenario` to check the database after a scenario passes, such as whether a request created exactly one row. `src/db-assertions.ts` runs the checks. They are skipped when the scenario fails or is stopped. A failed check fails the run and keeps the evidence of the scenario.
+
+```json
+[{
+  "name": "One order for the desk",
+  "sql": "SELECT id, status FROM orders WHERE item = ?",
+  "params": ["desk"],
+  "assertions": [
+    { "check": "equals", "path": "/count", "value": 1 },
+    { "check": "equals", "path": "/rows/0/status", "value": "new" }
+  ]
+}]
+```
+
+The [assertions](#assertions) read `count` and `rows`. To check references, select the rows whose parent is missing and expect a `count` of 0. A query that returns more than 1,000 rows fails.
+
+- **Approval:** the scenario digest does not cover these checks. Pass them as `specs`, with an `approvedDigest` from a second stored human approval of `dbAssertionsDigest(specs)`. A missing or different digest stops the run before the scenario starts.
+- **Statements:** each check is one `SELECT`, which may start with `WITH`. Write statements are refused before any query runs, and so are semicolons, comments, text literals, backslashes, square brackets and backticks. Put values in `params`, as text, numbers or null. Quote a column that is named after a keyword, such as `"update"`.
+- **SQLite:** `sqliteReadOnlyAdapter(file)` opens the file read-only and takes one `?` for each parameter. SQLite can still create `-wal` and `-shm` files beside a database in WAL mode. A query cannot be interrupted once it starts, not even by the deadline, so keep it short. No further query starts after the deadline.
+- **PostgreSQL:** `postgresReadOnlyAdapter(connect)` takes a function that returns a connected `Client` from the `pg` package, version 8.12 or later. Studio does not include `pg`. Parameters are `$1`, `$2` and so on. Each query has its own connection and read-only transaction, and cancelling disconnects it. A read-only transaction does not stop every function with side effects, so also connect as a role that can only read. PostgreSQL returns `count(*)` as text, so write `count(*)::int` to compare it with a number.
+- **Credentials:** a connection string in a check is refused. Read it from a local environment variable inside `connect`, and also pass it in `secrets` so it is scrubbed.
+- **Evidence:** `dbAssertions` holds the row count and repeats each approved assertion with whether it passed. It never quotes stored values or keys, so it does not show what differed. A query error gives only its code.
+
+Only the exact value `confirmDisposableWrites: true` also allows one write statement in each check. Set it only after a person confirms that the database is disposable. Both adapters above stay read-only, so a write also needs your own `DbAdapter`.
+
+## CI regression gate
+
+`src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
+
+```sh
+npm run build
+node dist/build/src/ci-gate.js --suite ci/suite.json --baseline ci/baseline.json > gate.json 2> gate.md
+```
+
+It prints a JSON report to standard output and a Markdown summary for a pull request to standard error. It exits with 0 only when there are no findings, and with 1 otherwise, including for unusable input. `npm run ci:gate -- --suite FILE --baseline FILE` builds first and does the same, but npm adds its own output.
+
+The suite holds the scenarios under test. Each `id` uses lowercase letters, digits, `-` and `_`. An agent scenario also needs its `spec` and a recorded `cassette`, as described under [Agent trajectories](#agent-trajectories). The optional [assertions](#assertions) check the scrubbed evidence of the run:
+
+```json
+{
+  "format": "casewright-ci-suite/v1",
+  "scenarios": [{ "id": "find-order", "scenario": {}, "assertions": [], "spec": {}, "cassette": {} }]
+}
+```
+
+The baseline holds the earlier version of each scenario and its assertions, the human approvals, and the limits:
+
+```json
+{
+  "format": "casewright-ci-baseline/v1",
+  "prices": { "inputPerMillion": 3, "outputPerMillion": 15 },
+  "tolerance": { "tokens": 0.1, "costUsd": 0.1, "latencyMs": 0.5 },
+  "budgets": { "tokens": 20000, "costUsd": 0.25, "latencyMs": 60000 },
+  "scenarios": [{
+    "id": "find-order", "scenario": {}, "assertions": [],
+    "approval": { "scenario": "...", "assertions": "...", "spec": "..." },
+    "metrics": { "input": 1200, "output": 150, "latencyMs": 40 }
+  }]
+}
+```
+
+`tolerance` is the share by which each metric of one scenario may rise, so `0.1` allows ten percent. `budgets` limit the whole suite. Prices are in US dollars for a million tokens and apply to every agent.
+
+| Finding | Reason |
+| --- | --- |
+| `unapproved` | The baseline has no approval, or the scenario, assertions or specification differ from the approved digests. The scenario does not run |
+| `weakened-assertion` | `guardScenario` found a weakening against the baseline version, even if the new version is approved. The scenario does not run |
+| `missing-scenario` | A baseline scenario is no longer in the suite |
+| `failed-scenario` | The run or one of its assertions failed, or the run reported no token counts |
+| `regression` | A metric rose past its tolerance, or the baseline has no metrics for the scenario |
+| `budget` | A suite total is over its budget |
+
+**Approving a version:** the report lists the `digests` and `metrics` of each scenario. After reviewing the scenario, assertions and specification, a person copies the digests to `approval` in the baseline. The gate never writes the baseline. Anyone who can change it can approve a scenario, so require review for that file and take it from the protected branch, for example with `git show origin/main:ci/baseline.json > baseline.json`. To accept a weaker assertion, also replace the baseline version. The guard does not compare agent specifications, so read their changes before approving them.
+
+**Cassette mode:** agent scenarios only replay their cassettes and make no network calls. Tokens and cost come from the recorded turns, so record again after changing a prompt or model. A cassette is not covered by the approval. Review it like any other recording. Latency is the time that the gate took to replay it, not the time that the model took.
+
+**Browser scenarios:** pass `--app-origin http://127.0.0.1:PORT` to allow them to run on an application that you have already started. That option is the confirmation for a local run. Plans need an absolute URL on that origin, and requests to other origins are blocked. A relative `/demo` plan is refused. Browser scenarios use no tokens, and their latency is the real duration.
+
+Pass `--proof-dir DIR` to save the scrubbed evidence of each run as a Proof Pack under `DIR/proof`. It keeps the ten latest packs.
 
 ## Agent trajectories
 
@@ -145,9 +227,109 @@ The optional `customer` fields are `name`, `email`, `phone` and `address`. Their
 
 Other names, dates of birth and private details with no known pattern can remain. Read the draft before you approve it, then link it to a blueprint to run it.
 
+## Classification datasets
+
+`src/classification-eval.ts` scores an AI classifier against labeled examples and compares the run with a saved baseline. It takes parsed JSON, calls no model, and has no screen, server route or command yet. It is separate from the scenario kinds above.
+
+The dataset is versioned. Every class needs at least one example, and likely secrets are refused, so use synthetic text:
+
+```json
+{
+  "format": "casewright-classification-dataset/v1",
+  "name": "support-intent",
+  "version": 1,
+  "classes": ["fraud", "other"],
+  "examples": [
+    { "id": "e1", "input": "I did not make this payment", "label": "fraud" },
+    { "id": "e2", "input": "What are your opening hours?", "label": "other" }
+  ]
+}
+```
+
+Predictions are a list with one entry for each example. A prediction is `classified` with a `label`, `abstained` or `escalated`. A missing, repeated or unknown entry stops the evaluation:
+
+```json
+[{ "id": "e1", "outcome": "classified", "label": "fraud" }, { "id": "e2", "outcome": "escalated" }]
+```
+
+The cost matrix prices every wrong class, abstention and escalation for each actual class. `maxDrop` marks a high-cost class, and at least one class needs it. It is the most that a score may worsen, so `0.05` allows five percentage points:
+
+```json
+{
+  "format": "casewright-class-costs/v1",
+  "classes": [
+    { "name": "fraud", "errors": { "other": 100 }, "abstained": 10, "escalated": 5, "maxDrop": 0.05 },
+    { "name": "other", "errors": { "fraud": 1 }, "abstained": 1, "escalated": 1 }
+  ]
+}
+```
+
+`evaluateClassification(dataset, predictions, costs, baseline)` returns a `report` and a `comparison`. The comparison is null without a baseline.
+
+- **Confusion matrix:** rows are the actual classes in dataset order. Columns are the predicted classes, then abstained and escalated.
+- **Accuracy and recall:** an abstention or escalation counts as not correct. Micro F1 differs from accuracy only when some examples were left unclassified. A class that is never predicted has a precision of 0.
+- **`costWeightedF1`:** averages the F1 of each class, weighted by its most expensive outcome. The number of examples does not matter, so a rare expensive class still counts.
+- **`costScore`:** the cost of the run as a share of the worst possible cost, for each class and overall. Lower is better.
+
+The comparison fails when the precision, recall, F1 or `costScore` of a high-cost class worsens by more than its `maxDrop`, even if accuracy rises. A drop of exactly `maxDrop` passes. `compareClassificationBaselines(baseline, candidate, costs)` compares two saved reports. It works out the scores again from both confusion matrices with the costs you pass, and refuses reports from different dataset content.
+
+Reports contain class names and counts, but no example text or ids. `recordClassification` saves one in the [metrics store](dashboard.md#metrics-store) and `classificationSeries` reads them back. Choose the baseline yourself. Always taking the latest run would let small drops add up unnoticed.
+
+## RAG evaluation
+
+`src/rag-eval.ts` scores retrieval and citations for an application that answers from retrieved text. It takes parsed JSON, makes no network calls, and has no screen, server route or command yet.
+
+The dataset is versioned. It lists the current version of every source, and the evidence that each question needs:
+
+```json
+{
+  "format": "casewright-rag-dataset/v1",
+  "name": "help-center",
+  "version": 1,
+  "sources": [{ "id": "refund-policy", "version": 2 }],
+  "cases": [{
+    "id": "refunds",
+    "question": "How long do refunds take?",
+    "evidence": [{ "source": "refund-policy", "quote": "Refunds take 14 days" }],
+    "conflicts": [["Refunds take 14 days", "Refunds take 30 days"]]
+  }]
+}
+```
+
+Each variant holds the results of one chunking or prompt setup. It answers every case once, with the retrieved chunks in rank order and the generated answer. The answer cites a chunk as `[chunk-id]`:
+
+```json
+[{
+  "name": "small-chunks",
+  "cases": [{
+    "id": "refunds",
+    "retrieved": [{ "id": "policy-1", "source": "refund-policy", "version": 2, "text": "Refunds take 14 days after approval." }],
+    "answer": "Refunds take 14 days [policy-1]."
+  }]
+}]
+```
+
+`evaluateRag(dataset, variants, { k })` returns a report with `scores` and `cases` for each variant. `k` is from 1 through 10. Every variant after the first also has a `change`, which is its scores minus those of the first. Likely secrets are refused in both inputs, so use synthetic text.
+
+- **Relevance:** a chunk is relevant when it comes from the evidence source and contains the quote. Case, spacing and most punctuation do not matter, but the sign of a number does. A quote that chunking splits in two is not found.
+- **`precisionAtK` and `recallAtK`:** the relevant chunks in the first `k` divided by `k`, and the share of the evidence found there. `mrr` averages 1 divided by the rank of the first relevant chunk in the whole list.
+- **`citationSupport`:** the share of sentences that have a citation and no bad one. An empty answer scores 0.
+- **`stale`:** retrieved chunks whose version is not the current one, or whose source is no longer listed.
+- **`conflicts`:** retrieved chunks that hold two statements from one `conflicts` entry, or different versions of one source.
+
+`verifyCitations(answer, chunks)` maps each sentence to the chunks it cites. A citation is `broken` when that chunk was not retrieved. It is `unsupported` when the chunk lacks a number from the claim or more than half of its longer words. Put each citation right after its claim, before or after the full stop. Separate several citations with nothing, a space, a comma or a semicolon. This check compares words, so it cannot see a missing "not" or a number written another way. Words are split at spaces and punctuation, so it does not suit languages written without spaces. Bullets and list numbers are ignored when the list starts at 1 and counts up. Any other number is read as part of the answer.
+
+### Groundedness judge
+
+Groundedness is null unless you pass a `judge` with an `ask` function, `maxTokens` for the whole run and `maxOutputTokens` for each call. `ask` receives `instructions`, `input` and `maxOutputTokens`, and returns `{ "supported": [true], "tokens": 120 }` with one verdict for each sentence and all the tokens it used. It must enforce `maxOutputTokens`. A remote judge receives the questions, chunks and answers, so a person must agree to that first.
+
+Before each call, the evaluator counts one token for every byte of the request, adds `maxOutputTokens`, and stops if the total could pass `maxTokens`. The report then has the judge status `budget-exceeded`. An error or invalid reply gives `failed`. Neither is retried, a variant that was not fully judged has no groundedness score, and all offline results are kept.
+
+`recordRag` saves the scores without cases or chunk ids in the [metrics store](dashboard.md#metrics-store), and `ragSeries` reads them back.
+
 ## Assertions
 
-`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself.
+`evaluateAssertions(payload, assertions)` in `src/assertions.ts` checks any JSON payload, whichever runner produced it. It takes up to 100 assertions and calls no model. Agent runs use it for output contracts and [support policies](#support-policies), and the agent specification digest covers those assertions. Assertions are not part of the scenario envelope or its digest, so any other caller that stores them must bind them to the approval itself, as [database checks](#database-checks) do.
 
 Each assertion has a `check` and a `path`. The path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/latency/p95`, and an empty path means the whole payload. A missing value fails every check.
 
