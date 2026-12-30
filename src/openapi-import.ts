@@ -276,6 +276,8 @@ type View = {
   variants: Variant[];
   // The exclusive unions, which refuse a body that several of their alternatives allow.
   exclusive: { arms: unknown[]; path: Branch[] }[];
+  // The number of items that it holds.
+  size: number;
 };
 type Variant = {
   schema: unknown;
@@ -291,8 +293,20 @@ type Variant = {
 };
 
 const justNull = { type: 'null' };
+// A shape belongs to one specification, so its views last as long as that does.
+const views = { readOnly: new WeakMap<Shape, View>(), writeOnly: new WeakMap<Shape, View>() };
 
-function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
+/** The view of a schema, built once. It is shared, so it must not be changed. */
+function viewOf(spec: Specification, schema: unknown, hidden: 'readOnly' | 'writeOnly'): View {
+  const shape = spec.shape(schema);
+  const known = views[hidden].get(shape);
+  if (known) return known;
+  const view = buildView(spec, schema, hidden);
+  views[hidden].set(shape, view);
+  return view;
+}
+
+function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Map<unknown, Branch[]>([[root, []]]);
   const types = new Set<unknown>();
   const open = new Set<unknown>();
@@ -304,6 +318,12 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
   const exclusive: View['exclusive'] = [];
   let required: Set<string> | undefined;
   let anyType = false;
+  let size = 0;
+  // Everything that the view keeps is counted before it is added.
+  const spend = (count: number) => {
+    size += count;
+    spec.spend(count);
+  };
 
   // Alternatives added inside the loop are visited too.
   for (const [schema, path] of schemas) {
@@ -312,12 +332,13 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     if (path.length > maxNesting) throw new Error('The specification is nested too deeply.');
     const shape = spec.shape(schema);
     const { constraints } = shape;
-    spec.spend(shape.properties.size + shape.required.size + (constraints.enum ? listOf(constraints.enum).length : 0));
+    spend(1 + shape.properties.size + shape.required.size + (constraints.enum ? listOf(constraints.enum).length : 0));
     if (constraints.nullable === true) for (const allowed of [types, open]) allowed.add('null');
     const alternatives = spec.alternatives(shape);
     if (alternatives) {
       const { keyword, schemas: arms } = alternatives;
       const outer = constraints.nullable === true ? [...path, { arms: [schema, justNull], own: 0, exclusive: false }] : path;
+      spend(arms.length * (outer.length + 1));
       if (keyword === 'oneOf') exclusive.push({ arms, path: outer });
       for (const [own, arm] of arms.entries())
         // A schema that is reachable in two ways is not limited by the branches of either.
@@ -329,7 +350,7 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     const own = allowed ? allowed.map(jsonType) : typesOf(shape);
     for (const type of own) types.add(type);
     if (!own.length) anyType = true;
-    if (allowed) for (const value of allowed) values.add(JSON.stringify(value));
+    if (allowed) for (const value of spec.listed(allowed)) values.add(value);
     else for (const type of own) open.add(type);
     if (!own.length || own.includes('array')) items.push(constraints.items ?? true);
     if (own.length && !own.includes('object')) continue;
@@ -345,7 +366,10 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
         continue;
       }
       addTo(properties, name, property);
-      if (known) fieldValues.set(name, new Set(listOf(known).map(value => JSON.stringify(value))));
+      if (!known) continue;
+      // The list is shared, but each comparison of the variants goes through all of them.
+      spend(listOf(known).length);
+      fieldValues.set(name, spec.listed(listOf(known)));
     }
     const other = shape.others ?? true;
     const isOtherHidden = spec.shape(other).constraints[hidden] === true;
@@ -369,11 +393,16 @@ function viewOf(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeO
     others: others.length ? spec.combine('anyOf', others) : undefined,
     variants,
     exclusive,
+    size,
   };
 }
 
+/** The type of a JSON text. Only a number has to be read. */
+const typeOfText = (text: string) =>
+  ({ '"': 'string', '[': 'array', '{': 'object' })[text[0]] ?? jsonType(JSON.parse(text));
+
 const allowsValue = ({ open, values }: View, value: string) =>
-  !open || allowsType([...open], jsonType(JSON.parse(value))) || values.has(value);
+  !open || allowsType([...open], typeOfText(value)) || values.has(value);
 
 const field = (at: string, name: string) => `${at}/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const place = (start: string, at: string) => at ? `${start} ${at}` : start;
@@ -412,6 +441,7 @@ function fieldSchema(spec: Specification, { properties, variants }: View, name: 
 /** Whether a variant allows this JSON value for a field, which it may describe without listing values. */
 function variantAllows(spec: Specification, { schema, values: lists }: Variant, name: string, value: string): boolean {
   spec.visit();
+  spec.spendText(value.length);
   const listed = lists.get(name);
   if (listed) return listed.has(value);
   const { properties, constraints } = spec.shape(schema);
@@ -590,6 +620,11 @@ function compareSchemas(
     seen.add(key);
     let oldView = viewOf(before, old, hidden);
     let view = viewOf(after, current, hidden);
+    // A view can be used many times, and each comparison goes through all of it.
+    for (const [spec, { size }] of [[before, oldView], [after, view]] as const) {
+      spec.visit();
+      spec.spend(size);
+    }
     if (isPart) [oldView, view] = [objectsOnly(oldView), objectsOnly(view)];
     const sides = (): [Side, Side] => [{ spec: before, schema: old, view: oldView }, { spec: after, schema: current, view }];
     // A response has to keep the old promise, so there the new version is checked against the old one.
@@ -615,7 +650,9 @@ function compareSchemas(
       }
     }
     if (!isSplit && isChanged) {
-      for (const name of newlyRequired(coverage, from, to, isRequest)) (isRequest ? view : oldView).required.add(name);
+      const names = newlyRequired(coverage, from, to, isRequest);
+      if (isRequest) view = { ...view, required: view.required.union(names) };
+      else oldView = { ...oldView, required: oldView.required.union(names) };
       const groups = oldView.variants.length < 2 && view.variants.length < 2 ? [] : matchingVariants(contracts, coverage, oldView, view);
       // A group with every variant is the comparison that is already under way.
       for (const [first, second] of groups) {

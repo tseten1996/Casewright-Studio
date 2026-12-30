@@ -23,6 +23,8 @@ export const maxNesting = 200;
 export const maxVisits = 200_000;
 // One visit can handle many names, values or members, so count those as well.
 const maxWork = 5_000_000;
+// Handling text is much faster than handling separate items.
+const charactersPerItem = 16;
 
 const methods = ['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace'];
 export const formats = ['email', 'uri', 'uuid', 'date-time', 'date', 'time', 'ipv4', 'ipv6'];
@@ -69,10 +71,7 @@ export function commonTypes(first: unknown[], second: unknown[]) {
   return [...new Set([...first.filter(type => allowsType(second, type)), ...second.filter(type => allowsType(first, type))])];
 }
 
-function commonValues(first: unknown[], second: unknown[]) {
-  const known = new Set(second.map(value => JSON.stringify(value)));
-  return first.filter(value => known.has(JSON.stringify(value)));
-}
+const sizeOf = (value: unknown) => isPrimitive(value) ? 0 : Object.keys(value).length;
 
 /** Add a value to the list under this name, without copying a list that grows. */
 export function addTo<Value>(lists: Map<string, Value[]>, name: string, value: Value) {
@@ -150,6 +149,11 @@ export class Specification {
   readonly #combined = new Map<string, Node>();
   readonly #alternatives = new Map<Shape, Alternatives | undefined>();
   readonly #targets = new Map<string, unknown>();
+  // Many schemas can list the same value, which can be long.
+  readonly #texts = new Map<unknown, string>();
+  readonly #parsed = new Map<string, unknown>();
+  readonly #listed = new Map<unknown[], Set<string>>();
+  readonly #equal = new Map<string, boolean>();
   #visits = 0;
   #work = 0;
 
@@ -174,6 +178,69 @@ export class Specification {
   /** Count work that grows with the size of what is handled. */
   spend(count: number) {
     if ((this.#work += count) > maxWork) throw new Error('The specification is too large when its references are followed.');
+  }
+
+  /** Count reading or writing this many characters. */
+  spendText(length: number) {
+    this.spend(length / charactersPerItem);
+  }
+
+  /** Count everything inside a value. YAML can repeat a part many times, or put a value inside itself. */
+  #spendValue(root: unknown) {
+    const left = [root];
+    while (left.length) {
+      const value = left.pop();
+      if (typeof value === 'string') this.spendText(value.length);
+      if (isPrimitive(value)) continue;
+      const entries = Object.entries(value);
+      this.spend(entries.length);
+      for (const [name, child] of entries) {
+        this.spendText(name.length);
+        left.push(child);
+      }
+    }
+  }
+
+  /** The JSON text of a value, written once. */
+  text(value: unknown): string {
+    if (!this.#texts.has(value)) {
+      this.#spendValue(value);
+      this.#texts.set(value, JSON.stringify(value));
+    }
+    return this.#texts.get(value);
+  }
+
+  /** The JSON texts of an enum, which every schema that lists it shares. */
+  listed(values: unknown[]): Set<string> {
+    if (!this.#listed.has(values)) {
+      this.spend(values.length);
+      this.#listed.set(values, new Set(values.map(value => this.text(value))));
+    }
+    return this.#listed.get(values);
+  }
+
+  #commonValues(first: unknown[], second: unknown[]) {
+    const known = new Set(second.map(value => this.text(value)));
+    return first.filter(value => known.has(this.text(value)));
+  }
+
+  #isEqual(first: unknown, second: unknown): boolean {
+    if (first === second) return true;
+    if (isPrimitive(first) || isPrimitive(second)) return isDeepStrictEqual(first, second);
+    const key = `${this.id(first)} ${this.id(second)}`;
+    if (!this.#equal.has(key)) {
+      this.#spendValue(first);
+      this.#equal.set(key, isDeepStrictEqual(first, second));
+    }
+    return this.#equal.get(key);
+  }
+
+  #parse(text: string): unknown {
+    if (!this.#parsed.has(text)) {
+      this.spendText(text.length);
+      this.#parsed.set(text, JSON.parse(text));
+    }
+    return this.#parsed.get(text);
   }
 
   id(value: unknown): number {
@@ -228,15 +295,22 @@ export class Specification {
   }
 
   // OpenAPI 3.0 ignores everything beside a reference.
-  #isAlias({ $ref, ...rest }: Node) {
-    return typeof $ref === 'string' && (/^3(?:\.0|$)/.test(String(this.root.openapi)) || Object.keys(rest).every(isNote));
+  #isAlias(node: Node) {
+    if (typeof node.$ref !== 'string') return false;
+    if (/^3(?:\.0|$)/.test(String(this.root.openapi))) return true;
+    // Many references can lead to one alias with a long list of notes.
+    this.spend(sizeOf(node));
+    return Object.keys(node).every(key => key === '$ref' || isNote(key));
   }
 
   /** An object whose field is present with one of these JSON values. */
   tagged(name: string, values: string[]): Node {
-    const key = JSON.stringify([name, values]);
-    const property = { enum: values.map(value => JSON.parse(value)) };
-    if (!this.#combined.has(key)) this.#combined.set(key, { properties: Object.fromEntries([[name, property]]), required: [name] });
+    this.spend(values.length);
+    const key = ['tagged', name, ...values].map(part => this.id(part)).join();
+    if (!this.#combined.has(key)) {
+      const property = { enum: values.map(value => this.#parse(value)) };
+      this.#combined.set(key, { properties: Object.fromEntries([[name, property]]), required: [name] });
+    }
     return this.#combined.get(key);
   }
 
@@ -255,6 +329,8 @@ export class Specification {
     for (const member of members) {
       this.visit();
       if (member === true) continue;
+      // The members are copied before they are merged.
+      this.spend(sizeOf(member));
       const { $ref, allOf, ...rest } = member === false ? { not: {} } : nodeOf(member);
       if (typeof $ref === 'string') {
         members.add(this.target($ref));
@@ -280,8 +356,7 @@ export class Specification {
     // Without a prototype, a key such as __proto__ is only a key.
     const constraints: Node = Object.create(null);
     for (const { nullable, ...part } of parts.map(withNumericLimits)) {
-      this.spend([part, part.properties, part.required, part.enum].reduce<number>((sum, value) =>
-        sum + (isPrimitive(value) ? 0 : Object.keys(value).length), 0));
+      this.spend([part.properties, part.required, part.enum].reduce<number>((sum, value) => sum + sizeOf(value), 0));
       if (part.additionalProperties !== undefined) {
         others.push(part.additionalProperties);
         dictionaries.push({
@@ -296,7 +371,7 @@ export class Specification {
             for (const [name, property] of Object.entries(nodeOf(value))) addTo(properties, name, property);
             break;
           case 'required':
-            for (const name of listOf(value)) required.add(String(name));
+            for (const name of listOf(value)) required.add(typeof name === 'string' ? name : this.text(name));
             break;
           case 'type': {
             const allowed = [value, ...extra.map(jsonType)].flat();
@@ -307,7 +382,7 @@ export class Specification {
           }
           case 'enum': case 'const': {
             const allowed = [...key === 'enum' ? listOf(value) : [value], ...extra];
-            values = values ? commonValues(values, allowed) : allowed;
+            values = values ? this.#commonValues(values, allowed) : allowed;
             break;
           }
           case 'items': items.push(value); break;
@@ -320,7 +395,7 @@ export class Specification {
               constraints[key] = tightest.get(key)(constraints[key], value);
             else if (constraints[key] === undefined) constraints[key] = value;
             // Keep the first value, which is still true of the merged schema, and mark the other as left out.
-            else if (!isDeepStrictEqual(constraints[key], value)) constraints.conflict = true;
+            else if (!this.#isEqual(constraints[key], value)) constraints.conflict = true;
         }
       }
     }

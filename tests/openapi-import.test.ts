@@ -1068,6 +1068,70 @@ test('the work of a proof is indexed or counted', async () => {
   await assert.rejects(diff(shared('anyOf'), shared('oneOf')), /too large/);
 });
 
+/** Compare a document with itself, and count the characters written as text on the way. */
+async function measure(document: Json) {
+  const source = JSON.stringify(document);
+  const { stringify } = JSON;
+  const { toString } = Array.prototype;
+  let written = 0;
+  const count = (text: string) => {
+    written += text?.length ?? 0;
+    return text;
+  };
+  JSON.stringify = (value: unknown) => count(stringify(value));
+  // An array that is used as a name becomes text without JSON.
+  Array.prototype.toString = function (this: unknown[]) { return count(toString.call(this)); };
+  try {
+    const found = await diffOpenApiContracts(source, source).then(summary, (error: Error) => error.message);
+    return { found, written };
+  } finally {
+    JSON.stringify = stringify;
+    Array.prototype.toString = toString;
+  }
+}
+
+test('what a comparison keeps of each schema is shared or counted first', async context => {
+  const range = <Item>(length: number, item: (index: number) => Item) => Array.from({ length }, (_, index) => item(index));
+  const shared = { $ref: '#/components/schemas/Shared' };
+  // Many alternatives that lead to one schema, so a small file describes far more than it holds.
+  const union = (count: number, arm: (index: number) => Json, Shared: Json) =>
+    responding({ anyOf: range(count, arm) }, { components: { schemas: { Shared } } });
+  const kinds = (count: number, values: unknown[]) =>
+    union(count, index => order({ kind: shared, [`own${index}`]: {} }), { enum: values });
+  const names = (count: number) => range(count, index => `v${index}`);
+  const deep = (depth: number, count: number) => responding({ $ref: '#/components/schemas/s0' }, { components: { schemas: {
+    ...Object.fromEntries(range(depth, index => [`s${index}`, { anyOf: [{ $ref: `#/components/schemas/s${index + 1}` }, { const: index }] }])),
+    [`s${depth}`]: { anyOf: range(count, minimum => ({ type: 'integer', minimum })) },
+  } } });
+
+  const size = 100_000;
+  const text = 'x'.repeat(size);
+  const tooLarge = 'The specification is too large when its references are followed.';
+  const cases: [label: string, document: Json, expected: string | string[]][] = [
+    // Each case that is refused has a small one of the same form that is compared.
+    ['few listed values', kinds(30, names(200)), []],
+    ['many listed values', kinds(1_500, names(4_000)), tooLarge],
+    ['a small nested union', deep(20, 100), []],
+    ['a large nested union', deep(150, 40_000), tooLarge],
+    // Long text is written a fixed number of times, however many alternatives list, merge, require or compare it.
+    ['long listed text', kinds(300, [text]), []],
+    ['long merged text', union(300, minimum => ({ allOf: [shared, { enum: ['b', 'c'] }], minimum }), { enum: [text, 'b'] }), []],
+    ['a long required name', union(300, minProperties => ({ allOf: [shared], minProperties }), { required: [[text]] }), []],
+    ['long tags', responding(order(Object.fromEntries(range(100, index => [`p${index}`, { anyOf: [
+      order({ [`tag${index}`]: shared }), order({ [`tag${index}`]: { const: 1 } }),
+    ] }]))), { components: { schemas: { Shared: { enum: [text] } } } }), []],
+  ];
+  for (const [label, document, expected] of cases) {
+    await context.test(label, async () => {
+      const { found, written } = await measure(document);
+      assert.deepEqual(found, expected);
+      assert.ok(written < size * 20, `${written} characters`);
+    });
+  }
+  // A change is still found among shared values.
+  assert.deepEqual(summary(await diff(kinds(30, names(200)), kinds(30, names(201)))), ['response-type-widened medium 200 /kind']);
+});
+
 test('long chains of references and unions end', async () => {
   const chain = (length: number, link: (ref: Json) => Json) => {
     const schemas = Object.fromEntries(Array.from({ length }, (_, index) =>
