@@ -1583,3 +1583,196 @@ test('the graph store keeps nothing of a query that has ended', async t => {
     assert.equal(specification.deref(), undefined, fails ? 'after an error' : 'after a result');
   }
 });
+
+test('a field changed to false is compared as one that is gone', async () => {
+  const text = { type: 'string' };
+  const removed = ['response-field-removed high 200 /name'];
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [order({ name: text }), order({ name: false }), removed],
+    [order({ name: {} }), order({ name: { not: {} } }), removed],
+    [order({ name: {} }, ['name']), order({ name: false }, ['name']), removed],
+    [order({ name: false }, ['name']), order({ name: false }, ['name']), []],
+    // The other alternative still describes the field.
+    [order({ name: text }), { anyOf: [order({ id: text, name: text }, ['id']), order({ name: false })] }, []],
+    [order({ name: false }), order({ name: false }), []],
+    [order({ name: false }), order({}), []],
+    [order({ name: false }), order({ name: text }), []],
+    // Nothing is allowed where false stands for a whole value, so that is no widening either.
+    [text, false, ['response-type-changed high 200']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+  // A request has to include this field and cannot, which still breaks a consumer.
+  assert.deepEqual(summary(await diff(posting({ schema: order({}) }), posting({ schema: order({ name: false }, ['name']) }))),
+    ['request-field-required high body /name']);
+});
+
+test('a request object is open whether or not it says so', async () => {
+  const send = (schema: unknown) => posting({ schema });
+  const customer = (required: string[]) => ({ customer: order({ id: { type: 'string' } }, required) });
+  const nested = (value: Json) => order({ buyer: value });
+  for (const open of [{ type: 'object' }, order({}), { type: 'object', additionalProperties: true }, { type: 'object', additionalProperties: {} }]) {
+    const cases: [after: Json, expected: string[]][] = [
+      [{ ...order(customer(['id'])), additionalProperties: true }, ['request-field-required high body /customer/id']],
+      [{ ...order(customer(['id'])), additionalProperties: false }, ['request-field-required high body /customer/id']],
+      [{ ...order(customer([])), additionalProperties: true }, []],
+      // Naming a new field in an object that does not describe its other fields is an ordinary addition.
+      [order(customer(['id'])), []],
+      [open, []],
+    ];
+    for (const [after, expected] of cases) {
+      assert.deepEqual(summary(await diff(send(open), send(after))), expected, JSON.stringify([open, after]));
+      assert.deepEqual(summary(await diff(send(nested(open)), send(nested(after)))),
+        expected.map(change => change.replace('/customer', '/buyer/customer')), JSON.stringify([open, after]));
+    }
+  }
+});
+
+test('a response that only one version names is validated too', async () => {
+  const get = (responses: Json) => spec({ '/orders': { get: { responses: { 200: jsonBody({}), ...responses } } } });
+  for (const [before, after] of [[get({}), get({ 404: null })], [get({ 404: null }), get({})]])
+    await assert.rejects(diff(before, after), /not a valid OpenAPI/, JSON.stringify([before, after]));
+  assert.deepEqual(await diff(get({}), get({ 404: {} })), []);
+  assert.deepEqual(await diff(get({}), get({ 'x-note': null })), []);
+  // The other version may not have the operation at all.
+  const adding = (responses: Json) => spec({ ...get({}).paths, '/items': { get: { responses } } });
+  await assert.rejects(diff(get({}), adding({ 200: null })), /not a valid OpenAPI/);
+  await assert.rejects(diff(adding({ 200: null }), get({})), /not a valid OpenAPI/);
+  assert.deepEqual(await diff(get({}), adding({ 200: {}, 'x-note': null })), []);
+  assert.deepEqual(summary(await diff(adding({ 200: {} }), get({}))), ['endpoint-removed high']);
+});
+
+test('closing a typed dictionary narrows a response', async () => {
+  const text = { type: 'string' };
+  const dictionary = (additionalProperties: unknown, properties: Json = {}) => ({ ...order(properties), additionalProperties });
+  const narrowed = ['response-type-narrowed medium 200 /*'];
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [dictionary(text), dictionary(false), narrowed],
+    [dictionary(text), dictionary({ not: {} }), narrowed],
+    [dictionary(text), dictionary(false, { name: text }), narrowed],
+    [{ allOf: [dictionary(text), order({})] }, { allOf: [dictionary(false), order({})] }, narrowed],
+    [order({ names: dictionary(text) }), order({ names: dictionary(false) }), ['response-type-narrowed medium 200 /names/*']],
+    // An open object promised nothing about its other fields.
+    [dictionary(true), dictionary(false), []],
+    [order({ name: text }), dictionary(false, { name: text }), []],
+    [dictionary(false), dictionary(false), []],
+    [dictionary(text), dictionary(text, { name: text }), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+});
+
+test('a named field also follows the dictionary of another allOf clause', async () => {
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const row = (required: string[] = []) => order({ id: text }, required);
+  const clauses = (property: unknown, dictionary: Json) => ({ allOf: [order({ total: property }), { type: 'object', ...dictionary }] });
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [responding(order({ total: number })), responding(clauses(number, { additionalProperties: integer })),
+      ['response-type-narrowed medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: number })), responding(clauses(number, { additionalProperties: integer })),
+      // The dictionary already had a limit, so its own change covers the field.
+      ['response-type-narrowed medium 200 /*']],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: integer })),
+      ['response-type-narrowed medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: integer })),
+      responding(clauses(number, { properties: { total: true }, additionalProperties: integer })), ['response-type-widened medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: false })),
+      ['response-field-removed high 200 /total']],
+    [posting({ schema: order({ total: row() }) }), posting({ schema: clauses(row(), { additionalProperties: row(['id']) }) }),
+      ['request-field-required high body /total/id', 'request-field-required high body /*/id']],
+    // The clause leaves alone each field that it names itself, and a pattern may describe the field instead.
+    [responding(order({ total: number })), responding(clauses(number, { properties: { total: true }, additionalProperties: true })), []],
+    [responding(clauses(number, { properties: { total: true }, additionalProperties: true })),
+      responding(clauses(number, { properties: { total: true }, additionalProperties: integer })), []],
+    [responding(clauses(number, { additionalProperties: true })),
+      responding(clauses(number, { patternProperties: { '^t': number }, additionalProperties: integer })), []],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: true })), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)).sort(), expected.sort(), JSON.stringify([before, after]));
+});
+
+test('a change to a field is left out only when its dictionary has the same change', async () => {
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const dictionary = (additionalProperties: unknown, properties: Json = {}) => ({ ...order(properties), additionalProperties });
+  const total = (property: unknown) => order({ total: property });
+  const both = { type: ['number', 'string'] };
+  const cases: [before: Json[], after: Json[], expected: string[]][] = [
+    // One of two dictionaries starts to limit the field, and the other fields stay the same.
+    [[total(number), dictionary(number), dictionary(integer, { total: true })], [total(number), dictionary(number), dictionary(integer)],
+      ['response-type-narrowed medium 200 /total']],
+    // The dictionary already allowed only integers.
+    [[total(number), dictionary(integer)], [total(integer), dictionary(integer)], []],
+    [[total(number), dictionary(number)], [total(integer), dictionary(number)], ['response-type-narrowed medium 200 /total']],
+    // The field changes in another way than its dictionary, because no number is a text.
+    [[total(number), dictionary(both)], [total(number), dictionary(text)], ['response-type-narrowed medium 200 /*', 'response-field-removed high 200 /total']],
+    // The field changes on its own as well.
+    [[total(number), dictionary(number)], [total(integer), dictionary(integer)],
+      ['response-type-narrowed medium 200 /total', 'response-type-narrowed medium 200 /*']],
+    // The same holds further inside.
+    [[total(order({ id: number })), dictionary(order({ id: number }))], [total(order({ id: number })), dictionary(order({ id: integer }))],
+      ['response-type-narrowed medium 200 /*/id']],
+    [[total(order({ id: number })), dictionary(order({}))], [total(order({ id: number })), dictionary(order({ name: text }))], []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding({ allOf: before }), responding({ allOf: after }))).sort(), expected.sort(), JSON.stringify([before, after]));
+  const send = (required: string[]) => posting({ schema: { allOf: [total(order({})), dictionary(order({ id: text }, required))] } });
+  assert.deepEqual(summary(await diff(send([]), send(['id']))), ['request-field-required high body /*/id']);
+});
+
+test('the order of keys in a listed object means nothing', async () => {
+  const row = { type: 'object' };
+  const listing = (...values: unknown[]) => responding({ ...row, enum: values });
+  const first = { a: 1, b: { c: [{ d: 1, e: 2 }], f: 3 } };
+  const second = { b: { f: 3, c: [{ e: 2, d: 1 }] }, a: 1 };
+  assert.deepEqual(await diff(listing(first), listing(second)), []);
+  assert.deepEqual(await diff(listing(first, { a: 2 }), listing({ a: 2 }, second)), []);
+  assert.deepEqual(summary(await diff(listing(first), listing({ ...second, a: 2 }))),
+    ['response-type-narrowed medium 200', 'response-type-widened medium 200']);
+  assert.deepEqual(summary(await diff(listing({ a: [1, 2] }), listing({ a: [2, 1] }))),
+    ['response-type-narrowed medium 200', 'response-type-widened medium 200']);
+  // Such a value can also tell variants apart.
+  const variants = (one: unknown, two: unknown, total: string) => responding({ oneOf: [
+    order({ kind: { enum: [one] }, total: { type: total } }, ['kind']), order({ kind: { enum: [two] }, name: {} }, ['kind']),
+  ] });
+  assert.deepEqual(await diff(variants(first, { z: 1 }, 'number'), variants(second, { z: 1 }, 'number')), []);
+  assert.deepEqual(summary(await diff(variants(first, { z: 1 }, 'number'), variants(second, { z: 1 }, 'integer'))),
+    ['response-type-narrowed medium 200 /total']);
+});
+
+test('YAML names that become the same text are refused', () => {
+  const read = (rest: string, start = '') => () =>
+    importOpenApi(`${start}openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {} } } } }\n${rest}`).drafts.length;
+  const invalid = /not valid JSON or YAML/;
+  for (const names of ['1: a, "1": b', 'true: a, "true": b', '0x10: a, "16": b', 'null: a, "": b', '&n one: a, *n : b', '&n 1: a, x: { *n : b, "1": c }'])
+    assert.throws(read(`x: { ${names} }`), invalid, names);
+  for (const names of ['1: a, "01": b', 'true: a, "True": b', 'null: a, "null": b', '&n one: a, two: *n', '&n 1: a, x: { *n : b }'])
+    assert.equal(read(`x: { ${names} }`)(), 1, names);
+  // A field written beside a merged one replaces it.
+  assert.equal(read('x: { <<: { 1: a }, "1": b }', '%YAML 1.1\n---\n')(), 1);
+  assert.throws(() => importOpenApi('openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {}, "200": {} } } } }'), invalid);
+  // The parser would name a field after the alias itself when it stands for a date or bytes.
+  const version11 = '%YAML 1.1\n---\n';
+  for (const value of ['2020-01-01', '!!binary YQ==']) {
+    assert.throws(read(`x: &n ${value}\ny: { *n : a, "*n": b }`, version11), invalid, value);
+    assert.equal(read(`x: &n ${value}\ny: { a: *n, "*n": b }`, version11)(), 1, value);
+    assert.equal(read(`x: { ${value} : a, other: b }`, version11)(), 1, value);
+  }
+  assert.equal(read('x: &n one\ny: { *n : a, "*n": b }', version11)(), 1);
+});
+
+test('an ordered YAML map is read as a map', () => {
+  const head = 'openapi: 3.1.0\n';
+  const paths = 'paths: { /a: { get: { responses: { 200: {} } } } }\n';
+  const ordered = '\npaths: !!omap\n- /b: { get: { responses: { 200: {} } } }\n- /a: { get: { responses: { 200: {} } } }\n';
+  for (const start of ['', '%YAML 1.1\n---\n']) {
+    const read = (rest: string) => importOpenApi(start + head + rest);
+    assert.deepEqual(read(ordered).drafts.map(({ scenario }) => scenario.payload.title), ['GET /b', 'GET /a']);
+    // A list of servers is not a map, whatever its items look like.
+    assert.throws(() => read(`${paths}servers: !!omap\n- url: http://127.0.0.1:4000`), /not a valid OpenAPI/);
+    assert.equal(read(`${paths}servers:\n- url: http://127.0.0.1:4000`).warnings.length, 0);
+    assert.equal(read(`${paths}x: !!omap []`).drafts.length, 1);
+    for (const items of ['[a: 1, a: 2]', '[1: a, "1": b]', '[a]', '[{ a: 1, b: 2 }]'])
+      assert.throws(() => read(`${paths}x: !!omap ${items}`), /not valid JSON or YAML/, items);
+  }
+});

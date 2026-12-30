@@ -1,6 +1,6 @@
 // The parser is opaque, so everything here that a small file could multiply is refused or counted before the parser does it.
 import {
-  type Alias, type Document, type DocumentOptions, Lexer, type ParseOptions, type SchemaOptions,
+  type Alias, type CollectionTag, type Document, type DocumentOptions, Lexer, type ParseOptions, type SchemaOptions, YAMLMap,
   isAlias, isCollection, isMap, isPair, isScalar, parseDocument,
 } from 'yaml';
 
@@ -27,14 +27,27 @@ function read<Result>(parse: () => Result): Result {
   }
 }
 
+// The parser's own ordered map compares each name with all the others and is not JSON data. Without this tag,
+// the parser would read a plain list.
+const orderedMap: CollectionTag = {
+  tag: 'tag:yaml.org,2002:omap', collection: 'seq',
+  resolve({ items }, onError) {
+    const map = new YAMLMap();
+    for (const item of items) {
+      if (isMap(item) && item.items.length === 1) map.items.push(item.items[0]);
+      else onError('An ordered map is a list of single fields.');
+    }
+    return map;
+  },
+};
+
 const options: ParseOptions & DocumentOptions & SchemaOptions = {
   // Warnings and detailed errors would copy parts of the file.
   logLevel: 'error', prettyErrors: false,
   // The parser compares each name with all the others, so checkNodes looks for a repeated one instead.
   uniqueKeys: false,
-  // An ordered map does the same, and it is not JSON data.
   resolveKnownTags: false,
-  customTags: tags => tags.filter(tag => typeof tag === 'string' || tag.tag !== 'tag:yaml.org,2002:omap'),
+  customTags: tags => [...tags.filter(tag => typeof tag === 'string' || tag.tag !== orderedMap.tag), orderedMap],
 };
 
 /** Refuse brackets and indicators that nest deeply on a few lines, because the parser needs far more memory than the file. */
@@ -73,6 +86,8 @@ function checkNodes(document: Document, spend: (count: number) => void) {
   // The parser looks for each alias among the anchors and aliases before it.
   const uses = new Map<Alias, { source: unknown; before: number }>();
   const extents = new Map<unknown, Extent>();
+  // The names so far in the map of each field.
+  const namesOf = new Map<unknown, Set<string>>();
   const seen: Extent = { nodes: 0, aliases: 0, values: 0 };
   let marked = 0;
   const merged: unknown[] = [];
@@ -97,6 +112,15 @@ function checkNodes(document: Document, spend: (count: number) => void) {
       const key = isAlias(node.key) ? anchors.get(node.key.source) : node.key;
       // The parser would write the whole collection as text to use it as a name.
       if (isCollection(key)) invalidText();
+      // It would use the text of the alias as the name when the value is a date or bytes.
+      if (isAlias(node.key) && isScalar(key) && typeof (key.value ?? '') === 'object') invalidText();
+      const names = namesOf.get(node);
+      if (names && isScalar(key)) {
+        // The parser writes each name as text, and null as an empty one.
+        const name = String(key.value ?? '');
+        if (names.has(name)) invalidText();
+        names.add(name);
+      }
       if (isMergeKey(key)) merged.push(node.value);
       left.push(node.value, node.key);
       continue;
@@ -114,9 +138,11 @@ function checkNodes(document: Document, spend: (count: number) => void) {
       const { nodes, aliases, values } = seen;
       left.push(() => extents.set(node, { nodes: seen.nodes - nodes, aliases: seen.aliases - aliases, values: seen.values - values }));
     }
-    const names = isMap(node) ? node.items.map(({ key }) => key).filter(isScalar).map(({ value }) => value) : [];
-    if (new Set(names).size < names.length) invalidText();
-    for (let index = node.items.length - 1; index >= 0; index--) left.push(node.items[index]);
+    const names = new Set<string>();
+    for (let index = node.items.length - 1; index >= 0; index--) {
+      left.push(node.items[index]);
+      if (isMap(node)) namesOf.set(node.items[index], names);
+    }
   }
 
   const weighed = new Set<unknown>();

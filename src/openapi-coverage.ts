@@ -54,6 +54,20 @@ export const everySibling = ({ arms, own }: Branch, holds: (schema: unknown) => 
   arms.every((schema, index) => index === own || holds(schema));
 export const someSibling = (branch: Branch, holds: (schema: unknown) => boolean) => !everySibling(branch, schema => !holds(schema));
 
+/** Whether a schema without a union allows no value at all, as false does. */
+export const isRefused = (shape: Shape) => {
+  const { not } = shape.constraints;
+  return isImpossible(shape) || not === true || (isNode(not) && !sizeOf(not));
+};
+
+/** What a schema says about a field, or undefined when it says nothing. */
+export function fieldOf(spec: Specification, { properties, dictionaries }: Shape, name?: string): unknown {
+  const schemas = dictionaries.filter(({ named, patterned }) => !patterned && !named.has(name)).map(({ schema }) => schema);
+  if (properties.has(name)) schemas.unshift(properties.get(name));
+  if (schemas.includes(false)) return false;
+  return schemas.length ? spec.combine('allOf', schemas) : undefined;
+}
+
 function bounds({ minimum, exclusiveMinimum, maximum, exclusiveMaximum }: Shape['constraints']) {
   const pick = (inclusive: unknown, exclusive: unknown, fallback: number) =>
     isNumber(exclusive) ? { at: exclusive, open: true } : { at: isNumber(inclusive) ? inclusive : fallback, open: false };
@@ -139,10 +153,7 @@ export class Coverage {
   }
 
   #isRefused(shape: Shape): boolean {
-    if (!this.#refused.has(shape)) {
-      const { not } = shape.constraints;
-      this.#refused.set(shape, isImpossible(shape) || not === true || (isNode(not) && !sizeOf(not)));
-    }
+    if (!this.#refused.has(shape)) this.#refused.set(shape, isRefused(shape));
     return this.#refused.get(shape);
   }
 
@@ -222,13 +233,9 @@ export class Coverage {
     return spec.shape(schema).constraints[this.#hidden] === true;
   }
 
-  /** What a schema says about a field, or undefined when it says nothing. */
-  #field(spec: Specification, { properties, dictionaries }: Shape, name?: string): unknown {
-    this.#step(dictionaries.length);
-    const schemas = dictionaries.filter(({ named, patterned }) => !patterned && !named.has(name)).map(({ schema }) => schema);
-    if (properties.has(name)) schemas.unshift(properties.get(name));
-    if (schemas.includes(false)) return false;
-    return schemas.length ? spec.combine('allOf', schemas) : undefined;
+  #field(spec: Specification, shape: Shape, name?: string): unknown {
+    this.#step(shape.dictionaries.length);
+    return fieldOf(spec, shape, name);
   }
 
   /** What the alternatives of a schema say about a field together. */
