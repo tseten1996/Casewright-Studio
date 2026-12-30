@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
 import { checkLocalUrl } from './local-runner.js';
+import { type ApprovedFaults, InjectedFault, type InjectedRecord, withFaultInjection } from './resilience.js';
 import { validateScenario } from './scenario.js';
 import { sensitiveSegment } from './sensitive.js';
 
@@ -213,11 +214,13 @@ function usable(value: unknown): value is Value {
 export type ApiStepReport = Pick<ApiStep, 'name' | 'method' | 'path'> & {
   status?: number; passed: boolean; assertions: (ScenarioAssertion & { passed: boolean })[];
 };
-export type ApiScenarioResult = { passed: boolean; message?: string; steps: ApiStepReport[] };
+export type ApiScenarioResult = { passed: boolean; message?: string; steps: ApiStepReport[]; faults?: InjectedRecord[] };
 
 export type ApiRunOptions = ApiTarget & {
   // Values for the {{env.NAME}} placeholders that the host chose to share with this application.
   credentials?: Record<string, string>;
+  // Faults to apply between this runner and the application.
+  faults?: ApprovedFaults;
 };
 
 const malformedJson = new Error('returned malformed JSON.');
@@ -239,11 +242,22 @@ function parseBody(text: string, contentType = '') {
   }
 }
 
+// Answers as a proxy in front of the application would.
+function injectedReply(error: unknown) {
+  if (!(error instanceof InjectedFault)) throw error;
+  const { status, retryAfter, message } = error;
+  return {
+    status, body: { error: message },
+    headers: { 'content-type': 'application/json', ...(retryAfter !== undefined && { 'retry-after': String(retryAfter) }) },
+  };
+}
+
 export async function runApiScenario(
   scenarioInput: unknown, specInput: unknown, options: ApiRunOptions, signal?: AbortSignal,
 ): Promise<ApiScenarioResult> {
   const { steps } = checkApproved(scenarioInput, specInput, options);
   const { origin, credentials = {} } = options;
+  const faults = options.faults && withFaultInjection(options.faults, { origin, targets: { http: steps.map(step => step.name) } }, signal);
   const values = new Map<string, Value>();
   for (const key of credentialNames(steps)) {
     if (!Object.hasOwn(credentials, key) || !credentials[key]) throw new Error(`Provide a value for ${key} before running this scenario.`);
@@ -263,7 +277,7 @@ export async function runApiScenario(
   const stop = () => { context.dispose().catch(() => {}); };
   signal?.addEventListener('abort', stop, { once: true });
 
-  async function send({ path, method, headers = {}, body }: ApiStep) {
+  async function request({ path, method, headers = {}, body }: ApiStep) {
     const url = origin + fill(path, encodeURIComponent);
     checkLocalUrl(url, origin);
     const response = await context.fetch(url, {
@@ -274,6 +288,9 @@ export async function runApiScenario(
     const received = response.headers();
     return { status: response.status(), headers: received, body: parseBody(await response.text(), received['content-type']) };
   }
+
+  const send = (step: ApiStep) => faults
+    ? faults.call('http', step.name, () => request(step)).catch(injectedReply) : request(step);
 
   // Returns the reason for a failure.
   async function runStep(step: ApiStep, report: ApiStepReport): Promise<string | undefined> {
@@ -316,7 +333,7 @@ export async function runApiScenario(
     await context.dispose();
   }
   const passed = reports.length === steps.length && reports.every(report => report.passed);
-  return { passed, ...(message && { message }), steps: reports };
+  return { passed, ...(message && { message }), steps: reports, ...(faults && { faults: faults.injected }) };
 }
 
 // Each helper repeats what the runner does, because an exported test cannot import Casewright.

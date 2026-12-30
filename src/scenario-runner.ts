@@ -148,21 +148,22 @@ export function agentRunner({ spec, approvedSpecDigest, source }: {
       const checked = validateAgentSpec(spec);
       if (agentSpecDigest(checked) !== approvedSpecDigest)
         throw new Error('The agent specification changed after approval. Review and approve this version.');
-      const { passed, violation, graph } = await runAgentScenario(scenario, checked, source(), signal);
-      return { passed, message: violation?.message, evidence: { ...(violation && { rule: violation.rule }), graph } };
+      const { passed, violation, graph, faults } = await runAgentScenario(scenario, checked, source(), signal);
+      return { passed, message: violation?.message, evidence: { ...(violation && { rule: violation.rule }), graph, ...(faults && { faults }) } };
     },
   };
 }
 
 // The specification holds the requests, so it needs its own stored human approval beside the scenario's.
-export function apiRunner({ appOrigin, spec, approved, credentials }: {
+export function apiRunner({ appOrigin, spec, approved, credentials, faults }: {
   appOrigin: string; spec: unknown;
-} & Pick<ApiRunOptions, 'approved' | 'credentials'>): ScenarioRunner {
+} & Pick<ApiRunOptions, 'approved' | 'credentials' | 'faults'>): ScenarioRunner {
   return {
     kind: 'api',
     async run(scenario, { signal }) {
-      const { passed, message, steps } = await runApiScenario(scenario, spec, { origin: appOrigin, approved, credentials }, signal);
-      return { passed, message, evidence: { steps } };
+      const { passed, message, steps, faults: injected } = await runApiScenario(
+        scenario, spec, { origin: appOrigin, approved, credentials, faults }, signal);
+      return { passed, message, evidence: { steps, ...(injected && { faults: injected }) } };
     },
   };
 }
