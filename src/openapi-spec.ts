@@ -1,0 +1,343 @@
+// A specification is untrusted data. Nothing here opens a file or a network connection.
+import { isDeepStrictEqual } from 'node:util';
+import { parse as parseYaml } from 'yaml';
+
+export type Node = Record<string, unknown>;
+// One schema with its references followed and its allOf members merged.
+// Types and listed values are always arrays here, and an empty one means that no value is allowed.
+export type Shape = {
+  properties: Map<string, unknown>;
+  required: Set<string>;
+  // The schema of the fields that no member names, or false when they are refused. Undefined when no member limits them.
+  others: unknown;
+  // Each additionalProperties of a member, with the names it leaves alone. Members beside it can name more.
+  dictionaries: { schema: unknown; named: Set<string>; patterned: boolean }[];
+  unions: Node[];
+  constraints: Node;
+};
+export type Operation = { method: string; route: string; item: Node; operation: Node };
+
+const maxBytes = 2 * 1024 * 1024;
+export const maxNesting = 200;
+// References can expand a small file without end, so count the schemas visited too.
+export const maxVisits = 200_000;
+
+const methods = ['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace'];
+export const formats = ['email', 'uri', 'uuid', 'date-time', 'date', 'time', 'ipv4', 'ipv6'];
+const annotations = new Set([
+  'title', 'description', 'default', 'example', 'examples', 'deprecated', 'readOnly', 'writeOnly', 'xml', 'externalDocs',
+  'discriminator', 'contentMediaType', 'contentEncoding', 'contentSchema', '$comment', '$schema', '$id', '$anchor', '$defs',
+]);
+
+// How two values of a limit are merged.
+const tightest = new Map([
+  ['minimum', Math.max], ['exclusiveMinimum', Math.max], ['maximum', Math.min], ['exclusiveMaximum', Math.min],
+]);
+
+export const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && !Array.isArray(value);
+export const isAnnotation = (key: string) => annotations.has(key) || key.startsWith('x-');
+// These two change which fields a body must have. Other annotations never affect a check.
+const isNote = (key: string) => isAnnotation(key) && key !== 'readOnly' && key !== 'writeOnly';
+export const isPrimitive = (value: unknown) => value === null || typeof value !== 'object';
+export const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
+export const isNumber = (value: unknown): value is number => typeof value === 'number';
+
+export function invalid(): never {
+  throw new Error('The file is not a valid OpenAPI specification.');
+}
+
+// Only a missing section counts as empty. A null one is malformed.
+export function nodeOf(value: unknown = {}): Node {
+  return isNode(value) ? value : invalid();
+}
+
+export function listOf(value: unknown = []): unknown[] {
+  return Array.isArray(value) ? value : invalid();
+}
+
+export function jsonType(value: unknown) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return Number.isInteger(value) ? 'integer' : typeof value;
+}
+
+export const allowsType = (types: unknown[], type: unknown) => types.includes(type) || (type === 'integer' && types.includes('number'));
+
+export function commonTypes(first: unknown[], second: unknown[]) {
+  return [...new Set([...first.filter(type => allowsType(second, type)), ...second.filter(type => allowsType(first, type))])];
+}
+
+function commonValues(first: unknown[], second: unknown[]) {
+  const known = new Set(second.map(value => JSON.stringify(value)));
+  return first.filter(value => known.has(JSON.stringify(value)));
+}
+
+// OpenAPI 3.0 writes an exclusive limit as a flag that belongs to the limit in the same schema.
+function withNumericLimits(schema: Node): Node {
+  const limits = { ...schema };
+  for (const [limit, exclusive] of [['minimum', 'exclusiveMinimum'], ['maximum', 'exclusiveMaximum']]) {
+    const flag = limits[exclusive];
+    if (typeof flag !== 'boolean') continue;
+    delete limits[exclusive];
+    if (!flag || limits[limit] === undefined) continue;
+    limits[exclusive] = limits[limit];
+    delete limits[limit];
+  }
+  return limits;
+}
+
+/** Leave out the inclusive or exclusive limit that the other one already implies. */
+function dropImpliedLimits(constraints: Node) {
+  const { minimum, exclusiveMinimum, maximum, exclusiveMaximum } = constraints;
+  if (isNumber(minimum) && isNumber(exclusiveMinimum)) delete constraints[exclusiveMinimum >= minimum ? 'minimum' : 'exclusiveMinimum'];
+  if (isNumber(maximum) && isNumber(exclusiveMaximum)) delete constraints[exclusiveMaximum <= maximum ? 'maximum' : 'exclusiveMaximum'];
+}
+
+function parseDocument(source: string): unknown {
+  if (typeof source !== 'string') throw new Error('The specification must be text.');
+  if (Buffer.byteLength(source) > maxBytes) throw new Error('The specification is larger than 2 MiB.');
+  const text = source.replace(/^\uFEFF/, '');
+  try {
+    return JSON.parse(text);
+  } catch {
+    // YAML can also start with a brace, so try it next.
+  }
+  try {
+    // Aliases stay within the parser's expansion limit, and warnings would print file contents.
+    return parseYaml(text, { logLevel: 'error' });
+  } catch {
+    // Parser errors quote the file.
+    throw new Error('The specification is not valid JSON or YAML.');
+  }
+}
+
+function checkDocument(document: Node) {
+  const seen = new Set<unknown>([document]);
+  // A loop instead of recursion, because imported data can nest deeply.
+  let level: unknown[] = [document];
+  for (let depth = 0; level.length; depth++) {
+    if (depth > maxNesting) throw new Error('The specification is nested too deeply.');
+    const next: unknown[] = [];
+    for (const value of level) {
+      if (isNode(value) && typeof value.$ref === 'string' && !value.$ref.startsWith('#'))
+        throw new Error('The specification uses an external $ref. Bundle it into one file first.');
+      for (const child of Object.values(value)) {
+        if (isPrimitive(child) || seen.has(child)) continue;
+        seen.add(child);
+        next.push(child);
+      }
+    }
+    level = next;
+  }
+}
+
+type Alternatives = { keyword: string; schemas: unknown[] };
+
+export class Specification {
+  readonly root: Node;
+  readonly operations: Operation[];
+  readonly #shapes = new Map<unknown, Shape>();
+  readonly #ids = new Map<unknown, number>();
+  readonly #combined = new Map<string, Node>();
+  readonly #alternatives = new Map<Shape, Alternatives | undefined>();
+  #visits = 0;
+
+  constructor(source: string) {
+    const document = parseDocument(source);
+    if (!isNode(document) || !/^3(?:\.|$)/.test(String(document.openapi)))
+      throw new Error('Only OpenAPI 3.x specifications are supported.');
+    checkDocument(document);
+    this.root = document;
+    this.operations = Object.entries(nodeOf(document.paths)).filter(([route]) => route.startsWith('/'))
+      .flatMap(([route, value]) => {
+        const item = this.resolve(value);
+        return methods.filter(method => Object.hasOwn(item, method))
+          .map(method => ({ method: method.toUpperCase(), route, item, operation: nodeOf(item[method]) }));
+      });
+  }
+
+  visit() {
+    if (++this.#visits > maxVisits) throw new Error('The specification is too large when its references are followed.');
+  }
+
+  id(value: unknown): number {
+    if (!this.#ids.has(value)) this.#ids.set(value, this.#ids.size);
+    return this.#ids.get(value);
+  }
+
+  target(ref: string): unknown {
+    let value: unknown = this.root;
+    try {
+      for (const part of decodeURIComponent(ref.slice(1)).split('/').slice(1)) {
+        const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
+        value = Object.hasOwn(value as object, key) ? (value as Node)[key] : undefined;
+      }
+    } catch {
+      value = undefined;
+    }
+    // An anchor such as #Order has no path, so it would otherwise name the whole document.
+    if (value === undefined || (ref !== '#' && !ref.startsWith('#/'))) throw new Error('A $ref in the specification cannot be resolved.');
+    return value;
+  }
+
+  /** Follow references until something else is found. */
+  resolve(value: unknown): Node {
+    return nodeOf(this.#follow(value, ({ $ref }) => typeof $ref === 'string'));
+  }
+
+  #follow(value: unknown, isAlias: (node: Node) => boolean): unknown {
+    const seen = new Set<unknown>();
+    while (isNode(value) && isAlias(value)) {
+      if (seen.has(value)) throw new Error('A $ref in the specification cannot be resolved.');
+      seen.add(value);
+      value = this.target(value.$ref as string);
+    }
+    return value;
+  }
+
+  /** Join schemas into one. The same schemas give the same object, so a recursive schema still repeats. */
+  combine(keyword: 'allOf' | 'anyOf', schemas: unknown[]): unknown {
+    const unique = [...new Set(schemas)];
+    if (unique.length === 1) return unique[0];
+    const key = [keyword, ...unique.map(schema => this.id(schema))].join();
+    if (!this.#combined.has(key)) this.#combined.set(key, { [keyword]: unique });
+    return this.#combined.get(key);
+  }
+
+  // OpenAPI 3.0 ignores everything beside a reference.
+  #isAlias({ $ref, ...rest }: Node) {
+    return typeof $ref === 'string' && (/^3(?:\.0|$)/.test(String(this.root.openapi)) || Object.keys(rest).every(isNote));
+  }
+
+  /** An object whose field is present with one of these JSON values. */
+  tagged(name: string, values: string[]): Node {
+    const key = JSON.stringify([name, values]);
+    const property = { enum: values.map(value => JSON.parse(value)) };
+    if (!this.#combined.has(key)) this.#combined.set(key, { properties: Object.fromEntries([[name, property]]), required: [name] });
+    return this.#combined.get(key);
+  }
+
+  shape(reference: unknown): Shape {
+    const schema = this.#follow(reference, node => this.#isAlias(node));
+    const known = this.#shapes.get(schema);
+    if (known) return known;
+    const members = new Set([schema]);
+    const parts: Node[] = [];
+    // Members added inside the loop are visited too.
+    for (const member of members) {
+      this.visit();
+      if (member === true) continue;
+      const { $ref, allOf, ...rest } = member === false ? { not: {} } : nodeOf(member);
+      if (typeof $ref === 'string') {
+        members.add(this.target($ref));
+        if (this.#isAlias(member as Node)) continue;
+      }
+      for (const part of listOf(allOf)) members.add(part);
+      if (!Object.keys(rest).every(isNote)) parts.push(rest);
+    }
+    const shape = this.#merge(parts);
+    this.#shapes.set(schema, shape);
+    return shape;
+  }
+
+  #merge(parts: Node[]): Shape {
+    const properties = new Map<string, unknown[]>();
+    const required = new Set<string>();
+    const items: unknown[] = [];
+    const unions: Node[] = [];
+    const others: unknown[] = [];
+    const dictionaries: Shape['dictionaries'] = [];
+    let types: unknown[] | undefined;
+    let values: unknown[] | undefined;
+    // Without a prototype, a key such as __proto__ is only a key.
+    const constraints: Node = Object.create(null);
+    for (const { nullable, ...part } of parts.map(withNumericLimits)) {
+      if (part.additionalProperties !== undefined) {
+        others.push(part.additionalProperties);
+        dictionaries.push({
+          schema: part.additionalProperties, named: new Set(Object.keys(nodeOf(part.properties))), patterned: part.patternProperties !== undefined,
+        });
+      }
+      const extra = nullable === true ? [null] : [];
+      if (nullable === true && part.type === undefined) constraints.nullable = true;
+      for (const [key, value] of Object.entries(part)) {
+        switch (key) {
+          case 'properties':
+            for (const [name, property] of Object.entries(nodeOf(value))) properties.set(name, [...properties.get(name) ?? [], property]);
+            break;
+          case 'required':
+            for (const name of listOf(value)) required.add(String(name));
+            break;
+          case 'type': {
+            const allowed = [value, ...extra.map(jsonType)].flat();
+            // JSON Schema has seven types, and comparing endless lists would be slow.
+            if (allowed.length > 8) invalid();
+            types = types ? commonTypes(types, allowed) : allowed;
+            break;
+          }
+          case 'enum': case 'const': {
+            const allowed = [...key === 'enum' ? listOf(value) : [value], ...extra];
+            values = values ? commonValues(values, allowed) : allowed;
+            break;
+          }
+          case 'items': items.push(value); break;
+          // Members merged earlier have already lost a constraint.
+          case 'conflict': constraints.conflict = true; break;
+          case 'anyOf': case 'oneOf': unions.push({ [key]: listOf(value) }); break;
+          default:
+            if (isAnnotation(key)) constraints[key] ||= value;
+            else if (tightest.has(key) && isNumber(value) && isNumber(constraints[key]))
+              constraints[key] = tightest.get(key)(constraints[key], value);
+            else if (constraints[key] === undefined) constraints[key] = value;
+            // Keep the first value, which is still true of the merged schema, and mark the other as left out.
+            else if (!isDeepStrictEqual(constraints[key], value)) constraints.conflict = true;
+        }
+      }
+    }
+    dropImpliedLimits(constraints);
+    // This keyword sees only the properties beside it, so merged properties would change its meaning.
+    if (parts.length > 1 && (constraints.additionalProperties ?? true) !== true) {
+      delete constraints.additionalProperties;
+      constraints.conflict ??= 'dictionaries';
+    }
+    if (types) constraints.type = types;
+    if (values) constraints.enum = types ? values.filter(value => allowsType(types, jsonType(value))) : values;
+    if (items.length) constraints.items = this.combine('allOf', items);
+    return {
+      properties: new Map(Array.from(properties, ([name, schemas]) => [name, this.combine('allOf', schemas)])),
+      required, unions, constraints, dictionaries,
+      others: others.includes(false) ? false : others.length ? this.combine('allOf', others) : undefined,
+    };
+  }
+
+  /** The possible alternatives of the first anyOf or oneOf, each including the constraints beside it. */
+  alternatives(shape: Shape): Alternatives | undefined {
+    if (!this.#alternatives.has(shape)) this.#alternatives.set(shape, this.#split(shape));
+    return this.#alternatives.get(shape);
+  }
+
+  #split({ properties, required, others: additionalProperties, unions, constraints }: Shape): Alternatives | undefined {
+    if (!unions.length) return;
+    const [union, ...others] = unions;
+    const [[keyword, options]] = Object.entries(union);
+    // The whole schema is nullable, not each alternative.
+    const { nullable, ...rest } = constraints;
+    const beside = properties.size || required.size || others.length || Object.keys(rest).some(key => !isAnnotation(key));
+    if (!beside) return { keyword, schemas: listOf(options) };
+    const common = {
+      ...rest, properties: Object.fromEntries(properties), required: [...required],
+      ...(additionalProperties === undefined ? {} : { additionalProperties }),
+    };
+    const schemas = listOf(options).map(option => this.combine('allOf', [common, option, ...others]));
+    return { keyword, schemas: schemas.filter(schema => !isImpossible(this.shape(schema))) };
+  }
+}
+
+export const isImpossible = ({ constraints }: Shape) => [constraints.type, constraints.enum].some(allowed => Array.isArray(allowed) && !allowed.length);
+
+export function typesOf({ properties, required, constraints: { type, items, additionalProperties } }: Shape): unknown[] {
+  if (type !== undefined) return listOf(type);
+  // Authors often leave out the type beside these keywords.
+  if (properties.size || required.size || additionalProperties !== undefined) return ['object'];
+  return items === undefined ? [] : ['array'];
+}

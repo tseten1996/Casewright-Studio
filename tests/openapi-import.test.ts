@@ -669,7 +669,9 @@ test('a field described only by its dictionary is compared with a schema of its 
     [responding(dictionary(number)), responding(dictionary(number, { total: integer })), ['response-type-narrowed medium 200 /total']],
     [responding(dictionary(number)), responding(dictionary(number, { total: number })), []],
     [responding(dictionary(number)),
-      responding({ oneOf: [dictionary(number), dictionary(false, { total: text })] }), ['response-type-widened medium 200 /total']],
+      responding({ oneOf: [dictionary(number), dictionary(false, { total: text })] }),
+      // Both alternatives match an empty object, so oneOf refuses it.
+      ['response-type-narrowed medium 200', 'response-type-widened medium 200 /total']],
     [send(dictionary(row())), send(dictionary(row(), { customer: row(['id']) })), newId],
     [send(dictionary(row())), send(dictionary(row(), { customer: row() })), []],
     [send(dictionary(row(['id']))), send(dictionary(row(['id']), { customer: row(['id']) })), []],
@@ -821,4 +823,130 @@ test('a comparison refuses a location that drafting would not keep', async () =>
   }
   // An ordinary field name can mention a credential, and drafting keeps it.
   assert.deepEqual(summary(await diff(responding(order({ password: {} })), responding(order({})))), ['response-field-removed high 200 /password']);
+});
+
+test('a tag stays optional only when another variant accepts every body without it', async () => {
+  const text = { type: 'string' }, number = { type: 'number' }, integer = { type: 'integer' };
+  const row = (kind: string, id: Json, required: string[] = [], extra: Json = {}) =>
+    order({ kind: { const: kind }, id, ...extra }, ['id', ...required]);
+  const union = (keyword: string) => (...schemas: Json[]) => ({ [keyword]: schemas });
+  const [oneOf, anyOf] = [union('oneOf'), union('anyOf')];
+  const newKind = ['request-field-required high body /kind'];
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [oneOf(row('a', number), row('b', integer)), oneOf(row('a', number, ['kind']), row('b', integer)), newKind],
+    [oneOf(row('a', number), row('b', integer)), oneOf(row('b', integer), row('a', number, ['kind'])), newKind],
+    [anyOf(row('a', number), row('b', integer)), anyOf(row('a', number, ['kind']), row('b', integer)), newKind],
+    // The other variant accepts every number.
+    [oneOf(row('a', number), row('b', number)), oneOf(row('a', number, ['kind']), row('b', number)), []],
+    [oneOf(row('a', integer), row('b', number)), oneOf(row('a', integer, ['kind']), row('b', number)), []],
+    [oneOf(row('a', { enum: [1, 2] }), row('b', integer)), oneOf(row('a', { enum: [1, 2] }, ['kind']), row('b', integer)), []],
+    // It accepts only some types, values, lengths, items or nested fields of the old one.
+    [oneOf(row('a', { type: ['string', 'null'] }), row('b', text)), oneOf(row('a', { type: ['string', 'null'] }, ['kind']), row('b', text)), newKind],
+    [oneOf(row('a', text), row('b', { enum: ['x'] })), oneOf(row('a', text, ['kind']), row('b', { enum: ['x'] })), newKind],
+    [oneOf(row('a', text), row('b', { ...text, minLength: 2 })), oneOf(row('a', text, ['kind']), row('b', { ...text, minLength: 2 })), newKind],
+    [oneOf(row('a', { type: 'array', items: number }), row('b', { type: 'array', items: integer })),
+      oneOf(row('a', { type: 'array', items: number }, ['kind']), row('b', { type: 'array', items: integer })), newKind],
+    [oneOf(row('a', order({ x: number })), row('b', order({ x: integer }))),
+      oneOf(row('a', order({ x: number }), ['kind']), row('b', order({ x: integer }))), newKind],
+    // The old variant allowed any value for a field that only the other one describes.
+    [oneOf(row('a', number), row('b', number, [], { note: text })), oneOf(row('a', number, ['kind']), row('b', number, [], { note: text })), newKind],
+    // With oneOf, a body that both variants accept now needs the tag to choose one.
+    [oneOf(row('a', number), row('b', number, ['kind'])), oneOf(row('a', number), row('b', number)), newKind],
+    [anyOf(row('a', number), row('b', number)), oneOf(row('a', number), row('b', number)), newKind],
+    [oneOf(row('a', number), row('b', number, ['kind'])), anyOf(row('a', number), row('b', number)), []],
+    // The variant that accepted bodies without the tag is gone.
+    [oneOf(row('a', number), row('b', integer, ['kind'])), oneOf(row('c', integer), row('b', integer, ['kind'])), newKind],
+  ];
+  for (const [before, after, expected] of cases) {
+    assert.deepEqual(summary(await diff(posting({ schema: before }), posting({ schema: after }))), expected, JSON.stringify([before, after]));
+    assert.deepEqual(await diff(posting({ schema: after }), posting({ schema: after })), [], JSON.stringify(after));
+  }
+  const [before, after] = [[], ['kind']].map(required => responding(oneOf(row('a', number, required), row('b', integer))));
+  assert.deepEqual([before, after].map(document => accepts(document, { id: 1.5 })), [true, false]);
+  // A response makes the opposite promise.
+  assert.deepEqual(summary(await diff(after, before)), ['response-field-optional medium 200 /kind']);
+});
+
+test('a body that several alternatives of oneOf allow is compared as refused', async () => {
+  const text = { type: 'string' }, number = { type: 'number' }, integer = { type: 'integer' };
+  const narrowed = ['response-type-narrowed medium 200'], widened = ['response-type-widened medium 200'];
+  const a = order({ a: text }, ['a']), b = order({ b: text }, ['b']);
+  const variant = (kind: string) => order({ kind: { const: kind } }, ['kind']);
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [number, { oneOf: [number, integer] }, narrowed],
+    [number, { oneOf: [integer, number] }, narrowed],
+    [number, { anyOf: [number, integer] }, []],
+    [{ oneOf: [number, integer] }, number, widened],
+    [{ anyOf: [number, integer] }, { oneOf: [number, integer] }, narrowed],
+    [{ oneOf: [number, integer] }, { anyOf: [number, integer] }, widened],
+    [{ oneOf: [number, integer] }, { oneOf: [integer, number] }, []],
+    // Another alternative outside the exclusive union still allows the value.
+    [number, { anyOf: [{ oneOf: [number, integer] }, number] }, []],
+    [{ anyOf: [{ oneOf: [number, integer] }, number] }, { oneOf: [number, integer] }, narrowed],
+    // Alternatives without a common value refuse nothing.
+    [{ anyOf: [text, number] }, { oneOf: [text, number] }, []],
+    [{ enum: ['x', 'y'] }, { oneOf: [{ const: 'x' }, { const: 'y' }] }, []],
+    [number, { oneOf: [{ ...number, maximum: 0 }, { ...number, exclusiveMinimum: 0 }] }, []],
+    [{ anyOf: [variant('a'), variant('b')] }, { oneOf: [variant('a'), variant('b')] }, []],
+    [{ anyOf: [{ ...text, format: 'date' }, { ...text, format: 'uuid' }] }, { oneOf: [{ ...text, format: 'date' }, { ...text, format: 'uuid' }] }, []],
+    // The old schema never allowed the shared value.
+    [text, { oneOf: [text, number, integer] }, widened],
+    [{ anyOf: [a, b] }, { oneOf: [a, b] }, narrowed],
+    [{ oneOf: [a, b] }, { oneOf: [b, a] }, []],
+    [{ oneOf: [a, b] }, { oneOf: [order({ a: text, c: text }, ['a']), b] }, []],
+    [{ enum: ['x', 'y'] }, { oneOf: [{ enum: ['x', 'y'] }, { const: 'x' }] }, narrowed],
+    [order({ id: number }), order({ id: { oneOf: [number, integer] } }), ['response-type-narrowed medium 200 /id']],
+    [{ type: 'array', items: number }, { type: 'array', items: { oneOf: [number, integer] } }, ['response-type-narrowed medium 200 /*']],
+    [number, { allOf: [number, { oneOf: [number, integer] }] }, narrowed],
+  ];
+  for (const [before, after, expected] of cases) {
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+    for (const same of [before, after]) assert.deepEqual(await diff(responding(same), responding(same)), [], JSON.stringify(same));
+  }
+  const exclusive = responding({ oneOf: [number, integer] });
+  assert.deepEqual([1, 1.5].map(value => accepts(exclusive, value)), [false, true]);
+  // An unchanged union that repeats an alternative is not a change, even inside another one.
+  const repeated = responding({ oneOf: [number, { oneOf: [number, integer, integer] }] });
+  assert.deepEqual(await diff(repeated, repeated), []);
+});
+
+test('a field that one variant without a tag newly requires is flagged', async () => {
+  const text = { type: 'string' }, number = { type: 'number' };
+  const a = order({ a: text }, ['a']), b = order({ b: text }, ['b']);
+  const send = (schema: Json) => posting({ schema });
+  const needs = (...names: string[]) => names.map(name => `request-field-required high body /${name}`);
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [send({ oneOf: [a, b] }), send({ oneOf: [a, order({ b: text, c: text }, ['b', 'c'])] }), needs('c')],
+    [send({ oneOf: [a, b] }), send({ oneOf: [order({ b: text, c: text }, ['b', 'c']), a] }), needs('c')],
+    [send({ oneOf: [order({ id: number }), order({ id: text })] }),
+      send({ oneOf: [order({ id: number, x: text }, ['x']), order({ id: text })] }), needs('x')],
+    [send(order({ a: text, b: text })), send({ anyOf: [a, b] }), needs('a', 'b')],
+    // A closed object never had the fields that are now required.
+    [send({ ...order({}), additionalProperties: false }), send({ anyOf: [a, b] }), needs('a', 'b')],
+    [send({ oneOf: [a, b] }), send({ oneOf: [a, order({ b: text, c: text }, ['b'])] }), []],
+    [send({ oneOf: [a, b] }), send({ oneOf: [b, a] }), []],
+    [send({ oneOf: [a, b] }), send({ oneOf: [a, b, order({ c: text }, ['c'])] }), []],
+    [responding({ oneOf: [a, order({ b: text, c: text }, ['b', 'c'])] }), responding({ oneOf: [a, order({ b: text, c: text }, ['b'])] }),
+      ['response-field-optional medium 200 /c']],
+    [responding({ oneOf: [a, b] }), responding({ oneOf: [a, order({ b: text, c: text }, ['b', 'c'])] }), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)), expected, JSON.stringify([before, after]));
+});
+
+test('a comparison of large and recursive unions ends', async () => {
+  const kinds = Array.from({ length: 60 }, (_, index) => `kind${index}`);
+  const tree = (id: Json) => {
+    const schemas = Object.fromEntries(kinds.map(kind =>
+      [kind, order({ kind: { const: kind }, id, next: { $ref: '#/components/schemas/Any' } }, ['kind'])]));
+    const Any = { oneOf: kinds.map(kind => ({ $ref: `#/components/schemas/${kind}` })) };
+    return responding({ $ref: '#/components/schemas/Any' }, { components: { schemas: { ...schemas, Any } } });
+  };
+  assert.deepEqual(await diff(tree({ type: 'number' }), tree({ type: 'number' })), []);
+  assert.deepEqual(summary(await diff(tree({ type: 'number' }), tree({ type: 'integer' }))), ['response-type-narrowed medium 200 /id']);
+  // Comparing every pair of a very long union stops with an error instead of an incomplete list.
+  const long = (keyword: string) =>
+    responding({ [keyword]: Array.from({ length: 1_500 }, (_, index) => ({ type: 'integer', minimum: index, maximum: index })) });
+  assert.deepEqual(await diff(long('oneOf'), long('oneOf')), []);
+  await assert.rejects(diff(long('anyOf'), long('oneOf')), /too large/);
 });
