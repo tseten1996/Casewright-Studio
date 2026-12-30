@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  draftFailureIssue, failureIssueDelivery, failureIssueDigest, type FailureIssueDraft,
+} from '../src/failure-issue-draft.js';
+import { fakeAdapter, parseRef } from '../src/integrations.js';
+import { buildProof } from '../src/proof.js';
+import { scenarioDigest, type Scenario } from '../src/scenario.js';
+import { RunnerRegistry, runScenario, type ScenarioRunOutcome, type ScenarioRunResult } from '../src/scenario-runner.js';
+
+const commit = '0123456789abcdef0123456789abcdef01234567';
+const orders: Scenario = {
+  format: 'casewright-scenario/v1', kind: 'api',
+  payload: { title: 'List orders', url: 'http://127.0.0.1:4000/orders', method: 'GET', status: 200 },
+};
+const statusCheck = { check: 'equals', path: '/status', value: 200, passed: false };
+const serverError: ScenarioRunOutcome = {
+  passed: false, message: 'Step "List" expected status 200, received 500.',
+  evidence: { steps: [
+    { name: 'Create', method: 'POST', path: '/orders', status: 201, passed: true, assertions: [] },
+    { name: 'List', method: 'GET', path: '/orders', status: 500, passed: false, assertions: [statusCheck] },
+  ] },
+};
+
+function runOf(scenario: Scenario, outcome: ScenarioRunOutcome): Promise<ScenarioRunResult> {
+  const registry = new RunnerRegistry();
+  registry.register({ kind: scenario.kind, run: async () => outcome });
+  return runScenario(scenario, { registry, approvedDigest: scenarioDigest(scenario) });
+}
+
+test('a draft states the cause, diff, linked components, steps and exact digests', async () => {
+  const changed = [{ kind: 'api_endpoint', key: 'GET /orders' }, { kind: 'file', key: 'src/other.ts' }] as const;
+  const draft = await draftFailureIssue({
+    scenario: orders, run: await runOf(orders, serverError), commit,
+    history: {
+      scenario: 'shop/1', changed: [...changed],
+      graph: { dependentScenarios: async ({ kind }) =>
+        kind === 'api_endpoint' ? [{ kind: 'scenario', key: 'shop/1', confidence: 'verified' }] : [] },
+    },
+  });
+  assert.equal(draft.title, 'Application defect: List orders');
+  assert.equal(draft.commit, commit);
+  assert.equal(draft.scenarioDigest, scenarioDigest(orders));
+  assert.ok(draft.body.includes(commit) && draft.body.includes(scenarioDigest(orders)));
+  assert.match(draft.body, /HTTP 500/);
+  assert.match(draft.body, /```diff\nList: equals at \/status\n- expected: \{"value":200\}\n\+ actual: 500\n```/);
+  assert.match(draft.body, /api_endpoint GET \/orders/);
+  assert.doesNotMatch(draft.body, /other\.ts/);
+  assert.match(draft.body, /POST \/orders\nGET \/orders/);
+});
+
+test('a database draft shows the failed check and says when a value was not recorded', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'db',
+    payload: { title: 'One order', query: 'SELECT id FROM orders', rows: 1 } };
+  const { body } = await draftFailureIssue({ scenario, commit, run: await runOf(scenario, {
+    passed: false, message: 'Database check "Totals" failed at /count.',
+    evidence: { dbAssertions: [
+      { name: 'Fine', passed: true, count: 1, results: [{ check: 'equals', path: '/count', value: 1, passed: true }] },
+      { name: 'Totals', passed: false, count: 3, results: [
+        { check: 'equals', path: '/count', value: 1, passed: false },
+        { check: 'equals', path: '/rows/0/total', value: 5, passed: false },
+      ] },
+    ] },
+  }) });
+  assert.match(body, /Totals: equals at \/count\n- expected: \{"value":1\}\n\+ actual: 3\n/);
+  assert.match(body, /\/rows\/0\/total\n- expected: \{"value":5\}\n\+ actual: not recorded\n/);
+  assert.doesNotMatch(body, /Fine/);
+  assert.match(body, /SELECT id FROM orders/);
+});
+
+test('a browser draft stops at the failed step and leaves out typed values', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'browser', payload: {
+    title: 'Send form', url: 'http://127.0.0.1:4000/form',
+    steps: [
+      { action: 'fill', locator: { by: 'label', name: 'Nickname' }, value: 'zebra' },
+      { action: 'click', locator: { by: 'role', role: 'button', name: 'Send' } },
+      { action: 'visible', locator: { by: 'text', name: 'Thanks' } },
+    ],
+  } };
+  const { body } = await draftFailureIssue({ scenario, commit, run: await runOf(scenario, {
+    passed: false, message: 'Step 2 failed after zebra.', evidence: { failedStep: 2 },
+  }) });
+  assert.match(body, /open http:\/\/127\.0\.0\.1:4000\/form\nfill .*Nickname.*\nclick .*Send/);
+  assert.doesNotMatch(body, /zebra|Thanks/);
+});
+
+test('secrets in run output never appear in the draft', async () => {
+  const run = await runOf(orders, serverError);
+  // Unlike runScenario output, this result was never scrubbed.
+  const leaked: ScenarioRunResult = { ...run,
+    message: 'Authorization: Bearer abcd1234efgh5678 for pin 48\u200b21 and password: hunter',
+    evidence: { steps: [{
+      name: 'Log gh\u200bp_abcdefghijklmnop1234', method: 'GET', path: '/orders?token=zyxw9876vuts5432', status: 500, passed: false,
+      assertions: [
+        { check: 'equals', path: '/body/password', value: 'swordfish', passed: false },
+        { check: 'equals', path: '/body', value: { apiKey: 'plainword', note: 'say "quoted\nsecret"' }, passed: false },
+        { check: 'equals', path: '/body/text', value: 'x'.repeat(150) + 'sk-abcdefghijklmnop1234567890', passed: false },
+      ],
+    }] } };
+  const text = JSON.stringify(await draftFailureIssue({
+    scenario: orders, run: leaked, commit, secrets: ['4821', 'say "quoted\nsecret"'],
+  }));
+  assert.doesNotMatch(text, /abcd1234|4821|hunter|ghp_|zyxw|swordfish|plainword|quoted|sk-a/);
+  assert.match(text, /\[REDACTED\]/);
+});
+
+test('run output cannot leave its code block', async () => {
+  const run = { ...await runOf(orders, serverError), message: 'x\n````\n@team [link](http://evil.example)' };
+  const { body } = await draftFailureIssue({ scenario: orders, run, commit });
+  assert.match(body, /`````text\nx\n````\n@team \[link\]\(http:\/\/evil\.example\)\n`````/);
+});
+
+test('long evidence stays small enough to deliver', async () => {
+  const long = 'word '.repeat(400);
+  const run = { ...await runOf(orders, serverError), message: long, evidence: { steps: Array.from({ length: 50 }, (_, i) => ({
+    name: long, method: 'GET', path: `/orders/${i}/` + 'a'.repeat(1900), status: 500, passed: i < 49,
+    assertions: i < 49 ? [] : Array.from({ length: 100 }, () => ({ ...statusCheck, value: long })),
+  })) } };
+  const { body } = await draftFailureIssue({ scenario: orders, run, commit });
+  assert.ok(body.length < 14_000, String(body.length));
+  assert.match(body, /90 more failed checks/);
+  assert.match(body, /30 earlier steps/);
+  assert.match(body, /\/orders\/49\//);
+});
+
+test('a draft needs a failed run of the same scenario and a full commit SHA', async () => {
+  const run = await runOf(orders, serverError);
+  const other = { ...orders, payload: { ...orders.payload, title: 'Other' } } as Scenario;
+  const mismatch = { message: 'Choose a failed run of this scenario version.' };
+  await assert.rejects(draftFailureIssue({ scenario: other, run, commit }), mismatch);
+  await assert.rejects(draftFailureIssue({ scenario: orders, run: { ...run, verdict: 'passed' }, commit }), mismatch);
+  for (const bad of ['0123456', 'main', commit + '\n@team', undefined])
+    await assert.rejects(draftFailureIssue({ scenario: orders, run, commit: bad }), { message: 'Give the full commit SHA that was tested.' });
+});
+
+const destination = 'acme/store/issues/3';
+const edits: Record<string, (draft: FailureIssueDraft) => FailureIssueDraft> = {
+  title: draft => ({ ...draft, title: draft.title + '.' }),
+  body: draft => ({ ...draft, body: draft.body + ' ' }),
+  commit: draft => ({ ...draft, commit: 'f'.repeat(40), body: draft.body.replace(commit, 'f'.repeat(40)) }),
+  scenarioDigest: draft => ({ ...draft, scenarioDigest: 'e'.repeat(64),
+    body: draft.body.replace(draft.scenarioDigest, 'e'.repeat(64)) }),
+};
+const ordersDraft = async () => draftFailureIssue({ scenario: orders, run: await runOf(orders, serverError), commit });
+
+function delivery() {
+  const adapter = fakeAdapter();
+  return { adapter, ...failureIssueDelivery({ adapter, destinations: [parseRef(destination)] }) };
+}
+
+test('sending posts the exact reviewed text once', async () => {
+  const { adapter, review, send } = delivery();
+  const draft = await ordersDraft();
+  const { confirmation, text } = review(draft, destination);
+  assert.ok(text.includes(draft.title) && text.includes(draft.body));
+  assert.equal(adapter.sent.length, 0);
+  const request = { draft, destination, confirmation, confirm: true };
+  assert.deepEqual(await send(request), { delivered: true, destination });
+  assert.deepEqual(adapter.sent, [{ ref: destination, body: text }]);
+  await assert.rejects(send(request), { message: 'Review and confirm this issue draft again.' });
+  assert.equal(adapter.sent.length, 1);
+});
+
+test('nothing is sent without a fresh confirmation of this draft and destination', async () => {
+  const draft = await ordersDraft();
+  const stale = { message: 'Review and confirm this issue draft again.', status: 403 };
+  for (const [field, edit] of Object.entries(edits)) {
+    const { adapter, review, send } = delivery();
+    const { confirmation } = review(draft, destination);
+    await assert.rejects(send({ draft: edit(draft), destination, confirmation, confirm: true }), stale, field);
+    // A failed attempt also uses up the confirmation.
+    await assert.rejects(send({ draft, destination, confirmation, confirm: true }), stale, field);
+    assert.equal(adapter.sent.length, 0);
+  }
+  const { adapter, review, send } = delivery();
+  for (const change of [
+    { confirm: 'true' }, { confirm: undefined }, { confirmation: undefined },
+    { confirmation: '00000000-0000-4000-8000-000000000000' }, { destination: 'acme/store/issues/4' },
+  ]) await assert.rejects(send({ draft, destination, confirmation: review(draft, destination).confirmation, confirm: true, ...change }), stale);
+  const other = 'acme/store/issues/4';
+  await assert.rejects(send({ draft, destination: other, confirmation: review(draft, other).confirmation, confirm: true }), { status: 403 });
+  assert.equal(adapter.sent.length, 0);
+});
+
+test('an edited draft with a secret or without its digests cannot be reviewed', async () => {
+  const { review } = delivery();
+  const draft = await ordersDraft();
+  for (const secret of ['token=abcd1234efgh', '[REDACTED]'])
+    assert.throws(() => review({ ...draft, body: `${draft.body}\n${secret}` }, destination), /may contain secrets or redacted data/);
+  for (const change of [
+    { body: draft.body.replace(commit, '') }, { body: draft.body.replace(draft.scenarioDigest, '') },
+    { title: 'Two\nlines' }, { title: '' }, { body: draft.body + '\u202e' }, { extra: true },
+  ]) assert.throws(() => review({ ...draft, ...change }, destination), { message: 'Invalid issue draft.' });
+});
+
+test('a Proof Pack includes only the approved version of a draft', async () => {
+  const draft = await ordersDraft();
+  const input = {
+    title: 'Checkout', planDigest: 'a'.repeat(64), target: 'http://127.0.0.1:4387/demo',
+    createdAt: '2026-01-01T00:00:00.000Z', run: { passed: false, browser: 'Chromium' },
+    scrub: { redactions: {}, flagged: [] }, files: ['verdict.json'],
+  };
+  const approvedDigest = failureIssueDigest(draft);
+  const { verdict, markdown } = buildProof({ ...input, failureIssue: { draft, approvedDigest } });
+  assert.deepEqual(verdict.failureIssue, { draftDigest: approvedDigest, commit, scenarioDigest: draft.scenarioDigest });
+  assert.ok(markdown.includes(draft.title) && markdown.includes(draft.body));
+  assert.ok(markdown.endsWith('Review and attach files manually.'));
+
+  assert.ok(!('failureIssue' in buildProof(input).verdict));
+  const stale = { message: 'Review and approve this version of the issue draft first.' };
+  for (const [field, edit] of Object.entries(edits))
+    assert.throws(() => buildProof({ ...input, failureIssue: { draft: edit(draft), approvedDigest } }), stale, field);
+  assert.throws(() => buildProof({ ...input, failureIssue: { draft } }), stale);
+  const unsafe = { ...draft, body: draft.body + '\ntoken=abcd1234efgh' };
+  assert.throws(() => buildProof({ ...input, failureIssue: { draft: unsafe, approvedDigest: failureIssueDigest(unsafe) } }),
+    /may contain secrets/);
+});

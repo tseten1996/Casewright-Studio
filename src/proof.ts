@@ -1,4 +1,5 @@
 import type { failureCause } from './failure.js';
+import { approvedFailureIssue } from './failure-issue-draft.js';
 import { configuredSecrets, hasCredential } from './sensitive.js';
 import { localOrigin } from './local-runner.js';
 import { z } from 'zod';
@@ -14,6 +15,8 @@ export type ProofInput = {
   title: unknown; planDigest: unknown; target: unknown; createdAt: unknown;
   run: unknown; scrub: unknown; files: unknown;
   guardSignOff?: unknown; lintWaivers?: unknown;
+  // Take the digest from the stored human approval of the draft.
+  failureIssue?: { draft: unknown; approvedDigest?: unknown };
 };
 
 export type ProofVerdict = {
@@ -22,6 +25,7 @@ export type ProofVerdict = {
   browser: string; failedStep?: number; cause?: string; durationMs?: number;
   redactions: Record<string, number>; screenshotsNeedingReview: number; reviewRequired: boolean;
   lintWaivers: number; weakenedAssertionsSignedOff: number; files: string[];
+  failureIssue?: ReturnType<typeof approvedFailureIssue>['link'];
 };
 
 const causes = z.enum([
@@ -67,6 +71,7 @@ export function buildProof(input: ProofInput): { verdict: ProofVerdict; markdown
   const { title, planDigest, target, createdAt, run, scrub, files, guardSignOff, lintWaivers } = result.data;
   if (configuredSecrets().some(secret => files.some(path => path.includes(secret))))
     throw new Error('Invalid proof file.');
+  const issue = input.failureIssue && approvedFailureIssue(input.failureIssue.draft, input.failureIssue.approvedDigest);
   const { passed, cancelled, ...details } = run;
   const verdict: ProofVerdict = {
     schema: 'casewright.proof/v1', verdict: cancelled ? 'cancelled' : passed ? 'passed' : 'failed',
@@ -75,6 +80,7 @@ export function buildProof(input: ProofInput): { verdict: ProofVerdict; markdown
     screenshotsNeedingReview: scrub.flagged.filter(flag => flag.reason === 'screenshot').length,
     reviewRequired: scrub.flagged.length > 0,
     lintWaivers, weakenedAssertionsSignedOff: guardSignOff, files,
+    ...(issue && { failureIssue: issue.link }),
   };
   const duration = run.durationMs === undefined ? '—' : run.durationMs + ' ms';
   const markdown = [
@@ -85,6 +91,7 @@ export function buildProof(input: ProofInput): { verdict: ProofVerdict; markdown
     'Redactions: ' + (Object.entries(scrub.redactions).map(([key, n]) => key + ': ' + n).join(', ') || '0'),
     `${verdict.screenshotsNeedingReview} screenshots need human review before sharing`,
     '', '### Bundle files', ...files.map(path => '- `' + path + '`'), '',
+    ...(issue ? ['## Failure issue draft', '', issue.text, ''] : []),
     'Generated locally. Nothing was posted to GitHub. Review and attach files manually.',
   ].join('\n');
   return { verdict, markdown };

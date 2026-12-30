@@ -93,6 +93,19 @@ The order of assertions does not matter, and neither does the order of database 
 
 An invalid candidate throws an error that does not quote it. The guard treats a changed `url`, `query` or `prompt` as an input, so check that the new one still tests the same thing. Assertions inside a separate API, database or agent specification are not part of the candidate. Changing one needs a new approval of that specification.
 
+### Failure issue drafts
+
+`draftFailureIssue({ scenario, run, commit, history, secrets })` in `src/failure-issue-draft.ts` turns a failed run into a Markdown issue draft. It has no screen or server route yet, and it sends nothing. `commit` is the full SHA of the application commit that was tested, and `history` is the same as for [triage](#triage-and-repair).
+
+The draft states the commit and scenario digest, the triage verdict, the failed assertions, the changed components that the graph links to the scenario, and the steps up to the failure. It shows received values only for an HTTP status or a row count, because the runners leave out other values. Typed values are left out too. Run output is scrubbed again and stays inside code blocks. Pass any other values to hide in `secrets`.
+
+A person must review the exact text before it leaves Studio. Any edit to the draft needs a new review:
+
+- **Proof Pack:** pass `failureIssue: { draft, approvedDigest }` to `buildProof`. Take `approvedDigest` from a stored human approval of `failureIssueDigest(draft)`. The draft is added to the summary, and its digests to the verdict.
+- **Delivery:** `failureIssueDelivery(integration)` has two steps. `review(draft, destination)` returns the exact text and a `confirmation`. After a person confirms, `send({ draft, destination, confirmation, confirm: true })` posts it as a comment on an [allow-listed issue](../README.md#connected-apps-optional). Each confirmation allows one attempt. Studio never creates an issue.
+
+Both refuse text that may contain a secret or that still contains `[REDACTED]`. Edit those lines out of the draft, then review it again.
+
 ## CI regression gate
 
 `src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
