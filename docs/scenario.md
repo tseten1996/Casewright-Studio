@@ -68,6 +68,31 @@ The [assertions](#assertions) read `count` and `rows`. To check references, sele
 
 Only the exact value `confirmDisposableWrites: true` also allows one write statement in each check. Set it only after a person confirms that the database is disposable. Both adapters above stay read-only, so a write also needs your own `DbAdapter`.
 
+### Triage and repair
+
+`triageScenarioFailure(run, history)` in `src/triage.ts` explains a failed `runScenario` result. Fixed rules read its evidence without a model call. It has no screen or server route yet, and the verdict is a hint.
+
+| Verdict | Evidence |
+| --- | --- |
+| `dependency-failure` | A known connection error, HTTP 502, 503 or 504 instead of the expected status, a database that is shutting down or out of resources, or an agent that returned an error |
+| `contract-drift` | A failed `schema` assertion, malformed JSON, a missing value to extract, a missing PostgreSQL table or column, or a tool result outside its contract. Also another wrong result when a linked API endpoint, database table or MCP tool changed |
+| `app-defect` | Another unexpected HTTP 5xx, or a repeated request with a different result. Also a wrong API or database result that passed before or whose linked code changed |
+| `ai-regression` | An agent that broke a rule of its [specification](#agent-trajectories), such as a wrong tool or a write without approval |
+| `flaky` | The same version failed, passed and failed again, no linked change is known, and the evidence does not already name another cause |
+| `undetermined` | Anything else, including runner errors and gaps in a test setup |
+
+`history` is optional. Studio does not store scenario runs yet, so pass earlier results as `runs`. Leave out runs that used another API, database or agent specification, because the scenario digest does not cover those. Pass `graph`, the `scenario` key such as `project/ID`, and the entities that `changed` since the last pass, for example the endpoints from [comparing two versions](#comparing-two-versions). Only changes that the graph links to the scenario count. If the graph cannot be read, triage uses the run and its earlier results. A breach of an agent safety rule, such as a missing approval, is always `ai-regression`, even when the run then passed its deadline. Any other run past its deadline is `flaky` or `undetermined`, because its evidence is partial.
+
+The order of assertions does not matter, and neither does the order of database checks whose queries ran. An unexpected status decides first, then a repeated request with a different result, then a failed `schema` assertion.
+
+`proposeScenarioHeal({ scenario, run, candidate, history })` in `src/self-heal.ts` checks a repaired scenario from any untrusted source, including its `assertions`. It returns one of these and never saves, approves or runs anything:
+
+- **`draft`:** the complete scenario `before` and `after`, the verdict and the guard report. The draft has a new digest, so a person must review and approve it before it can run.
+- **`rejected`:** [`guardScenario`](#assertions) found a weakening, or the candidate changes the blueprint link or nothing at all. Removing or changing a `schema` assertion is always a weakening. If a contract changed on purpose, a person must edit the expected result.
+- **`unavailable`:** the run is not a failure of this version, or the verdict is `app-defect`, `dependency-failure` or `flaky`. Browser scenarios use [locator repair](model.md#agent-adapters-and-self-healing) instead.
+
+An invalid candidate throws an error that does not quote it. The guard treats a changed `url`, `query` or `prompt` as an input, so check that the new one still tests the same thing. Assertions inside a separate API, database or agent specification are not part of the candidate. Changing one needs a new approval of that specification.
+
 ## CI regression gate
 
 `src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
