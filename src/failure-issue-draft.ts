@@ -4,10 +4,11 @@ import { type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { urlCredentials } from './blueprint.js';
 import { holdsPrivateValue, privateName } from './cassette.js';
 import { deliver, deliveryText, type Integration, integrationErrors } from './integrations.js';
+import { isAssertion, resolveRowSteps, type Step } from './plan.js';
 import { scenarioDigest, type Scenario, validateScenario } from './scenario.js';
 import { replaceValues, type ScenarioRunResult, typedValues } from './scenario-runner.js';
 import { emptyReport, scrubText, secretsFromEnv } from './scrubber.js';
-import { isFieldValueAction, sensitive, sensitiveSegment, sensitiveWorkflowValue } from './sensitive.js';
+import { configuredSecrets, isFieldValueAction, sensitive, sensitiveSegment, sensitiveWorkflowValue } from './sensitive.js';
 import { holdsSharedCredential } from './shared-credentials.js';
 import { triageScenarioFailure, type ScenarioHistory, type ScenarioTriage, type ScenarioVerdict } from './triage.js';
 
@@ -47,15 +48,22 @@ const expectedFields: Record<ScenarioAssertion['check'], string[]> = {
 const checks = z.array(z.looseObject({
   check: z.enum(['equals', 'schema', 'threshold', 'matches', 'oneOf']), path: z.string(), passed: z.boolean(),
 }));
+const failedStep = z.int().positive().optional().catch(undefined);
 const evidenceSchema = z.object({
   steps: z.array(z.object({
     name: z.string(), method: z.string(), path: z.string(), status: z.number().optional(), assertions: checks,
   })).default([]).catch([]),
   dbAssertions: z.array(z.object({ name: z.string(), count: z.number().optional(), results: checks })).default([]).catch([]),
-  failedStep: z.int().positive().optional().catch(undefined),
+  failedStep,
+  // One result for each data row of a browser plan, in the same order.
+  rows: z.array(z.object({ passed: z.boolean(), message: z.string().optional().catch(undefined), failedStep })).default([]).catch([]),
 });
 type Evidence = z.infer<typeof evidenceSchema>;
-type Clean = (text: string, max?: number) => string;
+type Clean = {
+  text(input: string, max?: number): string;
+  // One line without the characters in "drop".
+  line(input: string, drop?: string): string;
+};
 
 // The cassette rules skip weak values, because plans and traces may use such words. An issue does not need them.
 // Before a colon, these names are usually prose, such as "Reset: failed", so there only the cassette rules apply.
@@ -85,14 +93,20 @@ function cleaner(secrets: string[], typed: string[]): Clean {
   // Remove hidden characters first, because one inside a secret would stop it from being recognized.
   const visible = (text: string) => text.replace(terminalCodes, '').replace(hiddenCharacters, '');
   const [knownSecrets, knownTyped] = [secrets, typed].map(values => values.map(visible));
-  return (input, max = 160) => {
+  function clean(input: string, max: number, format = (text: string) => text) {
     // Removing a line break or a known value can change the name before a credential, so also check the text as it came.
     if (holdsCredential(input.replace(terminalCodes, '').replace(lineEnds, '\n'))) return marker;
     const report = emptyReport();
-    const text = scrubText(replaceValues(visible(input), knownSecrets, knownTyped, report) as string, report);
+    const replaceKnown = (text: string) => replaceValues(text, knownSecrets, knownTyped, report) as string;
+    // Formatting can split a known value or put one together, so replace them before and after it.
+    const text = scrubText(replaceKnown(format(replaceKnown(visible(input)))), report);
     if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
+  }
+  return {
+    text: (input, max = 160) => clean(input, max),
+    line: (input, drop = '') => clean(input, 160, text => oneLine(drop ? text.replaceAll(drop, '') : text)),
   };
 }
 
@@ -106,10 +120,10 @@ function block(language: string, lines: string[]) {
 }
 
 function valueText(value: unknown, clean: Clean) {
-  return oneLine(clean(JSON.stringify(value, (key, child) => {
+  return clean.line(JSON.stringify(value, (key, child) => {
     if (child !== null && sensitiveSegment(key)) return marker;
-    return typeof child === 'string' ? clean(child, Infinity) : child;
-  })));
+    return typeof child === 'string' ? clean.text(child, Infinity) : child;
+  }));
 }
 
 function expectation(result: Evidence['steps'][number]['assertions'][number], clean: Clean) {
@@ -132,26 +146,47 @@ function failedChecks({ steps, dbAssertions }: Evidence, clean: Clean): string[]
   return sources.flatMap(({ name, results, actual }) => results.filter(({ passed }) => !passed)
     .map(result => [
       // No colon after the name, because "Create token:" would look like a credential.
-      `${oneLine(clean(name))} (${result.check} at ${oneLine(clean(result.path)) || 'the whole result'})`,
+      `${clean.line(name)} (${result.check} at ${clean.line(result.path) || 'the whole result'})`,
       `- expected: ${expectation(result, clean)}`,
       // Runners leave out other received values, because they can be private.
-      `+ actual: ${clean(String((actual as Record<string, number>)[result.path] ?? 'not recorded'))}`,
+      `+ actual: ${clean.line(String((actual as Record<string, number>)[result.path] ?? 'not recorded'))}`,
     ].join('\n')));
 }
 
-function reproduction(scenario: Scenario, { steps, failedStep }: Evidence, clean: Clean): string[] {
-  if (steps.length) return steps.map(({ method, path }) => oneLine(clean(`${method} ${path}`)));
-  if (scenario.kind === 'browser') {
-    const { url, steps: planned } = scenario.payload;
-    return ['open ' + clean(url), ...planned.slice(0, failedStep).map(({ action, locator, value }) => [
-      action, ...(locator ? [valueText(locator, clean)] : []),
-      ...(value && !isFieldValueAction(action) ? [valueText(value, clean)] : []),
-    ].join(' '))];
-  }
+function stepText({ action, method, path, status, locator, value }: Step, clean: Clean) {
+  return [
+    action, ...[method, path, status].filter(part => part !== undefined).map(part => clean.line(String(part))),
+    ...(locator ? [valueText(locator, clean)] : []),
+    ...(value && !isFieldValueAction(action) ? [valueText(value, clean)] : []),
+  ].join(' ');
+}
+
+// The browser steps that ran, up to the failed one. A plan with data rows failed at the first failed row.
+function browserRun(scenario: Scenario, { rows, failedStep }: Evidence) {
+  if (scenario.kind !== 'browser') return;
+  const { steps, rows: data = [] } = scenario.payload;
+  const index = rows.findIndex(({ passed }) => !passed);
+  if (index < 0) return { steps: steps.slice(0, failedStep), failed: steps[failedStep - 1], failedStep };
+  const last = rows[index].failedStep;
+  const resolved = resolveRowSteps(steps, data[index]?.values ?? {});
+  // Without a failed step, the row stopped before the first one.
+  return { row: index + 1, message: rows[index].message, steps: resolved.slice(0, last ?? 0), failed: resolved[last - 1], failedStep: last };
+}
+type BrowserRun = ReturnType<typeof browserRun>;
+
+function failedStepCheck(run: BrowserRun, clean: Clean): string[] {
+  if (!run?.failed || !isAssertion(run.failed)) return [];
+  return [`Step ${run.failedStep}\n- expected: ${stepText(run.failed, clean)}\n+ actual: not recorded`];
+}
+
+function reproduction(scenario: Scenario, { steps }: Evidence, run: BrowserRun, clean: Clean): string[] {
+  if (steps.length) return steps.map(({ method, path }) => clean.line(`${method} ${path}`));
   const { payload } = scenario;
-  if ('query' in payload) return [clean(payload.query, 1000)];
-  if ('prompt' in payload) return [clean(payload.prompt, 1000)];
-  return [clean(payload.url)];
+  if (run && 'url' in payload)
+    return [...(run.row ? [`use data row ${run.row}`] : []), 'open ' + clean.line(payload.url), ...run.steps.map(step => stepText(step, clean))];
+  if ('query' in payload) return [clean.text(payload.query, 1000)];
+  if ('prompt' in payload) return [clean.text(payload.prompt, 1000)];
+  return [clean.text(payload.url)];
 }
 
 function causeLines({ verdict, evidence }: ScenarioTriage, clean: Clean) {
@@ -159,11 +194,13 @@ function causeLines({ verdict, evidence }: ScenarioTriage, clean: Clean) {
   return [
     `**${causes[verdict]}** (\`${verdict}\`). Fixed triage rules chose this cause. Confirm it before fixing.`, '',
     ...(source ? [`- Failed part: ${source}`] : []),
-    ...(status ? [`- Response: HTTP ${clean(String(status))}`] : []),
-    ...(rule ? [`- Agent rule: \`${oneLine(clean(rule)).replaceAll('`', '')}\``] : []),
+    ...(status ? [`- Response: HTTP ${clean.line(String(status))}`] : []),
+    ...(rule ? [`- Agent rule: \`${clean.line(rule, '`')}\``] : []),
     `- Earlier runs of this version: ${passes} passed, ${failures} failed`,
   ];
 }
+
+const header = (commit: string, scenarioDigest: string) => `- Commit: \`${commit}\`\n- Scenario digest: \`${scenarioDigest}\`\n`;
 
 // Returns a draft only. A person must review its exact text before it is exported or sent.
 export async function draftFailureIssue({ scenario: input, run, commit, history, secrets = [] }: FailureIssueInput): Promise<FailureIssueDraft> {
@@ -174,23 +211,24 @@ export async function draftFailureIssue({ scenario: input, run, commit, history,
     throw new Error('Choose a failed run of this scenario version.');
   const triage = await triageScenarioFailure(run, history);
   const evidence = evidenceSchema.parse(run.evidence);
-  const clean = cleaner([...secretsFromEnv([]), ...secrets], typedValues(scenario));
+  const knownSecrets = [...secretsFromEnv([]), ...secrets];
+  const clean = cleaner(knownSecrets, typedValues(scenario));
 
-  const failed = failedChecks(evidence, clean);
+  const browser = browserRun(scenario, evidence);
+  const failed = [...failedChecks(evidence, clean), ...failedStepCheck(browser, clean)];
   const { changes } = triage.evidence;
-  const steps = reproduction(scenario, evidence, clean);
+  const steps = reproduction(scenario, evidence, browser, clean);
   // The caps keep the draft within the delivery limit.
   const maxChecks = 10, maxChanges = 20, maxSteps = 20;
   const more = (count: number, text: string) => count > 0 ? ['', `${count} ${text}`] : [];
   const body = [
-    `- Commit: \`${sha.data}\``, `- Scenario digest: \`${run.scenarioDigest}\``, '',
     '### Root cause', '', ...causeLines(triage, clean), '',
-    '### Failure', '', block('text', [clean(run.message ?? 'The run gave no message.', 1000)]),
+    '### Failure', '', block('text', [clean.text(run.message ?? browser?.message ?? 'The run gave no message.', 1000)]),
     ...(failed.length ? ['', block('diff', failed.slice(0, maxChecks))] : []),
     ...more(failed.length - maxChecks, 'more failed checks are not shown.'), '',
     '### Affected components', '',
     changes.length
-      ? block('text', changes.slice(0, maxChanges).map(({ kind, key }) => `${kind} ${oneLine(clean(key))}`))
+      ? block('text', changes.slice(0, maxChanges).map(({ kind, key }) => `${kind} ${clean.line(key)}`))
       : 'The graph links no known change to this scenario.',
     ...more(changes.length - maxChanges, 'more components are not shown.'), '',
     '### Steps to reproduce', '',
@@ -200,7 +238,12 @@ export async function draftFailureIssue({ scenario: input, run, commit, history,
     block('text', steps.slice(-maxSteps)),
     ...more(steps.length - maxSteps, 'earlier steps are not shown.'),
   ].join('\n');
-  return { title: `${causes[triage.verdict]}: ${oneLine(clean(scenario.payload.title))}`, body, commit: sha.data, scenarioDigest: run.scenarioDigest };
+  // The parts are clean, but a known secret can still span two of them.
+  const checked = (text: string) => replaceValues(text, knownSecrets, [], emptyReport()) as string;
+  return {
+    title: checked(`${causes[triage.verdict]}: ${clean.line(scenario.payload.title)}`),
+    body: `${header(sha.data, run.scenarioDigest)}\n${checked(body)}`, commit: sha.data, scenarioDigest: run.scenarioDigest,
+  };
 }
 
 // A person can edit the title and body, so check them again before each use.
@@ -208,7 +251,7 @@ const visibleText = z.string().refine(text => text.trim() !== '' && text.search(
 const draftSchema = z.strictObject({
   title: visibleText.max(256).refine(title => !/[\n\t]/.test(title)),
   body: visibleText, commit: commitSha, scenarioDigest: z.string().regex(/^[a-f0-9]{64}$/),
-}).refine(({ body, commit, scenarioDigest }) => body.includes(commit) && body.includes(scenarioDigest));
+}).refine(({ body, commit, scenarioDigest }) => body.startsWith(header(commit, scenarioDigest)));
 
 function checkedDraft(input: unknown): FailureIssueDraft {
   const { data } = draftSchema.safeParse(input);
@@ -224,10 +267,18 @@ export function failureIssueDigest(draft: unknown): string {
   return digest(checkedDraft(draft));
 }
 
-// Refuses text that may hold a secret or a redaction.
+// Markdown leaves these marks and, outside code, tags out of the text that a reader sees.
+const withoutMarks = (text: string) => text.replace(/[`*_~\\]/g, '');
+
+function holdsConfiguredSecret(text: string) {
+  const shown = [text, text.replace(/<[^<>]*>/g, '')].map(withoutMarks);
+  return configuredSecrets().map(withoutMarks).some(secret => secret && shown.some(form => form.includes(secret)));
+}
+
+// Refuses text that may hold a secret, personal data or a redaction.
 function issueText({ title, body }: FailureIssueDraft) {
   const text = deliveryText([block('text', [title]), '', body].join('\n'));
-  if (holdsCredential(text)) throw Object.assign(new Error(integrationErrors.summarySecret), { status: 400 });
+  if (holdsCredential(text) || holdsConfiguredSecret(text)) throw Object.assign(new Error(integrationErrors.summarySecret), { status: 400 });
   return text;
 }
 

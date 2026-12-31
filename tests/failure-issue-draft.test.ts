@@ -378,7 +378,7 @@ test('a credential in a command argument never reaches a draft, a delivery or a 
 });
 
 test('long run output is checked in a short time', async () => {
-  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ']) {
+  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"']) {
     const started = performance.now();
     await draftFailureIssue({ scenario: orders, commit, run: { ...await runOf(orders, serverError), message: part.repeat(5000) } });
     assert.ok(performance.now() - started < 5000, part);
@@ -416,6 +416,11 @@ test('ordinary paths, package versions and headers stay in the draft and can be 
     'playwright test -u tests/orders.spec.js:12', 'curl -s https://shop.example/orders', 'open -u https://shop.example/orders', 'mkdir -p dist/build', 'Open the login page -p 3000',
     'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r', 'https://shop.example/orders?sp=2&se=up&page=2', 'https://shop.example/signature?policy=returns&page=2',
     'https://s3.example/a?X-Amz-Expires=60&versionId=3',
+    `{"Location":"//shop.example","owner":"@team"}`, `['//intranet:8443','@team']`,
+    '["curl","-u","qa","https://shop.example/orders"]', '{"cmd":"curl -u qa","url":"https://shop.example/orders"}',
+    String.raw`{"args":"[\"-u\",\"qa\",\"https://shop.example/orders\"]"}`, 'The --token option must be set', '--api-key requires a value',
+    `'curl -u qa' failed: 'https://shop.example/orders'`, 'curl -u "qa" "https://shop.example/orders"', 'The --password option was not given',
+    'Pass --token to continue', 'Use --token or --api-key', "https://demo.blob.example/a.csv?sv=1&rscd=filename%2A%3DUTF-8''orders.csv",
   ]) {
     const { draft, markdown, comment } = await shared(`Failed.\n${line}\nRetried once.`);
     for (const text of [draft.body, markdown, comment]) assert.ok(text.includes(`\n${line}\n`), line);
@@ -488,4 +493,152 @@ test('fields that are not part of an assertion never reach the draft', async () 
     run: await runOf(orders, { passed: false, message: 'Failed.', evidence: evidenceOf(nested) }) });
   assert.match(invalid.body, /- expected: not available\n/);
   assert.doesNotMatch(invalid.body, /private/);
+});
+
+test('a URL password that looks like the start of another field never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    `Location: //qa:plainw','@shop.example/orders`, `Location: https://qa:plainw','@shop.example/orders`, `Location: //qa:plainw","owner":"@shop.example`,
+    `Location: //plainw','@shop.example/orders`, `Location: //1234:plainw';'@intranet`, `Redirected to //qa:plainw','@shop.example/orders`,
+    `{"Location":"//qa:plainw','@shop.example/orders"}`, `{"url":"//qa:plainw','@shop.example/orders"}`, `'Location: //qa:plainw','@shop.example'`,
+    'Location: %2F%2Fqa%3Aplainw%27%2C%27%40shop.example',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a credential in a quoted command argument never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'curl --user "qa":"plainw" https://shop.example/orders', `curl -u "o'brien:plainw" https://shop.example/orders`, `curl -u 'qa':'plainw' shop.example`,
+    `curl -u qa":plainw" shop.example`, String.raw`curl -u o\'brien:plainw shop.example`, String.raw`curl -u 'o'\''brien:plainw' shop.example`,
+    String.raw`curl -u "o\"brien:plainw" shop.example`, 'curl --user="qa":"plainw" shop.example', `curl "-u" "o'brien:plainw" shop.example`,
+    'curl "-u" qa:plainw shop.example', `["curl","-u","o'brien:plainw"]`, String.raw`{"cmd":"curl -u \"o'brien:plainw\" shop.example"}`,
+    `bash -c 'curl -u "qa":"plainw" shop.example'`, `Didn't pass: curl -u "o'brien:plainw" shop.example`, `Retried with --user "qa":"plainw"`,
+    `curl -u o'brien:plainw shop.example`, '{"--user":"qa:plainw"}', String.raw`{"args":"[\"-u\",\"o'brien:plainw\"]"}`,
+    'Set --password to plainw', 'The --password flag is set to plainw', 'The --password must be plainw', 'shop --password is plainw',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a password that is an ordinary word is hidden after its option', async () => {
+  for (const word of ['flag', 'option', 'is', 'must', 'to', 'and', 'for', 'has']) {
+    const line = `docker login --password ${word} registry.example`;
+    const { draft, markdown, comment } = await shared(`Request failed.\n${line}\nRetried once.`);
+    for (const text of [draft.body, markdown, comment]) assert.doesNotMatch(text, /--password|registry\.example/, line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a signed URL that holds quotes in its query never reaches a draft, a delivery or a Proof Pack', async () => {
+  const azure = (disposition: string) => 'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r&se=2026-01-01T00%3A00%3A00Z&sr=b' +
+    `&rscd=${disposition}&sig=plainw%2Babc%3D`;
+  const encoded = "attachment%3B%20filename%2A%3DUTF-8''orders.csv";
+  for (const line of [
+    azure(encoded), `'${azure(encoded)}'`, `"${azure(encoded)}"`, `[Orders](${azure(encoded)})`, azure(encoded).replaceAll('&', '&amp;'),
+    azure('attachment;filename="orders.csv"'), azure("'orders'"), encodeURIComponent(azure(encoded)),
+    "https://s3.example/a?AWSAccessKeyId=demo&response-content-disposition=filename%2A%3DUTF-8''a.csv&Signature=plainw",
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('formatting cannot put a known secret back together', async () => {
+  const cases: [secret: string, rule: string][] = [
+    ['plainword', 'plain`word`'], ['plainword', '`plain``word'], ['plain word', 'plain \n word'], ['plain  word', 'plain  word'], ['plain`word', 'plain`word'],
+  ];
+  for (const [secret, rule] of cases) {
+    const run = await runOf(orders, { ...serverError, message: 'Failed.', evidence: { ...serverError.evidence, rule } });
+    const draft = await draftFailureIssue({ scenario: orders, commit, run, secrets: [secret] });
+    const reviewed = { ...draft, body: draft.body.replaceAll('[REDACTED]', 'removed') };
+    const { markdown } = buildProof({ ...proofInput, failureIssue: { draft: reviewed, approvedDigest: failureIssueDigest(reviewed) } });
+    const { adapter, review, send } = delivery();
+    await send({ draft: reviewed, destination, confirmation: review(reviewed, destination).confirmation, confirm: true });
+    assert.match(draft.body, /Agent rule: `\[REDACTED\]`/, rule);
+    for (const text of [draft.body, markdown, adapter.sent[0].body]) assert.doesNotMatch(text, /plain\W*word/, rule);
+  }
+});
+
+test('a secret that spans two parts of the draft is removed from the final text', async () => {
+  const draft = await draftFailureIssue({ scenario: orders, commit, run: await runOf(orders, serverError), secrets: ['List (equals', 'defect: List'] });
+  assert.doesNotMatch(draft.body, /List \(equals/);
+  assert.doesNotMatch(draft.title, /defect: List/);
+  assert.ok(draft.body.startsWith(`- Commit: \`${commit}\`\n`));
+});
+
+test('an edit cannot hide a configured secret behind formatting', async t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = 'plain_word';
+  for (const line of ['plain_word', 'plain_`word`', '`plain_``word`', '**plain**_word', String.raw`plain\_word`, 'plain_<b>word</b>', 'plain_<!-- x -->word'])
+    await assertEditRefused(line);
+});
+
+test('personal data never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'No account for plainw@shop.example', '{"user":"plainw@shop.example"}', '/users/plainw%40shop.example', 'plainw&#64;shop.example',
+    'Ada <plainw@mail.shop.example>', 'plainw 078-05-1120', 'plainw 4111 1111 1111 1111',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('the commit and scenario digest in the text must match the approved values exactly', async () => {
+  const draft = await ordersDraft();
+  for (const [value, longer] of [[commit, commit + '8'], [commit, '8' + commit], [draft.scenarioDigest, draft.scenarioDigest + 'a'], [commit, commit.toUpperCase()]]) {
+    for (const body of [draft.body.replace(value, longer), `${draft.body.replace(value, longer)}\n${value}`]) {
+      const edited = { ...draft, body };
+      const invalid = { message: 'Invalid issue draft.' };
+      assert.throws(() => failureIssueDigest(edited), invalid, longer);
+      assert.throws(() => approvedFailureIssue(edited, failureIssueDigest(draft)), invalid, longer);
+      assert.throws(() => delivery().review(edited, destination), invalid, longer);
+    }
+  }
+});
+
+test('a draft describes the first failed data row', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'browser', payload: {
+    title: 'Send form', url: 'http://127.0.0.1:4000/form',
+    steps: [
+      { action: 'fill', locator: { by: 'label', name: 'Nickname' }, value: 'zebra', parameter: 'nickname' },
+      { action: 'url', path: '/done' },
+      { action: 'visible', locator: { by: 'text', name: 'Thanks' } },
+    ],
+    rows: [{ name: 'First', values: { nickname: 'otter' } }, { name: 'Second', values: { nickname: 'badger' } }],
+  } };
+  const draftOf = async (row: object) => (await draftFailureIssue({ scenario, commit, run: await runOf(scenario, { passed: false, evidence: {
+    rows: [{ name: 'First', passed: true, message: 'All local application steps passed.' }, { name: 'Second', passed: false, ...row }],
+  } }) })).body;
+  const body = await draftOf({ message: 'Step 2 failed after badger. The page URL path did not match.', failedStep: 2 });
+  assert.match(body, /Step 2 failed after \[REDACTED\]\. The page URL path did not match\./);
+  assert.match(body, /```diff\nStep 2\n- expected: url \/done\n\+ actual: not recorded\n```/);
+  assert.match(body, /use data row 2\nopen http:\/\/127\.0\.0\.1:4000\/form\nfill .*Nickname.*\nurl \/done\n```/);
+  assert.doesNotMatch(body, /gave no message|zebra|otter|badger|Thanks|All local/);
+
+  // The application did not open, so no step ran.
+  const unopened = await draftOf({ message: 'Could not open the configured local application.' });
+  assert.match(unopened, /Could not open the configured local application\./);
+  assert.match(unopened, /open http:\/\/127\.0\.0\.1:4000\/form\n```/);
+
+  assert.doesNotMatch(await draftOf({ message: '{"apiKey":"plainword"}', failedStep: 2 }), /plainword/);
+});
+
+test('a browser draft shows what a failed request check expected', async () => {
+  const scenario: Scenario = { format: 'casewright-scenario/v1', kind: 'browser', payload: {
+    title: 'Save order', url: 'http://127.0.0.1:4000/form',
+    steps: [
+      { action: 'click', locator: { by: 'role', role: 'button', name: 'Save' } },
+      { action: 'request', method: 'POST', path: '/orders', status: 201 },
+    ],
+  } };
+  const { body } = await draftFailureIssue({ scenario, commit, run: await runOf(scenario, {
+    passed: false, message: 'Step 2 failed. Expected HTTP 201, received 500.', evidence: { failedStep: 2 },
+  }) });
+  assert.match(body, /Step 2\n- expected: request POST \/orders 201\n/);
 });

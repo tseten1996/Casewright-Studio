@@ -677,7 +677,7 @@ function redactFragments(text: string, options: ScrubOptions, report: ScrubRepor
   return scrubText(output + text.slice(end), report, options);
 }
 
-// Whether text that need not be JSON holds a credential, by the rules above for headers, pairs and URLs.
+// Whether text that need not be JSON holds a credential or personal data, by the rules above.
 // A value that is already a marker is not one. Text that cannot be read counts, because it could hide anything.
 // The extra check also reads the text at each level of decoding.
 export function holdsPrivateValue(text: string, extraCheck: (text: string) => boolean): boolean {
@@ -687,7 +687,7 @@ export function holdsPrivateValue(text: string, extraCheck: (text: string) => bo
       const values = boundedValues(layer, text);
       return [
         ...labeledSpans(layer.text), ...headerSpans(layer, text), ...embeddedSpans(layer.text), ...querySpans(layer.text),
-        ...boundedQuerySpans(layer.text, values), ...userSpans(layer.text, values),
+        ...boundedQuerySpans(layer.text, values), ...userSpans(layer.text, values), ...personalSpans(layer.text),
       ].some(([start, end]) => layer.text.slice(start, end) !== marker);
     });
   } catch {
