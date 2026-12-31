@@ -16,7 +16,7 @@ Studio opens in Dark IDE. Choose **Light theme** in the bar to switch to Crisp D
 
 [See the whole workflow](docs/workflow.md) from draft through evaluation, repair and proof.
 
-[Open the Studio Dashboard](docs/dashboard.md) to review connection status, evaluation trends and run activity without changing anything.
+[Open the Studio Dashboard](docs/dashboard.md) to review connection status, evaluation trends, run activity and requirement coverage without changing anything.
 
 ## Open as a macOS app
 

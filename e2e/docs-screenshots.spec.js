@@ -375,7 +375,7 @@ async function openDashboardTab(page, name) {
   await tab.blur();
   // Keep chart tooltips hidden when the panel scrolls into view.
   await page.mouse.move(0, 0);
-  // Include the tabs, so each image shows where Evals, Activity and Runs are.
+  // Include the tabs, so each image shows where Evals, Activity, Runs and Coverage are.
   return { view: page.getByRole('main'), panel: page.getByRole('tabpanel', { name }) };
 }
 
@@ -409,6 +409,30 @@ test('Dashboard Activity for repairs and proof', async ({ page }) => {
   const { view, panel } = await openDashboardTab(page, 'Activity');
   await expect(panel.locator('svg.recharts-surface')).toHaveCount(2);
   await capture(view, 'dashboard-activity');
+});
+
+test('Dashboard Coverage for two requirements', async ({ page }) => {
+  await page.route('/api/dashboard/coverage', route => route.fulfill({ json: {
+    coverage: 0.5,
+    requirements: [
+      { key: 'Reject a blank license number.', scenarios: [{ key: 'project/blank', confidence: 'verified' }], missing: [] },
+      { key: 'Accept at most 10 drivers.', scenarios: [{ key: 'project/deleted', confidence: 'inferred' }],
+        unverified: 'no scenario', missing: ['negative', 'boundary'] },
+    ],
+    scenarios: [
+      { key: 'project/blank', title: 'Reject a blank license number', version: 2, status: 'passing' },
+      { key: 'project/copy', title: 'Blank license copy', version: 1, status: 'older than 7 days' },
+      { key: 'project/deleted', status: 'workflow missing' },
+    ],
+    duplicates: [['project/blank', 'project/copy']],
+    dependencies: [{ kind: 'api_endpoint', key: 'POST /drivers', scenarios: ['project/blank'] }],
+  } }));
+  const { view, panel } = await openDashboardTab(page, 'Coverage');
+  await expect(panel.getByText('1 of 2 proven by a current passing scenario (50%)', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Unverified: no scenario', { exact: true })).toBeVisible();
+  await expect(panel.getByText('negative, boundary', { exact: true })).toBeVisible();
+  // The tabs and four tables of text hold more detail than a single dialog. Measured at 71,147 bytes.
+  await capture(view, 'dashboard-coverage', { limit: 75000 });
 });
 
 // Queue proposals last so later page loads cannot pick up a pending draft.

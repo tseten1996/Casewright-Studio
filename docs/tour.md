@@ -116,6 +116,10 @@ In **Evals**, select a plan and read the verdict first. Here, four of five evalu
 
 Open **Activity** to review Agent Repairs and recent Proof Pack verdicts. Open **Runs** for execution history, including daily runs and the top failure causes.
 
+![Coverage at 50%, with the blank license requirement verified and the 10 driver limit unverified: no scenario, with negative and boundary cases not found](screenshots/dashboard-coverage.png)
+
+Open **Coverage** to see which saved requirements lack a current passing scenario. Treat **Cases not found** and graph links as prompts for review, not proof.
+
 Choose **Workspace** for a fresh Studio view, or switch to the original window to continue with your unsaved changes.
 
 ## Revisit saved work
