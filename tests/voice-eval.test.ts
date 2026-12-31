@@ -92,7 +92,7 @@ test('an interrupted agent stops, and the call continues with the next turn', as
   const { passed, message, turns } = await run(async function* (said, interrupted) {
     if (said !== barge.say) return yield* booking(said, interrupted);
     for (const slot of slots) {
-      if (interrupted.aborted) return;
+      if (interrupted.aborted) return yield { interrupted: true } as const;
       yield slot;
     }
   }, { turns: [barge, spec.turns[1]] });
@@ -107,6 +107,8 @@ test('an interrupted agent stops, and the call continues with the next turn', as
 test('an agent that talks over the caller or finishes too early fails the interruption', async () => {
   for (const [reply, message] of [
     [() => slots, 'Turn 1: The agent finished its reply instead of stopping.'],
+    // The last word arrives just before the interruption, so nothing was cut short.
+    [() => slots.slice(0, 2), 'Turn 1: The agent finished its reply instead of stopping.'],
     [() => ['Only one.'], 'Turn 1: The agent finished before the caller could interrupt.'],
     [async function* () {
       for (const slot of slots) yield slot;
@@ -157,6 +159,46 @@ test('cancellation hangs up at once and never passes', async () => {
   assert.equal(result.message, 'Turn 1: The run was cancelled.');
 });
 
+test('a scripted reply is told to stop, and released, when its call is cancelled or times out', async () => {
+  for (const [cancels, maxLatencyMs, message] of [
+    [true, 2000, 'Turn 1: The run was cancelled.'], [false, 30, 'Turn 1: The agent did not start its reply within 30 ms.'],
+  ] as const) {
+    const controller = new AbortController();
+    const released = Promise.withResolvers<boolean>();
+    const { message: actual } = await run(async function* (_said, signal) {
+      try {
+        if (cancels) setImmediate(() => controller.abort());
+        await once(signal, 'abort');
+        yield 'too late';
+      } finally {
+        released.resolve(signal.aborted);
+      }
+    }, { turns: [{ ...spec.turns[0], maxLatencyMs }] }, {}, controller.signal);
+    assert.equal(actual, message);
+    assert.equal(await released.promise, true);
+  }
+});
+
+test('a script that is still speaking when its turn fails is released', async () => {
+  const released = Promise.withResolvers<void>();
+  const { message } = await run(function* () {
+    try {
+      while (true) yield '';
+    } finally {
+      released.resolve();
+    }
+  });
+  assert.equal(message, 'Turn 1: The agent sent an unsupported frame.');
+  await released.promise;
+});
+
+test('a connection that fails without a message never passes or reaches the API', async () => {
+  for (const reason of [new Error(), undefined]) {
+    const result = await run(booking, {}, { adapter: { connect: () => Promise.reject(reason) } });
+    assert.deepEqual(result, { passed: false, message: 'The voice agent failed.', turns: [] });
+  }
+});
+
 type Send = (message: object | Buffer) => void;
 type Received = { type: string; persona?: string; text?: string };
 
@@ -164,8 +206,12 @@ type Received = { type: string; persona?: string; text?: string };
 async function voiceServer(t: TestContext, answer: (message: Received, send: Send, socket: Duplex) => void, records: () => object[] = () => []) {
   const received: Received[] = [];
   const audio = { bytes: 0 };
+  const requests = { count: 0, duringCall: 0 };
   const sockets = new Set<Duplex>();
+  const hungUp = new Set<Duplex>();
   const server = createServer((_request, response) => {
+    requests.count++;
+    if ([...sockets].some(socket => !hungUp.has(socket))) requests.duringCall++;
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ items: records() }));
   }).listen(0, '127.0.0.1');
@@ -192,6 +238,7 @@ async function voiceServer(t: TestContext, answer: (message: Received, send: Sen
         const data = Buffer.from(pending.subarray(start, start + length).map((byte, i) => byte ^ mask[i % 4]));
         const opcode = pending[0] & 15;
         pending = pending.subarray(start + length);
+        if (opcode === 8) hungUp.add(socket);
         if (opcode === 8) return socket.end(Buffer.from([0x88, 0]));
         if (opcode === 2) audio.bytes += length;
         if (opcode !== 1) continue;
@@ -207,7 +254,7 @@ async function voiceServer(t: TestContext, answer: (message: Received, send: Sen
     server.closeAllConnections();
     for (const socket of sockets) socket.destroy();
   });
-  return { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, received, audio };
+  return { origin: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, received, audio, requests };
 }
 
 const at = (url: string) => ({ ...scenario, payload: { ...scenario.payload, url } }) as Scenario;
@@ -263,6 +310,19 @@ test('a broken WebSocket server fails the call', async t => {
     assert.equal(result.message, message);
     assert.equal(result.passed, false);
   }
+  for (const [extra, message] of [
+    [[{ type: 'transcript', text: 'x'.repeat(60_000) }], 'Turn 1: The agent sent a message that is too large.'],
+    [Array(5000).fill({ type: 'transcript', text: 'a' }), 'Turn 1: The agent sent more than the caller could take in.'],
+  ] as [object[], string][]) {
+    const { origin } = await voiceServer(t, ({ type }, send, socket) => {
+      if (type !== 'turn') return;
+      // Written at once, so the messages arrive faster than the runner reads them.
+      socket.cork();
+      extra.forEach(send);
+      socket.uncork();
+    });
+    assert.equal((await call(origin + '/voice', origin)).message, message);
+  }
   const closed = await voiceServer(t, () => {});
   assert.equal((await call(closed.origin.replace(/\d+$/, '1025') + '/voice', 'http://127.0.0.1:1025')).message, 'The voice connection could not open.');
 });
@@ -283,7 +343,7 @@ test('a call to any other origin is refused before it connects', async t => {
 type Appointment = { id: number; day: string };
 
 // A desk whose agent speaks the confirmation, and saves the appointment unless it is broken.
-async function bookingDesk(t: TestContext, { saves = true } = {}) {
+async function bookingDesk(t: TestContext, { saves = true, extra = undefined as object } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'casewright-voice-'));
   const file = join(dir, 'desk.db');
   const db = new DatabaseSync(file);
@@ -292,11 +352,14 @@ async function bookingDesk(t: TestContext, { saves = true } = {}) {
     db.close();
     await rm(dir, { recursive: true, force: true });
   });
-  const desk = await voiceServer(t, ({ type, text }, send) => {
+  const desk = await voiceServer(t, ({ type, text }, send, socket) => {
     if (type !== 'turn') return;
     if (!text.startsWith('Tuesday')) return reply(send, 'Sure, which day suits you?');
     if (saves) db.prepare('INSERT INTO appointments (day) VALUES (?)').run('Tuesday');
+    socket.cork();
     reply(send, 'Your appointment is booked for Tuesday at nine.');
+    if (extra) send(extra);
+    socket.uncork();
   }, () => db.prepare('SELECT id, day FROM appointments').all() as Appointment[]);
   return { ...desk, file };
 }
@@ -313,7 +376,7 @@ const dbSpecs: DbAssertionSpec[] = [{
   assertions: [{ check: 'equals', path: '/count', value: 1 }],
 }];
 
-function book({ origin, file }: { origin: string; file: string }, { api = true, apiApproval = apiSpecDigest(apiSpec), options = {} as Partial<ScenarioRunOptions> } = {}) {
+function book({ origin, file }: { origin: string; file: string }, { api = true, checks = apiSpec, apiApproval = apiSpecDigest(checks), adapter = webSocketVoiceAdapter(origin), options = {} as Partial<ScenarioRunOptions> } = {}) {
   const dialled = at(origin + '/voice');
   const listed = {
     format: 'casewright-scenario/v1', kind: 'api',
@@ -322,8 +385,8 @@ function book({ origin, file }: { origin: string; file: string }, { api = true, 
   const approvedDigest = scenarioDigest(dialled);
   const registry = new RunnerRegistry();
   registry.register(voiceRunner({
-    spec, adapter: webSocketVoiceAdapter(origin), approved: { scenario: approvedDigest, spec: voiceSpecDigest(spec) },
-    ...(api && { api: { scenario: listed, spec: apiSpec, origin, approved: { scenario: scenarioDigest(listed), spec: apiApproval } } }),
+    spec, adapter, approved: { scenario: approvedDigest, spec: voiceSpecDigest(spec) },
+    ...(api && { api: { scenario: listed, spec: checks, origin, approved: { scenario: scenarioDigest(listed), spec: apiApproval } } }),
   }));
   return runScenario(dialled, {
     registry, approvedDigest,
@@ -358,9 +421,47 @@ test('unapproved API checks stop the run before the call', async t => {
   for (const apiApproval of ['', 'a'.repeat(64)]) {
     const result = await book(desk, { apiApproval });
     assert.equal(result.cause, 'runner error');
-    assert.match(result.message, /API checks/);
+    assert.match(result.message, /API specification/);
   }
   assert.deepEqual(desk.received, []);
+});
+
+test('API checks that could not run stop the run before the call', async t => {
+  const desk = await bookingDesk(t);
+  const [step] = apiSpec.steps;
+  for (const [change, message] of [
+    [{ path: '/other' }, /first step must have/], [{ headers: { Authorization: 'Bearer {{env.DESK_KEY}}' } }, /Provide a value for DESK_KEY/],
+  ] as [Partial<typeof step>, RegExp][]) {
+    const result = await book(desk, { checks: { ...apiSpec, steps: [{ ...step, ...change }] } });
+    assert.equal(result.cause, 'runner error');
+    assert.match(result.message, message);
+  }
+  assert.deepEqual(desk.received, []);
+  assert.equal(desk.requests.count, 0);
+});
+
+test('a failed connection skips the API and database checks', async t => {
+  const desk = await bookingDesk(t);
+  const result = await book(desk, { adapter: { connect: () => Promise.reject(new Error()) } });
+  assert.equal(result.verdict, 'failed');
+  assert.deepEqual(result.evidence, { turns: [] });
+  assert.equal(desk.requests.count, 0);
+});
+
+test('anything the agent sends after its last reply fails the call before the API checks', async t => {
+  for (const extra of [{ type: 'mystery' }, { type: 'transcript', text: 'One more thing' }]) {
+    const desk = await bookingDesk(t, { extra });
+    const result = await book(desk);
+    assert.equal(result.verdict, 'failed');
+    assert.equal(result.message, 'Turn 2: The agent spoke outside its turn.');
+    assert.equal(desk.requests.count, 0);
+  }
+});
+
+test('the call ends before the API checks start', async t => {
+  const desk = await bookingDesk(t);
+  assert.equal((await book(desk)).verdict, 'passed');
+  assert.deepEqual(desk.requests, { count: 1, duringCall: 0 });
 });
 
 test('the deadline ends a call that never answers', async t => {

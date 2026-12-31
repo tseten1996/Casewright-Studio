@@ -1,14 +1,11 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { type ApiRunOptions, type ApiScenarioResult, apiSpecDigest, runApiScenario } from './api-runner.js';
+import { type ApiRunOptions, type ApiScenarioResult, runApiScenario } from './api-runner.js';
 import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
 import { checkLocalUrl } from './local-runner.js';
-import { validateScenario } from './scenario.js';
+import { text, validateScenario } from './scenario.js';
 
-// Hidden and reordering characters could make approved text differ from what a person read.
-const text = z.string().max(4000)
-  .refine(value => value.trim() !== '' && !/[^\P{Cc}\n\t]|[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value));
 const milliseconds = z.int().min(1).max(60_000);
 
 const specSchema = z.strictObject({
@@ -45,6 +42,8 @@ export interface VoiceCall {
   // Speaks one caller turn and yields the reply. Frames are untrusted, so the runner validates them.
   speak(words: string): AsyncIterable<unknown>;
   interrupt(): void;
+  // Runs after the last reply, and throws if the agent has sent anything more.
+  finish?(): void;
 }
 
 export interface VoiceTurnAdapter {
@@ -96,14 +95,6 @@ function checkApproved(scenarioInput: unknown, specInput: unknown, approved: Voi
   return { payload: scenario.payload, spec };
 }
 
-// runApiScenario checks this too, but only after the agent may have acted on the call.
-function checkApiApproved({ scenario, spec, approved }: VoiceRunOptions['api']) {
-  if (!approved?.scenario || !approved.spec) throw new Error('Review and approve these API checks before running them.');
-  validateScenario(scenario, approved.scenario);
-  if (apiSpecDigest(spec) !== approved.spec)
-    throw new Error('The API checks changed after approval. Review and approve this version.');
-}
-
 // Stops waiting at the limit or on cancellation, whatever the adapter does.
 async function within<T>(work: Promise<T>, ms: number, problem: string, signal: AbortSignal): Promise<T> {
   const stopped = Promise.withResolvers<never>();
@@ -119,9 +110,19 @@ async function within<T>(work: Promise<T>, ms: number, problem: string, signal: 
   }
 }
 
-async function takeTurn(call: VoiceCall, { say, maxLatencyMs, interrupt }: VoiceTurn, report: VoiceTurnReport, signal: AbortSignal) {
+// Lets the adapter clean up. A reply that ignores its signal may never settle, so do not wait for it.
+async function release(reply: AsyncIterator<unknown>) {
+  try {
+    await reply.return?.();
+  } catch {
+    // The turn already has its result.
+  }
+}
+
+async function takeTurn(
+  call: VoiceCall, reply: AsyncIterator<unknown>, { maxLatencyMs, interrupt }: VoiceTurn, report: VoiceTurnReport, signal: AbortSignal,
+) {
   const start = performance.now();
-  const reply = call.speak(say)[Symbol.asyncIterator]();
   // Blocking work can delay a timer, so each limit is also measured when the frame arrives.
   let limit = { from: start, ms: maxLatencyMs, problem: `The agent did not start its reply within ${maxLatencyMs} ms.` };
   for (let frames = 0; frames < maxFrames; frames++) {
@@ -163,7 +164,9 @@ export async function runVoiceScenario(
   scenarioInput: unknown, specInput: unknown, { adapter, approved, api }: VoiceRunOptions, signal?: AbortSignal,
 ): Promise<VoiceScenarioResult> {
   const { payload, spec } = checkApproved(scenarioInput, specInput, approved);
-  if (api) checkApiApproved(api);
+  // A cancelled run sends nothing, but still refuses checks that are unapproved or could not run. Find out before
+  // the agent acts on the call.
+  if (api) await runApiScenario(api.scenario, api.spec, api, AbortSignal.abort());
   const { url, persona, expected } = payload;
   const hangUp = new AbortController();
   const callSignal = signal ? AbortSignal.any([signal, hangUp.signal]) : hangUp.signal;
@@ -175,7 +178,8 @@ export async function runVoiceScenario(
     for (const turn of spec.turns) {
       const report: VoiceTurnReport = { say: turn.say, transcript: '', audioBytes: 0, interrupted: false, passed: false, assertions: [] };
       turns.push(report);
-      await takeTurn(call, turn, report, callSignal);
+      const reply = call.speak(turn.say)[Symbol.asyncIterator]();
+      await takeTurn(call, reply, turn, report, callSignal).finally(() => { release(reply); });
       const { transcript, latencyMs, stopMs, audioBytes, interrupted } = report;
       // The engine limits each call, so the persona checks must not use up what a turn may state.
       report.assertions = [spec.persona ?? [], turn.assertions ?? []].flatMap(assertions =>
@@ -185,36 +189,44 @@ export async function runVoiceScenario(
       if (failed) return `Turn ${turns.length} failed at ${failed.path || 'the whole reply'}.`;
       report.passed = true;
     }
+    call.finish?.();
     if (!spoken(turns.at(-1).transcript).includes(spoken(expected))) return 'The last reply did not speak the expected confirmation.';
   }
 
   try {
-    const message = await converse().catch((error: Error) => `${turns.length ? `Turn ${turns.length}: ` : ''}${error.message}`);
-    if (message) return { passed: false, message, turns };
-    return { passed: true, ...(api && await runApiScenario(api.scenario, api.spec, api, signal)), turns };
+    const problem = await converse();
+    if (problem) return { passed: false, message: problem, turns };
+  } catch (error) {
+    // An adapter can reject with anything, so an empty error must still fail the run.
+    const message = error?.message || 'The voice agent failed.';
+    return { passed: false, message: turns.length ? `Turn ${turns.length}: ${message}` : message, turns };
   } finally {
+    // The agent cannot act on the call or send more once its results are being checked.
     hangUp.abort();
   }
+  return { passed: true, ...(api && await runApiScenario(api.scenario, api.spec, api, signal)), turns };
 }
 
-// Answers one caller turn with chunks of text. The signal aborts when the caller interrupts.
-export type VoiceReply = (words: string, interrupted: AbortSignal) => Iterable<string> | AsyncIterable<string>;
+// Answers one caller turn with chunks of text. The signal aborts when the caller interrupts or the call ends.
+// A script that stops early for an interruption must yield { interrupted: true } last. Ending normally means it said everything.
+export type VoiceReply = (words: string, signal: AbortSignal) => Iterable<VoiceChunk> | AsyncIterable<VoiceChunk>;
+type VoiceChunk = string | { interrupted: true };
 
 /** Runs a scripted agent in memory, without a server or audio. */
 export function transcriptVoiceAdapter(reply: VoiceReply): VoiceTurnAdapter {
   return {
-    async connect() {
+    async connect(_target, callSignal) {
       let interruption: AbortController;
       return {
         async *speak(words) {
           interruption = new AbortController();
-          const { signal } = interruption;
-          let keptTalking = false;
-          for await (const text of reply(words, signal)) {
-            keptTalking = signal.aborted;
-            yield { type: 'transcript', text };
+          let interrupted = false;
+          for await (const chunk of reply(words, AbortSignal.any([callSignal, interruption.signal]))) {
+            interrupted = typeof chunk !== 'string';
+            if (interrupted) break;
+            yield { type: 'transcript', text: chunk };
           }
-          yield { type: 'end', interrupted: signal.aborted && !keptTalking };
+          yield { type: 'end', interrupted };
         },
         interrupt: () => interruption.abort(),
       };
@@ -225,10 +237,15 @@ export function transcriptVoiceAdapter(reply: VoiceReply): VoiceTurnAdapter {
 // 20 ms of silence as 16-bit mono PCM at 16 kHz, in place of recorded speech.
 const syntheticFrame = new Uint8Array(640);
 
-function readFrame(data: unknown): unknown {
-  if (data instanceof ArrayBuffer) return { type: 'audio', bytes: data.byteLength };
+const maxMessageBytes = 32 * 1024;
+const maxBacklog = 1024 * 1024;
+// Charged for each waiting message besides its size, so that many small ones also reach the limit.
+const messageCost = 1024;
+
+function readFrame(data: string | ArrayBuffer): unknown {
+  if (typeof data !== 'string') return { type: 'audio', bytes: data.byteLength };
   try {
-    const frame = JSON.parse(String(data));
+    const frame = JSON.parse(data);
     // Only binary frames count as audio.
     return frame?.type === 'audio' ? undefined : frame;
   } catch {
@@ -244,17 +261,31 @@ export function webSocketVoiceAdapter(origin: string): VoiceTurnAdapter {
       signal.throwIfAborted();
       const socket = new WebSocket(url.replace('http:', 'ws:'));
       socket.binaryType = 'arraybuffer';
-      signal.addEventListener('abort', () => socket.close(), { once: true });
+      function hangUp() {
+        socket.onmessage = null;
+        socket.close();
+      }
+      signal.addEventListener('abort', hangUp, { once: true });
 
-      // Frames that no turn has read yet.
-      let waiting = 0;
+      // The cost of the messages that no turn has read yet.
+      let backlog = 0;
       const opened = Promise.withResolvers<void>();
-      const frames = new ReadableStream<unknown>({
+      const frames = new ReadableStream<{ cost: number; frame: unknown }>({
         start(controller) {
+          function refuse(problem: string) {
+            // Drops the waiting messages.
+            controller.error(new Error(problem));
+            socket.onclose = null;
+            hangUp();
+          }
           socket.onopen = () => opened.resolve();
-          socket.onmessage = ({ data }) => {
-            waiting++;
-            controller.enqueue(readFrame(data));
+          socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+            const bytes = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+            const cost = bytes + messageCost;
+            backlog += cost;
+            if (bytes > maxMessageBytes) return refuse('The agent sent a message that is too large.');
+            if (backlog > maxBacklog) return refuse('The agent sent more than the caller could take in.');
+            controller.enqueue({ cost, frame: readFrame(data) });
           };
           socket.onclose = () => {
             opened.reject(new Error('The voice connection could not open.'));
@@ -264,22 +295,26 @@ export function webSocketVoiceAdapter(origin: string): VoiceTurnAdapter {
       }).getReader();
       await opened.promise;
 
+      // A waiting message would count as an instant reply to words that the agent has not heard.
+      function checkSilence() {
+        if (backlog) throw new Error('The agent spoke outside its turn.');
+      }
       const send = (message: object) => socket.send(JSON.stringify(message));
       send({ type: 'start', persona });
       return {
         async *speak(words) {
-          // An early frame would count as an instant reply to words that the agent has not heard.
-          if (waiting) throw new Error('The agent spoke outside its turn.');
+          checkSilence();
           for (const _ of words.trim().split(/\s+/)) socket.send(syntheticFrame);
           send({ type: 'turn', text: words });
           while (true) {
             const { done, value } = await frames.read();
             if (done) return;
-            waiting--;
-            yield value;
+            backlog -= value.cost;
+            yield value.frame;
           }
         },
         interrupt: () => send({ type: 'interrupt' }),
+        finish: checkSilence,
       };
     },
   };

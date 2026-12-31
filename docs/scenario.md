@@ -319,15 +319,15 @@ A call has up to 50 turns and stops at the first one that fails. The last reply 
 - **Checks:** [assertions](#assertions) read `transcript`, `latencyMs`, `stopMs`, `audioBytes` and `interrupted`. Those in `persona` apply to every reply, including an interrupted one, and describe how the agent must behave.
 - **Latency:** `latencyMs` runs from the end of the caller's words to the first frame of the reply. A silent audio frame counts as a reply. A turn fails when nothing arrives within `maxLatencyMs`, or after ten seconds of silence inside a reply.
 - **Interruption:** the caller speaks over the agent after `afterFrames` frames. The agent must report within `maxStopMs` that it stopped early. The turn fails if the agent finishes its reply instead.
-- **Saved records:** pass `api: { scenario, spec, origin, approved }` to run an [API chain](#api-chains) after the call passes, and `postDbAssertions` to `runScenario` for [database checks](#database-checks). Both need their own approvals, which are checked before the call.
+- **Saved records:** pass `api: { scenario, spec, origin, approved }` to run an [API chain](#api-chains) after the call passes, and `postDbAssertions` to `runScenario` for [database checks](#database-checks). Both need their own approvals, which are checked before the call. So are the first API step and its credentials. The connection closes before these checks start.
 - **Evidence:** `turns` holds the transcripts, measurements and approved assertions, and `steps` holds the API requests. Transcripts are scrubbed like other evidence, so use synthetic names and details.
 
 An adapter connects the runner to an agent, and any `VoiceTurnAdapter` can take its place:
 
-- **`transcriptVoiceAdapter(reply)`** calls a function that returns the reply in chunks of text, without a server or audio.
+- **`transcriptVoiceAdapter(reply)`** calls a function that returns the reply in chunks of text, without a server or audio. Its `AbortSignal` fires when the caller interrupts or the call ends. A function that stops early for an interruption must yield `{ interrupted: true }` last. Otherwise the reply counts as complete.
 - **`webSocketVoiceAdapter(origin)`** opens the scenario's `url` as a WebSocket. `origin` comes from the server configuration and must be `http://127.0.0.1:PORT`. A scenario on any other origin is refused before it connects.
 
-The WebSocket carries JSON text messages and binary audio. The caller sends `{"type":"start","persona":"..."}` once. For each turn it sends one 640-byte frame of silence for each word, then `{"type":"turn","text":"..."}`. It sends `{"type":"interrupt"}` to speak over the agent. The agent replies with binary audio frames and `{"type":"transcript","text":"..."}` messages in any order, then `{"type":"end","interrupted":false}`. Any other message fails the turn, and so does speech before the caller's next turn.
+The WebSocket carries JSON text messages and binary audio. The caller sends `{"type":"start","persona":"..."}` once. For each turn it sends one 640-byte frame of silence for each word, then `{"type":"turn","text":"..."}`. It sends `{"type":"interrupt"}` to speak over the agent. The agent replies with binary audio frames and `{"type":"transcript","text":"..."}` messages in any order, then `{"type":"end","interrupted":false}`. Any other message fails the turn, and so does a message that arrives between turns or straight after the last reply. A message over 32 KiB, or 1 MiB of unread messages, ends the call.
 
 ## Load scripts
 
