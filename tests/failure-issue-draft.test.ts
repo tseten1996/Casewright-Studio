@@ -387,7 +387,7 @@ test('a credential in a command argument never reaches a draft, a delivery or a 
 });
 
 test('long run output is checked in a short time', async () => {
-  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"']) {
+  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"', '&#119;', '"--token" ', '\\"-p"', '&%73']) {
     const started = performance.now();
     await draftFailureIssue({ scenario: orders, commit, run: { ...await runOf(orders, serverError), message: part.repeat(5000) } });
     assert.ok(performance.now() - started < 5000, part);
@@ -574,6 +574,32 @@ test('a signed URL with an encoded parameter name never reaches a draft, a deliv
     'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27orders.csv',
     'https://shop.example/orders?%70age=2&s%6Frt=up&note=100%25%20sig',
   ]) await assertShareable(line);
+});
+
+test('a configured secret written with character references never reaches a draft, a delivery or a Proof Pack', async t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = String.raw`plain_word/n\x`;
+  for (const line of [
+    String.raw`plain_&#119;ord/n\x`, String.raw`plain_&#x77;ord/n\x`, String.raw`plain_&#X0077;ord/n\x`, String.raw`plain&lowbar;word&sol;n\x`,
+    'plain_word/n&bsol;x', String.raw`plain_&ZeroWidthSpace;word/n\x`,
+  ]) {
+    const message = `Request failed.\n${line}\nRetried once.`;
+    const { draft, markdown, comment } = await shared(message);
+    assert.match(draft.body, /\[REDACTED\]/, line);
+    for (const text of [draft.body, markdown, comment]) assert.ok(!text.includes(line), line);
+    await assertEditRefused(`\n${line}`);
+  }
+  for (const line of [String.raw`**plain**&#95;<b>&#119;ord</b>/n\\x`, String.raw`plain_<b title="&gt;">&#119;ord</b>/n\x`]) await assertEditRefused(`\n${line}`);
+  for (const line of ['Orders &#119;ere not saved &amp; the page &lt;main&gt; stayed empty', 'plain_&#120;ord &unknown; R&D;']) await assertShareable(line);
+});
+
+test('a value to hide that is written with character references never reaches a draft', async () => {
+  const run = await runOf(orders, { ...serverError, message: 'Saw plain&#119;ord.' });
+  assert.doesNotMatch((await draftFailureIssue({ scenario: orders, commit, run, secrets: ['plainword'] })).body, /plain&#119;ord/);
 });
 
 test('a password that is an ordinary word is hidden after its option', async () => {

@@ -89,6 +89,19 @@ function holdsCredential(text: string) {
   return holdsPrivateValue(text, holdsSharedCredential) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
+// Markdown shows a character reference outside code, such as "&#119;", as its character.
+function decodeReferences(text: string) {
+  return text.replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi, reference => {
+    let decoded = reference;
+    // The cassette rules know the names. They pass each level of decoding to the check, so the last one is the character.
+    holdsPrivateValue(reference, layer => {
+      decoded = layer;
+      return false;
+    });
+    return decoded;
+  });
+}
+
 function cleaner(secrets: string[], typed: string[]): Clean {
   // Remove hidden characters first, because one inside a secret would stop it from being recognized.
   const visible = (text: string) => text.replace(terminalCodes, '').replace(hiddenCharacters, '');
@@ -100,7 +113,8 @@ function cleaner(secrets: string[], typed: string[]): Clean {
     const replaceKnown = (text: string) => replaceValues(text, knownSecrets, knownTyped, report) as string;
     // Formatting can split a known value or put one together, so replace them before and after it.
     const text = scrubText(replaceKnown(format(replaceKnown(visible(input)))), report);
-    if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
+    const decoded = decodeReferences(text);
+    if (sensitiveWorkflowValue(text) || holdsCredential(text) || replaceKnown(decoded) !== decoded) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
   }
@@ -271,7 +285,7 @@ export function failureIssueDigest(draft: unknown): string {
 const withoutMarks = (text: string) => text.replace(/[`*_~\\]/g, '');
 
 function holdsConfiguredSecret(text: string) {
-  const shown = [text, text.replace(/<[^<>]*>/g, '')].map(withoutMarks);
+  const shown = [text, text.replace(/<[^<>]*>/g, '')].flatMap(form => [form, decodeReferences(form)]).map(withoutMarks);
   return configuredSecrets().map(withoutMarks).some(secret => secret && shown.some(form => form.includes(secret)));
 }
 
