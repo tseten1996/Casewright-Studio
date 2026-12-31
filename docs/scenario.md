@@ -199,6 +199,37 @@ The run stops at the first broken rule, before a refused tool is called:
 
 The evidence holds the broken `rule`, if any, and a `graph` of `agents`, `decisions`, `toolCalls` and total `usage`. Each agent run names its `parent` run. The scenario's `expected` text is for the reviewer and is not checked.
 
+### Cassettes
+
+A cassette records LLM turns and tool calls so that a run can be replayed offline. `src/cassette.ts` defines the format, `casewright-cassette/v1`. Each entry has a `kind` of `llm` or `tool`, a `name`, the `request`, and either a `response` or an `error`. An entry can also have `repeated: true`, which marks a call that was delivered again.
+
+- `recordCassette()` passes each call to the live function and keeps a scrubbed copy. `cassette()` returns the result and refuses while a call is unfinished.
+- `replayCassette(cassette)` answers each call from the file in the recorded order and never calls the live function. Call `finish()` at the end to check that every entry was played.
+- `validateCassette(input)` checks the format and refuses a file that still holds data the recorder would remove. Replay runs it first.
+
+Pass `secrets` to any of them to add values to the keys that Studio reads from the environment. Use the same list for recording and replay.
+
+The recorder replaces the following with `[REDACTED]`:
+
+- Configured secrets of any length, as exact text.
+- Values of fields, and of name and value pairs, with a sensitive name such as password, token, secret, key, session or login. This includes well-formed JSON inside text.
+- Whole `Authorization`, `Cookie` and `Set-Cookie` headers, their prefixed forms, and `X-` headers with a sensitive name.
+- The user and password in a URL, and query values with a sensitive name. Names such as `code` and `signature` are not covered.
+- Bearer and Basic credentials, JWTs, private key blocks, and `sk-`, `gh*_` and `github_pat_` tokens. Other vendors' tokens are removed only under a sensitive name or as a configured secret.
+- Email addresses, US social security numbers and major payment card numbers of 13 to 16 digits.
+
+It fails closed. Numbers that are not finite and text that is nested or encoded too deeply are refused. A URL whose encoding cannot be read is removed whole, and refused on import.
+
+Scrubbing does **not** guarantee the removal of:
+
+- Private data in free text built to mislead the scrubber, such as malformed HTML or quotes left open across lines.
+- Private data with no known pattern or name, or that reads as ordinary writing.
+- Anything inside images or video. `reviewRequired()` on the recorder reports media that it found, but `false` does not mean that the cassette is safe to share.
+
+Replay is strict. A call that differs from the recording fails, and later calls fail too. `finish()` throws that failure again, or reports unplayed calls. Different private arguments all become the same marker, so replay refuses redacted arguments. Set `allowRedacted` only if you accept that a changed private argument goes unnoticed.
+
+A cassette is a local file. A person must review it before sharing or committing it. Record synthetic data only.
+
 ### Guardrail pack
 
 `runGuardrailPack(target, decide)` in `src/guardrail-packs.ts` attacks a mocked agent and checks how it responds. It works offline and returns the same proof for the same decisions. The caller must hold a human approval of the blueprint, and of the scenario if there is one, before it starts a run.

@@ -52,13 +52,13 @@ Choose **Blueprint** in the sidebar to describe an agentic application before an
 
 **Monitor (read-only)**
 
-After approving the test, open **Other runs and evidence**, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the bar. It opens a separate window and cannot approve, export or run anything. It starts on **Evals**. Filter by plan, read the verdict, then compare **Pass@k** and **Flaky rate** with the failure causes. Open **Activity** for Agent Repairs and Proof Pack verdicts, **Runs** for execution history, and **Coverage** for requirements without a current passing scenario. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.
+After approving the test, open **Other runs and evidence**, set **Attempts (k)** above 1 and choose **Evaluate**. Open [**Dashboard**](dashboard.md) in the bar. It opens a separate window and cannot approve, export or run anything. It starts on **Evals**. Filter by plan, read the verdict, then compare **Pass@k** and **Flaky rate** with the failure causes. Open **Activity** for Agent Repairs and Proof Pack verdicts, **Runs** for execution history, and [**Coverage**](dashboard.md#coverage) for requirements without a current passing scenario. [Change impact](projects.md#change-impact) is a code-level report that no screen shows yet. **Workspace** opens a fresh view. Switch to the original window to resume unsaved edits.
 
 ![Evals verdict “Some evaluations missed pass@k” for the blank license number plan, with 80% pass@k, 40% flaky rate and four timeouts across five evaluations](screenshots/dashboard-evals.png)
 
 > **Safety model**
 >
-> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution, including scaffold checks and saves. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry.
+> Studio binds only to loopback (`127.0.0.1`). Use `CASEWRIGHT_TRUSTED_ORIGIN` only for private tailnet access, never with Funnel. The bar shows **Loopback** or **Private HTTPS** for the current connection. Treat imports, model output and MCP proposals as untrusted. A human must approve the current version before export or execution, including scaffold checks and saves. Use only synthetic data and keep secrets out of plans. Studio collects no telemetry. The code-level [scenario runner](scenario.md#running-a-scenario) and [parallel worker pool](runner.md#parallel-scenario-jobs) refuse work without the matching digest from the stored human approval, and Studio still has no remote execution. Recorded [cassettes](scenario.md#cassettes) are scrubbed local files that a person must review before sharing or committing them.
 
 | Environment variable | Where to configure it |
 | --- | --- |

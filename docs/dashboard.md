@@ -135,6 +135,8 @@ Coverage maps saved requirements to the scenarios that prove them. It reads
 `GET /api/dashboard/coverage` when you open the tab and has no controls. Change requirements and
 scenarios in Studio.
 
+![Coverage at 50%, with the blank license requirement verified and the 10 driver limit unverified: no scenario, with negative and boundary cases not found](screenshots/dashboard-coverage.png)
+
 A requirement is the **Requirement** text of a project's current revision. Projects with the same text,
 ignoring spacing, share one requirement. Requirements declared in the
 [workspace graph](projects.md#change-impact) also count, but a graph link is only a guess.
