@@ -34,11 +34,16 @@ function holdsUrlUser(text: string) {
 }
 
 const secretFlag = /(?:password|passwd|passphrase|passcode|pwd|token|secret|(?:api|access|private|secret|auth)[-_]?key)$|(?:^|[-_])(?:pass|auth|bearer|cookie|session(?:[-_]?id)?)$/i;
+const space = String.raw`[ \t]+(?:\\\r?\n\s*)*`;
 // An option, then its value on the same line, on a continued line or as the next item of an argument list.
-const separator = String.raw`(?:\s*=\s*|\\*["'\x60][ \t]*[,:=]?\s*(?=\\*["'\x60])|[ \t]+(?:\\\r?\n\s*)?)`;
-const option = new RegExp(String.raw`(?<![\w-])--?([a-z][\w-]*)${separator}(?=\S)`, 'gi');
+const separator = String.raw`(?:\s*=\s*|\\*["'\x60][ \t]*[,:=]?\s*(?=\\*["'\x60])|${space})`;
+// A shell reads a quoted option and its value separately, so the value can stand without quotes. It cannot start with a
+// parenthesis, as in: unknown option '--token' (Did you mean --user?)
+const quotedOption = String.raw`(?<!\\)(\\*["'\x60])--?([a-z][\w-]*)\2(?:=|${space})(?!\()`;
+const option = new RegExp(String.raw`(?:(?<![\w-])--?([a-z][\w-]*)${separator}|${quotedOption})(?=\S)`, 'gi');
 // Another option, or a shell operator, instead of a value.
 const noValue = /\\*["'`]?--?(?:[a-z\d]?(?![\w-])|-)|--[a-z]|[|&;<>]+\s/iy;
+const operator = /[|&;<>]+\s/y;
 // Prose about the option. One ordinary word is not enough, because it can be the password, and neither is "is set to".
 const states = 'required|missing|needed|optional|deprecated|invalid|unknown|unsupported|supported|allowed|set|unset|empty|given|' +
   'provided|specified|used|found|recognized|accepted|rejected|expected|expired';
@@ -48,7 +53,7 @@ const instruction = /\b(?:use|pass|provide|specify|add|set|either)\s+["'`]?$/i;
 const continued = /(?:to\s+(?:continue|authenticate|log|sign|connect|enable|run|retry)|(?:and|or)\s+--?[a-z][\w-]*)(?![\w-]|[.:@/=]\S)/iy;
 
 // A quoted option can stand before a value without quotes, because a user and password always hold a colon.
-const userOption = new RegExp(String.raw`(?<![\w-])(?:--(?:proxy-)?user|-[a-z]{0,8}u)(?:${separator}|["'\x60][ \t]+|(?=[^\s-]))`, 'gi');
+const userOption = new RegExp(String.raw`(?<![\w-])(?:--(?:proxy-)?user|-[a-z]{0,8}u)(?:${separator}|["'\x60](?:=|${space})|(?=[^\s-]))`, 'gi');
 const escapedItem = /(\\+["'`])[^]*?\1/y;
 const quotedPart = /"(?:\\[^]|[^"\\])*"|'[^']*'|`[^`]*`/y;
 const barePart = /(?:\\[^]|[^\s"'`\\])+/y;
@@ -78,15 +83,33 @@ function argumentAt(text: string, start: number, isListItem: boolean) {
 }
 
 const containerCommand = /\b(?:docker|podman|nerdctl|kubectl)\b[^\n]*\b(?:run|exec|create)\b/i;
+// The rest of a command. It goes on after an escaped line break, inside a quoted argument and between the items of a list.
+const restOfCommand = String.raw`(?:\\\r?\n|\\[^]|(?<=[\s=:(,[{]|-\w)(?:"(?:\\[^]|[^"\\])*"|'[^']*')|(?<=,[ \t\r]*)\n|[^\n"'\\]+|["'\\])*`;
+const curlCommand = new RegExp(String.raw`\bcurl\b${restOfCommand}`, 'gi');
+// A command that can log in. Other options can stand before "login".
+const loginTool = new RegExp(String.raw`\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)` +
+  String.raw`(?=[\\"'\x60,\s]+(?:-|login\b))${restOfCommand}`, 'gi');
 // "docker login -p", "sshpass -p" and "mysql -p" take a password. For other commands, -p is often a port or a path.
-const shortPassword = /\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)[ \t]+login\b[^\r\n]{0,1000}\s-p[ \t]*[^\s-]|\bsshpass[ \t]+-p[ \t]*\S|\b(?:mysql|mariadb)\w*[ \t][^\r\n]{0,1000}(?<=\s)-p[^\s-]/i;
+const loginPassword = /[\s,]\\*["'`]?-p\\*["'`]?[ \t]*\S/i;
+const shortPassword = /\bsshpass[ \t]+\\*["'`]?-p[ \t]*\S|\b(?:mysql|mariadb)\w*[ \t][^\r\n]{0,1000}(?<=\s\\*["'`]?)-p(?!\\*["'`]\s)\S/i;
+
+// The text after "login". There, a password option needs a value, even if the value looks like another option.
+function loginArguments(text: string) {
+  return [...text.matchAll(loginTool)].flatMap(({ 0: command, index }) => {
+    const login = /[\\"'`,\s]login\b/i.exec(command);
+    return login ? [{ start: index + login.index + login[0].length, end: index + command.length }] : [];
+  });
+}
 
 function holdsUserOption(text: string) {
+  const curls = [...text.matchAll(curlCommand)];
   return [...text.matchAll(userOption)].some(({ 0: match, index }) => {
     const value = argumentAt(text, index + match.length, /[,:]/.test(match));
-    if (!value.includes(':') || /^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
+    if (!value.includes(':')) return false;
     const command = text.slice(Math.max(0, index - 500), index);
-    if (/\bcurl\b/i.test(command)) return true;
+    // For curl, "qa://x" is a user and a password that starts with slashes. Elsewhere it is a URL.
+    if (curls.some(curl => curl.index < index && index < curl.index + curl[0].length) || /\bcurl\b/i.test(command)) return true;
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
     // "-update:all" is not "-u pdate:all".
     if (/^-[a-z]+:/i.test(match + value)) return false;
     // Without curl, this can be a user and group ID, a container user, or a file and line.
@@ -95,9 +118,12 @@ function holdsUserOption(text: string) {
 }
 
 function holdsSecretOption(text: string) {
-  return [...text.matchAll(option)].some(({ 0: match, 1: name, index }) => {
+  const logins = loginArguments(text);
+  return [...text.matchAll(option)].some(({ 0: match, 1: plain, 3: quoted, index }) => {
+    const name = plain ?? quoted;
     if (!secretFlag.test(name) || /^no-/i.test(name)) return false;
     const start = index + match.length;
+    if (logins.some(login => login.start <= index && index < login.end)) return !partAt(operator, text, start);
     if (partAt(noValue, text, start) || partAt(prose, text, start)) return false;
     return !(instruction.test(text.slice(Math.max(0, index - 20), index)) && partAt(continued, text, start));
   });
@@ -106,10 +132,14 @@ function holdsSecretOption(text: string) {
 const azure = ['sv', 'sp', 'se', 'sr', 'st', 'ss', 'srt', 'si', 'spr', 'skoid'];
 const signers = ['awsaccesskeyid', 'googleaccessid', 'ossaccesskeyid', 'key-pair-id', 'policy', 'expires'];
 
+// Decodes a parameter name on its own, because a decoded space in another value would split the URL.
+const percentDecoded = (name: string) => name.replace(/%([\da-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+
 function holdsSignedUrl(text: string) {
   // A file name in the query can hold apostrophes, and quotes after "=" or before "&", so they do not end the URL.
   return text.split(/[\s<>]+|(?<!=)["`](?!&)/).some(chunk => {
-    const names = new Set([...chunk.matchAll(/(?:^|[?&;("'`])([\w-]+)=(?!\[REDACTED\])[^&;]/g)].map(([, name]) => name.toLowerCase()));
+    const names = new Set([...chunk.matchAll(/(?:^|[?&;("'`])((?:[\w-]|%[\da-f]{2})+)=(?!\[REDACTED\])[^&;]/gi)]
+      .map(([, name]) => percentDecoded(name).toLowerCase()));
     return (names.has('sig') && azure.some(name => names.has(name))) ||
       (names.has('signature') && signers.some(name => names.has(name))) ||
       [...names].some(name => /^x-(?:amz|goog)-(?:signature|credential|security-token)$/.test(name));
@@ -117,5 +147,6 @@ function holdsSignedUrl(text: string) {
 }
 
 export function holdsSharedCredential(text: string) {
-  return holdsUrlUser(text) || holdsSecretOption(text) || holdsUserOption(text) || shortPassword.test(text) || holdsSignedUrl(text);
+  return holdsUrlUser(text) || holdsSecretOption(text) || holdsUserOption(text) || shortPassword.test(text) ||
+    loginArguments(text).some(({ start, end }) => loginPassword.test(text.slice(start, end))) || holdsSignedUrl(text);
 }
