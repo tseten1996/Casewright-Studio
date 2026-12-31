@@ -284,6 +284,15 @@ async function assertNeverShared(line: string) {
   }
 }
 
+async function assertShareable(line: string) {
+  const { draft, markdown, comment } = await shared(`Failed.\n${line}\nRetried once.`);
+  for (const text of [draft.body, markdown, comment]) assert.ok(text.includes(`\n${line}\n`), line);
+  const clean = await ordersDraft();
+  const edited = { ...clean, body: `${clean.body}\n${line}` };
+  assert.ok(delivery().review(edited, destination).text.endsWith(line), line);
+  assert.ok(approvedFailureIssue(edited, failureIssueDigest(edited)).text.endsWith(line), line);
+}
+
 async function assertEditRefused(line: string) {
   const refused = /may contain secrets or redacted data/;
   const draft = await ordersDraft();
@@ -422,12 +431,7 @@ test('ordinary paths, package versions and headers stay in the draft and can be 
     `'curl -u qa' failed: 'https://shop.example/orders'`, 'curl -u "qa" "https://shop.example/orders"', 'The --password option was not given',
     'Pass --token to continue', 'Use --token or --api-key', "https://demo.blob.example/a.csv?sv=1&rscd=filename%2A%3DUTF-8''orders.csv",
   ]) {
-    const { draft, markdown, comment } = await shared(`Failed.\n${line}\nRetried once.`);
-    for (const text of [draft.body, markdown, comment]) assert.ok(text.includes(`\n${line}\n`), line);
-    const clean = await ordersDraft();
-    const edited = { ...clean, body: `${clean.body}\n${line}` };
-    assert.ok(delivery().review(edited, destination).text.endsWith(line), line);
-    assert.ok(approvedFailureIssue(edited, failureIssueDigest(edited)).text.endsWith(line), line);
+    await assertShareable(line);
   }
 });
 
@@ -520,6 +524,26 @@ test('a credential in a quoted command argument never reaches a draft, a deliver
     await assertNeverShared(line);
     await assertEditRefused(line);
   }
+});
+
+test('a credential after a quoted option never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'docker login "--password" plainw registry.example', `docker login '--password' plainw registry.example`, 'docker login `--password` plainw registry.example',
+    `docker login "--password" 'plainw' registry.example`, `docker login --password "plainw" registry.example`, 'docker login "--password"=plainw registry.example',
+    'docker login "--password" \\\n  plainw registry.example', String.raw`{"cmd":"docker login \"--password\" plainw registry.example"}`,
+    'docker login "-p" plainw registry.example', `docker login '-pplainw' registry.example`, `sshpass "-p" plainw ssh shop.example`,
+    `mysql -u root "-pplainw" shop`, 'curl "--user"=qa:plainw shop.example',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a quoted option without a value stays in the draft and can be shared', async () => {
+  for (const line of [
+    `error: unknown option '--password' (Did you mean --user?)`, `'--token' is required`, '"--password" --verbose', '"--password" "--verbose"',
+    `'shop --token' failed`, 'mysql "-p" shop',
+  ]) await assertShareable(line);
 });
 
 test('a password that is an ordinary word is hidden after its option', async () => {

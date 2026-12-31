@@ -36,7 +36,10 @@ function holdsUrlUser(text: string) {
 const secretFlag = /(?:password|passwd|passphrase|passcode|pwd|token|secret|(?:api|access|private|secret|auth)[-_]?key)$|(?:^|[-_])(?:pass|auth|bearer|cookie|session(?:[-_]?id)?)$/i;
 // An option, then its value on the same line, on a continued line or as the next item of an argument list.
 const separator = String.raw`(?:\s*=\s*|\\*["'\x60][ \t]*[,:=]?\s*(?=\\*["'\x60])|[ \t]+(?:\\\r?\n\s*)?)`;
-const option = new RegExp(String.raw`(?<![\w-])--?([a-z][\w-]*)${separator}(?=\S)`, 'gi');
+// A shell reads a quoted option and its value separately, so the value can stand without quotes. It cannot start with a
+// parenthesis, as in: unknown option '--token' (Did you mean --user?)
+const quotedOption = String.raw`(?<!\\)(\\*["'\x60])--?([a-z][\w-]*)\2(?:=|[ \t]+(?:\\\r?\n\s*)?)(?!\()`;
+const option = new RegExp(String.raw`(?:(?<![\w-])--?([a-z][\w-]*)${separator}|${quotedOption})(?=\S)`, 'gi');
 // Another option, or a shell operator, instead of a value.
 const noValue = /\\*["'`]?--?(?:[a-z\d]?(?![\w-])|-)|--[a-z]|[|&;<>]+\s/iy;
 // Prose about the option. One ordinary word is not enough, because it can be the password, and neither is "is set to".
@@ -48,7 +51,7 @@ const instruction = /\b(?:use|pass|provide|specify|add|set|either)\s+["'`]?$/i;
 const continued = /(?:to\s+(?:continue|authenticate|log|sign|connect|enable|run|retry)|(?:and|or)\s+--?[a-z][\w-]*)(?![\w-]|[.:@/=]\S)/iy;
 
 // A quoted option can stand before a value without quotes, because a user and password always hold a colon.
-const userOption = new RegExp(String.raw`(?<![\w-])(?:--(?:proxy-)?user|-[a-z]{0,8}u)(?:${separator}|["'\x60][ \t]+|(?=[^\s-]))`, 'gi');
+const userOption = new RegExp(String.raw`(?<![\w-])(?:--(?:proxy-)?user|-[a-z]{0,8}u)(?:${separator}|["'\x60](?:=|[ \t]+)|(?=[^\s-]))`, 'gi');
 const escapedItem = /(\\+["'`])[^]*?\1/y;
 const quotedPart = /"(?:\\[^]|[^"\\])*"|'[^']*'|`[^`]*`/y;
 const barePart = /(?:\\[^]|[^\s"'`\\])+/y;
@@ -79,7 +82,7 @@ function argumentAt(text: string, start: number, isListItem: boolean) {
 
 const containerCommand = /\b(?:docker|podman|nerdctl|kubectl)\b[^\n]*\b(?:run|exec|create)\b/i;
 // "docker login -p", "sshpass -p" and "mysql -p" take a password. For other commands, -p is often a port or a path.
-const shortPassword = /\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)[ \t]+login\b[^\r\n]{0,1000}\s-p[ \t]*[^\s-]|\bsshpass[ \t]+-p[ \t]*\S|\b(?:mysql|mariadb)\w*[ \t][^\r\n]{0,1000}(?<=\s)-p[^\s-]/i;
+const shortPassword = /\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)[ \t]+login\b[^\r\n]{0,1000}\s\\*["'`]?-p\\*["'`]?[ \t]*[^\s-]|\bsshpass[ \t]+\\*["'`]?-p[ \t]*\S|\b(?:mysql|mariadb)\w*[ \t][^\r\n]{0,1000}(?<=\s\\*["'`]?)-p(?!\\*["'`]\s)[^\s-]/i;
 
 function holdsUserOption(text: string) {
   return [...text.matchAll(userOption)].some(({ 0: match, index }) => {
@@ -95,7 +98,8 @@ function holdsUserOption(text: string) {
 }
 
 function holdsSecretOption(text: string) {
-  return [...text.matchAll(option)].some(({ 0: match, 1: name, index }) => {
+  return [...text.matchAll(option)].some(({ 0: match, 1: plain, 3: quoted, index }) => {
+    const name = plain ?? quoted;
     if (!secretFlag.test(name) || /^no-/i.test(name)) return false;
     const start = index + match.length;
     if (partAt(noValue, text, start) || partAt(prose, text, start)) return false;
