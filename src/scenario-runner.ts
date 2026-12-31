@@ -220,7 +220,7 @@ const outcomeSchema = z.object({
   passed: z.boolean(), message: z.string().default(''), evidence: z.record(z.string(), z.unknown()).default({}),
 });
 
-function typedValues(scenario: Scenario) {
+export function typedValues(scenario: Scenario) {
   if (scenario.kind !== 'browser') return [];
   const { steps, rows = [] } = scenario.payload;
   return [
@@ -236,7 +236,7 @@ function redact(report: ScrubReport, kind: ScrubKind) {
 
 // The shared scrubber skips secrets under eight characters because it must keep trace files readable.
 // Runner evidence has no such format to protect.
-function replaceValues(input: unknown, secrets: string[], typed: string[], report: ScrubReport) {
+export function replaceValues(input: unknown, secrets: string[], typed: string[], report: ScrubReport) {
   const usable = (value: string) => value && value !== marker;
   // Replacing a typed "1" inside every number and name would destroy the evidence, so match it as a word.
   const words = typed.filter(value => usable(value) && value.length < 4 && !secrets.includes(value));

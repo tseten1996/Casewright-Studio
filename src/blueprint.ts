@@ -71,7 +71,7 @@ function problem(issue: z.core.$ZodIssue) {
   }
 }
 
-const urlCredentials = /:\/\/[^\s/?#]+@/;
+export const urlCredentials = /:\/\/[^\s/?#]+@/;
 
 export function checkSecrets(value: unknown, path: PropertyKey[] = []) {
   if (typeof value === 'string') {
