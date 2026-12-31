@@ -89,7 +89,7 @@ function holdsCredential(text: string) {
   return holdsPrivateValue(text, holdsSharedCredential) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
-// Stands for a character reference whose name the cassette rules do not know.
+// Stands for a character reference that the cassette rules do not read as HTML does.
 const unknownCharacter = '\ufffd';
 
 // Markdown shows a character reference outside code, such as "&#119;", as its character.
@@ -102,16 +102,32 @@ function decodeReferences(text: string) {
       decoded = layer || (decoded === reference ? unknownCharacter : '');
       return false;
     });
-    // They also read "&gtdot;" as ">dot;", because old names do not need the semicolon.
-    return decoded.length > 1 && decoded.endsWith(';') ? unknownCharacter : decoded;
+    // They also read "&gtdot;" as ">dot;", ignore the case of names, as in "&Colon;", and read wide spaces as plain ones.
+    const isMisread = /^&[a-z]/i.test(reference) && (/^(?:.+;| )$/.test(decoded) || (decoded && /[A-Z]/.test(reference)));
+    return isMisread ? unknownCharacter : decoded;
   });
 }
 
-// Finds known values in decoded text. An unknown name can stand for symbols outside ASCII, with or without "<", "=" or ">"
-// before them, or for nothing visible. The cassette rules ignore case, so they read "&Lt;" or "&Colon;" as ASCII, as they do wide spaces.
-function holdsDecoded(decoded: string, values: string[]) {
-  return values.some(value => value && new RegExp(value.replace(/([<=>]?[^\0-\x7f]+)|[^]/g, (character, symbols) =>
-    symbols ? '(?:[^\\0-\\x7f]|[ <=>:|])+' : character.replace(/[.*+?^${}()|[\]\\]/, '\\$&') + unknownCharacter + '*')).test(decoded));
+// Finds a known value in decoded text. An unknown character can stand for nothing visible, or for one symbol of the value
+// with any mark that combines with it. Every other character must be the same.
+function holdsDecoded(decoded: string, value: string) {
+  const characters = [...value];
+  const isSymbol = (character = '') => /[^a-z\d]/i.test(character);
+  // The number of characters of the value that the text so far can end with.
+  let matched = new Set([0]);
+  for (const character of decoded) {
+    const next = new Set([0]);
+    for (const count of matched) {
+      if (character === unknownCharacter) {
+        next.add(count);
+        if (isSymbol(characters[count])) next.add(count + 1);
+        if (isSymbol(characters[count]) && /[\p{M}\u200a]/u.test(characters[count + 1] ?? '')) next.add(count + 2);
+      } else if (character === characters[count]) next.add(count + 1);
+    }
+    if (next.has(characters.length)) return true;
+    matched = next;
+  }
+  return false;
 }
 
 function cleaner(secrets: string[], typed: string[]): Clean {
@@ -119,7 +135,7 @@ function cleaner(secrets: string[], typed: string[]): Clean {
   const visible = (text: string) => text.replace(terminalCodes, '').replace(hiddenCharacters, '');
   const [knownSecrets, knownTyped] = [secrets, typed].map(values => values.map(visible));
   // A short typed value counts only as a whole word, which replaceKnown checks.
-  const longKnown = [...knownSecrets, ...knownTyped.filter(value => value.length >= 4)];
+  const longKnown = [...knownSecrets, ...knownTyped.filter(value => value.length >= 4)].filter(Boolean);
   function clean(input: string, max: number, format = (text: string) => text) {
     // Removing a line break or a known value can change the name before a credential, so also check the text as it came.
     if (holdsCredential(input.replace(terminalCodes, '').replace(lineEnds, '\n'))) return marker;
@@ -129,7 +145,7 @@ function cleaner(secrets: string[], typed: string[]): Clean {
     const text = scrubText(replaceKnown(format(replaceKnown(visible(input)))), report);
     const decoded = decodeReferences(text);
     if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
-    if (decoded !== text && (replaceKnown(decoded) !== decoded || holdsDecoded(decoded, longKnown))) return marker;
+    if (decoded !== text && (replaceKnown(decoded) !== decoded || longKnown.some(value => holdsDecoded(decoded, value)))) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
   }
@@ -300,11 +316,10 @@ export function failureIssueDigest(draft: unknown): string {
 const withoutMarks = (text: string) => text.replace(/[`*_~\\]|\p{Cf}/gu, '');
 
 function holdsConfiguredSecret(text: string) {
-  const secrets = configuredSecrets().map(withoutMarks);
+  const secrets = configuredSecrets().map(withoutMarks).filter(Boolean);
   return [text, text.replace(/<[^<>]*>/g, '')].some(form => {
-    const decoded = decodeReferences(form);
-    return secrets.some(secret => secret && withoutMarks(form).includes(secret)) ||
-      (decoded !== form && holdsDecoded(withoutMarks(decoded), secrets));
+    const [shown, decoded] = [form, decodeReferences(form)].map(withoutMarks);
+    return secrets.some(secret => shown.includes(secret) || (decoded !== shown && holdsDecoded(decoded, secret)));
   });
 }
 

@@ -387,7 +387,7 @@ test('a credential in a command argument never reaches a draft, a delivery or a 
 });
 
 test('long run output is checked in a short time', async () => {
-  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"', '&#119;', '"--token" ', '\\"-p"', '&%73', '&alpha;', 'curl ', 'curl -u "', "docker -a '", 'docker login -', ',\n"']) {
+  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"', '&#119;', '"--token" ', '\\"-p"', '&%73', '&alpha;', 'curl ', 'curl -u "', "docker -a '", 'docker login -', ',\n"', 'docker --a \\\n', 'plain&alpha;&beta;']) {
     const started = performance.now();
     await draftFailureIssue({ scenario: orders, commit, run: { ...await runOf(orders, serverError), message: part.repeat(5000) } });
     assert.ok(performance.now() - started < 5000, part);
@@ -546,12 +546,18 @@ test('a password that looks like an option never reaches a draft, a delivery or 
     '["docker",\n "login",\n "--password",\n "--plainw"]', 'oc login --token "--plainw"', 'docker login "--password" "is required plainw"',
     'docker login -p --plainw registry.example', 'docker login "-p" -plainw registry.example', 'docker login \\\n  -p plainw registry.example', '["docker","login","-p","plainw"]',
     'mysql -u root -p-plainw shop',
+    ...['"--password" "--plainw"', '"-p" plainw', '--password "is required plainw"'].flatMap(password => [
+      `docker --config /tmp/demo \\\n  --context dev login ${password} registry.example`, `docker \\\n  --debug \\\n  login \\\n  ${password} registry.example`,
+      `docker --config /tmp/${'demo/'.repeat(60)} login ${password} registry.example`, `docker --config "/tmp/two words" login ${password} registry.example`,
+    ]),
+    '["docker",\n "--config",\n "/tmp/demo",\n "login",\n "--password",\n "--plainw"]',
   ]) {
     await assertNeverShared(line);
     await assertEditRefused(line);
   }
   for (const line of [
-    '"--password" "--verbose"', 'The "--password" flag is required', 'docker login failed.\n"--password" is required', '`docker login --password` is deprecated',
+    '"--password" "--verbose"', 'The "--password" flag is required', 'docker login failed.\n"--password" is required', 'docker --debug info\nThe login "--password" is required',
+    'The docker page for login says "--password" is required', '`docker login --password` is deprecated',
     'docker login --password < password.txt', 'docker login --username tester "--password-stdin" registry.example',
   ]) await assertShareable(line);
 });
@@ -644,6 +650,18 @@ test('a configured secret with other symbols cannot hide behind any named charac
     await assertEditRefused(`\n${line}`);
     await assertShareable('Plain &alpha; and &Colon; near an &unknown; word');
   }
+});
+
+test('a character reference elsewhere does not hide text that differs from a configured secret', async t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  process.env.MODEL_API_KEY = '日本語の例';
+  for (const line of ['open -u https://shop.example/orders?a=1&amp;b=2', 'open -u https://shop.example/orders?a=1&b=2', 'Orders &alpha; and 日本語の本 &amp; Zoë', '日本&amp;語の例'])
+    await assertShareable(line);
+  for (const line of ['日本&#35486;の例', '日本&unknown;の例', '日本&NoBreak;語の例']) await assertEditRefused(`\n${line}`);
 });
 
 test('a value to hide that is written with character references never reaches a draft', async () => {

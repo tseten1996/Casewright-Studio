@@ -86,27 +86,29 @@ const containerCommand = /\b(?:docker|podman|nerdctl|kubectl)\b[^\n]*\b(?:run|ex
 // The rest of a command. It goes on after an escaped line break, inside a quoted argument and between the items of a list.
 const restOfCommand = String.raw`(?:\\\r?\n|\\[^]|(?<=[\s=:(,[{]|-\w)(?:"(?:\\[^]|[^"\\])*"|'[^']*')|(?<=,[ \t\r]*)\n|[^\n"'\\]+|["'\\])*`;
 const curlCommand = new RegExp(String.raw`\bcurl\b${restOfCommand}`, 'gi');
-// These need a value for a password option, even if the value looks like another option. Options can stand before "login".
-const loginCommand = new RegExp(String.raw`\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)` +
-  String.raw`(?:[\\"'\x60,\s]+-[^\r\n]{0,200}?)?[\\"'\x60,\s]+login\b${restOfCommand}`, 'gi');
+// A command that can log in. Other options can stand before "login".
+const loginTool = new RegExp(String.raw`\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|registry|az|oc)` +
+  String.raw`(?=[\\"'\x60,\s]+(?:-|login\b))${restOfCommand}`, 'gi');
 // "docker login -p", "sshpass -p" and "mysql -p" take a password. For other commands, -p is often a port or a path.
 const loginPassword = /[\s,]\\*["'`]?-p\\*["'`]?[ \t]*\S/i;
 const shortPassword = /\bsshpass[ \t]+\\*["'`]?-p[ \t]*\S|\b(?:mysql|mariadb)\w*[ \t][^\r\n]{0,1000}(?<=\s\\*["'`]?)-p(?!\\*["'`]\s)\S/i;
 
-// Tells whether an index is inside one of the commands.
-function commandsIn(text: string, command: RegExp) {
-  const spans = [...text.matchAll(command)].map(({ 0: match, index }) => [index, index + match.length]);
-  return (at: number) => spans.some(([start, end]) => start < at && at < end);
+// The text after "login". There, a password option needs a value, even if the value looks like another option.
+function loginArguments(text: string) {
+  return [...text.matchAll(loginTool)].flatMap(({ 0: command, index }) => {
+    const login = /[\\"'`,\s]login\b/i.exec(command);
+    return login ? [{ start: index + login.index + login[0].length, end: index + command.length }] : [];
+  });
 }
 
 function holdsUserOption(text: string) {
-  const inCurl = commandsIn(text, curlCommand);
+  const curls = [...text.matchAll(curlCommand)];
   return [...text.matchAll(userOption)].some(({ 0: match, index }) => {
     const value = argumentAt(text, index + match.length, /[,:]/.test(match));
     if (!value.includes(':')) return false;
     const command = text.slice(Math.max(0, index - 500), index);
     // For curl, "qa://x" is a user and a password that starts with slashes. Elsewhere it is a URL.
-    if (inCurl(index) || /\bcurl\b/i.test(command)) return true;
+    if (curls.some(curl => curl.index < index && index < curl.index + curl[0].length) || /\bcurl\b/i.test(command)) return true;
     if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
     // "-update:all" is not "-u pdate:all".
     if (/^-[a-z]+:/i.test(match + value)) return false;
@@ -116,12 +118,12 @@ function holdsUserOption(text: string) {
 }
 
 function holdsSecretOption(text: string) {
-  const inLogin = commandsIn(text, loginCommand);
+  const logins = loginArguments(text);
   return [...text.matchAll(option)].some(({ 0: match, 1: plain, 3: quoted, index }) => {
     const name = plain ?? quoted;
     if (!secretFlag.test(name) || /^no-/i.test(name)) return false;
     const start = index + match.length;
-    if (inLogin(index)) return !partAt(operator, text, start);
+    if (logins.some(login => login.start <= index && index < login.end)) return !partAt(operator, text, start);
     if (partAt(noValue, text, start) || partAt(prose, text, start)) return false;
     return !(instruction.test(text.slice(Math.max(0, index - 20), index)) && partAt(continued, text, start));
   });
@@ -146,5 +148,5 @@ function holdsSignedUrl(text: string) {
 
 export function holdsSharedCredential(text: string) {
   return holdsUrlUser(text) || holdsSecretOption(text) || holdsUserOption(text) || shortPassword.test(text) ||
-    [...text.matchAll(loginCommand)].some(([command]) => loginPassword.test(command)) || holdsSignedUrl(text);
+    loginArguments(text).some(({ start, end }) => loginPassword.test(text.slice(start, end))) || holdsSignedUrl(text);
 }
