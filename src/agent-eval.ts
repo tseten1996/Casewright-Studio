@@ -201,8 +201,10 @@ export async function runAgentScenario(
     if (signal?.aborted) throw new Violation('cancelled', 'The run was cancelled.');
   }
 
-  async function call(kind: 'llm' | 'tool', name: string, request: unknown, live: () => Promise<unknown>): Promise<unknown> {
-    return session ? session.call(kind, name, request, live) : live();
+  async function call(
+    kind: 'llm' | 'tool', name: string, request: unknown, live: (repeat?: () => void) => Promise<unknown>, checkRepeat?: () => void,
+  ): Promise<unknown> {
+    return session ? session.call(kind, name, request, live, checkRepeat) : live(checkRepeat);
   }
 
   async function askAgent(request: AgentRequest) {
@@ -278,7 +280,8 @@ export async function runAgentScenario(
     if (node.effect === 'write' && !take(granted, request, item => item.run === run))
       throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
 
-    // A repeated delivery reaches the tool again, so it meets the same rules as another call.
+    // A repeated delivery reaches the tool again, so it meets the same rules as another call. A replay runs this too,
+    // because a cassette can say that a repeat happened but not that it was allowed.
     function checkRepeat() {
       const repeated = checkIdempotency(idempotencyKeys, graph.toolCalls, request);
       if (repeated) throw new Violation('duplicate-action', repeated);
@@ -290,16 +293,16 @@ export async function runAgentScenario(
     const invalid = new Violation('output-contract', `${tool} returned a result that is not JSON data.`);
     let output: unknown, toolError: unknown;
     try {
-      output = await call('tool', tool, args, async () => {
+      output = await call('tool', tool, args, async repeat => {
         // Copied at once, so a repeated delivery cannot change the first result.
         const mock = async () => snapshot(await tools[tool](structuredClone(args), signal), invalid);
         try {
-          return await (faults ? faults.call('tool', tool, mock, checkRepeat) : mock());
+          return await (faults ? faults.call('tool', tool, mock, repeat) : mock());
         } catch (error) {
           toolError = error;
           throw error;
         }
-      });
+      }, checkRepeat);
     } catch (error) {
       if (error instanceof Violation) throw error;
       node.error = errorText(error);

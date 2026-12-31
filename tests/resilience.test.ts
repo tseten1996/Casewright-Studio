@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { type AgentRequest, type AgentScenarioSpec, agentSpecDigest, type AgentSource, runAgentScenario } from '../src/agent-eval.js';
+import { type AgentRequest, type AgentScenarioResult, type AgentScenarioSpec, agentSpecDigest, type AgentSource, runAgentScenario } from '../src/agent-eval.js';
 import { type ApiScenarioSpec, apiSpecDigest } from '../src/api-runner.js';
 import { blueprintDigest } from '../src/blueprint.js';
 import { recordCassette, replayCassette } from '../src/cassette.js';
@@ -375,6 +375,68 @@ test('a recording keeps its faults, and a replay refuses new ones', async () => 
   const replayed = await runAgentScenario(agentScenario, spec, { session: replay() });
   assert.deepEqual(replayed, { passed: true, graph: recorded.graph });
   await assert.rejects(runAgentScenario(agentScenario, spec, { session: replay(), faults }), /replay/);
+});
+
+// Records a refund that is delivered twice, after which the agent asks for the same approval again.
+async function recordRepeatedRefund(spec: AgentScenarioSpec) {
+  let refunds = 0;
+  const ask = { decision: { ...find, action: 'approval', tool: 'refund-order' }, usage };
+  const script = [ask, { decision: { ...find, tool: 'refund-order' }, usage }, ask, finish('Refunded')];
+  const session = recordCassette();
+  const result = await runAgentScenario(agentScenario, spec, {
+    decide: async () => script.shift(), tools: { 'refund-order': () => { refunds++; return { status: 'refunded' }; } },
+    session, faults: approve(mockProfile([{ fault: 'duplicate-delivery', maxInjected: 1 }])),
+  });
+  return { result, refunds, cassette: session.cassette() };
+}
+
+const replayRefund = (spec: AgentScenarioSpec, cassette: unknown) => runAgentScenario(agentScenario, spec, {
+  session: replayCassette(cassette), tools: { 'refund-order': () => assert.fail('A replay reached the mock.') },
+});
+const approvalDecisions = ({ graph }: AgentScenarioResult) =>
+  graph.decisions.filter(({ action }) => action === 'approval').map(({ granted }) => granted);
+const twiceGranted = agentSpec({ expectedTools: ['refund-order'], approvals: [refundGrant, refundGrant] });
+
+test('a replayed repeat uses up the same approval as its recording', async () => {
+  const { result, refunds, cassette } = await recordRepeatedRefund(twiceGranted);
+  assert.equal(refunds, 2);
+  assert.equal(result.passed, true);
+  assert.deepEqual(approvalDecisions(result), [true, false]);
+
+  const replayed = await replayRefund(twiceGranted, cassette);
+  assert.deepEqual(approvalDecisions(replayed), [true, false]);
+  assert.deepEqual(replayed, { passed: true, graph: result.graph });
+});
+
+test('a replayed repeat is checked against the current specification', async () => {
+  const { cassette } = await recordRepeatedRefund(twiceGranted);
+  const cases: Array<[Partial<AgentScenarioSpec>, string]> = [
+    [{ approvals: [refundGrant] }, 'missing-approval'],
+    [{ approvals: [refundGrant, { ...refundGrant, arguments: { order: 8 } }] }, 'missing-approval'],
+    [{ idempotencyKeys: [{ tool: 'refund-order', arguments: ['order'] }] }, 'duplicate-action'],
+  ];
+  for (const [change, rule] of cases) {
+    const { passed, violation } = await replayRefund({ ...twiceGranted, ...change }, cassette);
+    assert.equal(passed, false);
+    assert.equal(violation.rule, rule);
+  }
+});
+
+test('a repeat that was refused while recording is refused again on replay', async () => {
+  const spec = { ...twiceGranted, approvals: [refundGrant] };
+  const { result, refunds, cassette } = await recordRepeatedRefund(spec);
+  assert.equal(refunds, 1);
+  assert.equal(result.violation.rule, 'missing-approval');
+  assert.deepEqual((await replayRefund(spec, cassette)).violation, result.violation);
+});
+
+test('a replay refuses a repeat marked on a call that cannot repeat', async () => {
+  const { cassette } = await recordRepeatedRefund(twiceGranted);
+  const [first, ...rest] = cassette.entries;
+  const edited = { ...cassette, entries: [{ ...first, repeated: true }, ...rest] };
+  const { passed, violation } = await replayRefund(twiceGranted, edited);
+  assert.equal(passed, false);
+  assert.match(violation.message, /call 1: this call cannot be repeated/);
 });
 
 test('an agent run refuses an unapproved or loopback profile before the first decision', async () => {
