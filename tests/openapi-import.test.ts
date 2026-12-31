@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { evaluateAssertions } from '../src/assertions.js';
 import { openProjects } from '../src/projects.js';
 import { importSource, parseRecording } from '../src/importer.js';
@@ -1345,4 +1348,431 @@ test('long chains of references and unions end', async () => {
   const loop = (values: string[]) => responding({ anyOf: [{ enum: values }, { $ref: '#/components/schemas/Loop' }] },
     { components: { schemas: { Loop: { oneOf: [{ $ref: '#/components/schemas/Loop' }] } } } });
   assert.deepEqual(summary(await diff(loop(['a', 'b']), loop(['a']))), ['response-type-narrowed medium 200']);
+});
+
+/** Check that a small input is still handled, and that a large one of the same form is refused as a whole. */
+async function refusesOnlyLarge(run: (source: string) => unknown, small: string, large: string) {
+  assert.notEqual((await outcome(() => run(small))).result, tooLarge);
+  const { result, written } = await outcome(() => run(large));
+  assert.equal(result, tooLarge);
+  return written;
+}
+
+test('each pass over the members of a schema is counted', async () => {
+  // The shared member is copied and read again for every wrapper.
+  const wrappers = (count: number, keywords: number) => JSON.stringify(responding(
+    { anyOf: many(count, minLength => ({ allOf: [component('schemas/Shared')], minLength })) },
+    { components: { schemas: { Shared: { type: 'string', ...Object.fromEntries(many(keywords, index => [`x-${index}`, 1])) } } } }));
+  assert.equal(importOpenApi(wrappers(18, 100)).drafts[0].assertions.length, 1);
+  await refusesOnlyLarge(importOpenApi, wrappers(18, 100), wrappers(18, 100_000));
+});
+
+test('an equality check counts both values before it compares them', async () => {
+  // The first value of each pair is small, and the second is a long one that every pair shares.
+  const pairs = (count: number, size: number) => JSON.stringify(responding(
+    { anyOf: many(count, minLength => ({ allOf: [{ if: { a: 1 } }, component('schemas/Shared')], minLength })) },
+    { components: { schemas: { Shared: { type: 'string', if: fields(size) } } } }));
+  assert.equal(importOpenApi(pairs(5, 10)).warnings.length, 1);
+  await refusesOnlyLarge(importOpenApi, pairs(5, 10), pairs(200, 100_000));
+});
+
+test('a proof writes each text once or counts it', async context => {
+  await context.test('a malformed format', async () => {
+    // Every pair of alternatives compares the same long list.
+    const apart = (keyword: string) => responding(
+      { [keyword]: many(30, length => ({ allOf: [component('schemas/Shared')], minLength: length, maxLength: length })) },
+      { components: { schemas: { Shared: { type: 'string', format: many(20_000, () => 1) } } } });
+    const { toString } = Array.prototype;
+    let converted = 0;
+    Array.prototype.toString = function (this: unknown[]) {
+      const text = toString.call(this);
+      converted += text.length;
+      return text;
+    };
+    try {
+      assert.deepEqual(await diff(apart('anyOf'), apart('oneOf')), []);
+    } finally {
+      Array.prototype.toString = toString;
+    }
+    assert.ok(converted < 200_000, `${converted} characters`);
+  });
+  await context.test('a malformed type', async () => {
+    const empty = new Specification(JSON.stringify(spec({})));
+    const type = ['string', 'x'.repeat(40_000)];
+    const at = (maxLength: number) => ({ spec: empty, schema: { type, maxLength } });
+    const coverage = new Coverage('readOnly');
+    const { result, written } = await outcome(() => many(200, index => coverage.covers(at(index), at(index + 200))));
+    assert.deepEqual(result, many(200, () => true));
+    assert.ok(written < 200_000, `${written} characters`);
+  });
+  await context.test('the names in merged maps', async () => {
+    // Every map repeats the long name, although the file holds it once.
+    const merged = (count: number, length: number) => `%YAML 1.1
+---
+x-base: &base
+  ? ${'x'.repeat(length)}
+  : 1
+openapi: 3.1.0
+paths: { /a: { get: { responses: { 200: { content: { application/json: { schema: {
+  oneOf: [${many(count, index => `{ type: string, then: [{ <<: *base, k: ${index} }] }`).join(', ')}] } } } } } } } }
+`;
+    const run = (source: string) => diffOpenApiContracts(source, source.replace('oneOf: [', 'oneOf: [{ type: integer }, '));
+    assert.deepEqual(summary(await run(merged(5, 10))), ['response-type-widened medium 200']);
+    const written = await refusesOnlyLarge(run, merged(5, 10), merged(60, 1_500_000));
+    assert.ok(written < 150_000_000, `${written} characters`);
+  });
+});
+
+test('an address is counted as a whole before its variables are written', async () => {
+  const address = (uses: number, length: number) => JSON.stringify(spec({ '/a': { get: answering({}) } }, {
+    servers: [{ url: `http://127.0.0.1/${'{v}'.repeat(uses)}`, variables: { v: { default: 'x'.repeat(length) } } }],
+  }));
+  const { replace } = String.prototype;
+  let longest = 0;
+  String.prototype.replace = function (this: string, ...args: unknown[]) {
+    const text = Reflect.apply(replace, this, args) as string;
+    longest = Math.max(longest, text.length);
+    return text;
+  } as typeof replace;
+  try {
+    assert.deepEqual(importOpenApi(address(3, 2)).drafts.map(({ scenario }) => scenario.payload), [
+      { title: 'GET /a', url: 'http://127.0.0.1/xxxxxx/a', method: 'GET', status: 200 },
+    ]);
+    await refusesOnlyLarge(importOpenApi, address(3, 2), address(150, 100_000));
+    assert.ok(longest < 2_100_000, `${longest} characters`);
+  } finally {
+    String.prototype.replace = replace;
+  }
+});
+
+test('a draft counts its text as JSON writes it', async context => {
+  // Each of these characters takes six in JSON.
+  const long = '\u0001'.repeat(100_000);
+  const cases: [label: string, schema: (text: string) => Json][] = [
+    ['a listed value', text => ({ enum: [text] })],
+    ['a field name', text => ({ properties: { [text]: {} } })],
+    ['a required name', text => ({ type: 'object', required: [text] })],
+    ['a pattern', text => ({ type: 'string', pattern: text })],
+  ];
+  for (const [label, schema] of cases) {
+    await context.test(label, async () => {
+      const shared = (count: number, text: string) =>
+        JSON.stringify(sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: schema(text) } }));
+      const { drafts } = importOpenApi(shared(5, 'a\u0001'));
+      assert.deepEqual(drafts.map(({ assertions }) => assertions.length), many(5, () => 1));
+      const written = await refusesOnlyLarge(importOpenApi, shared(5, 'a\u0001'), shared(1_000, long));
+      assert.ok(written < 130_000_000, `${written} characters`);
+    });
+  }
+});
+
+test('a required name without a schema of its own is counted for both places that repeat it', () => {
+  // Counting the name once would leave these drafts just under the limit.
+  const requiring = (count: number) =>
+    load(sharing(count, answering(component('schemas/Shared')), { schemas: { Shared: { type: 'object', required: ['x'.repeat(80_000)] } } }));
+  const [{ assertions }] = requiring(1).drafts;
+  assert.ok(JSON.stringify(assertions).length > 160_000);
+  assert.throws(() => requiring(210), { message: tooLarge });
+});
+
+test('an expanded address is measured in bytes, and a long one refuses the whole import', () => {
+  const expanding = (value: string) => load(spec({
+    '/a': { get: { ...answering({}), servers: [{ url: 'http://127.0.0.1/{v}{v}', variables: { v: { default: value } } }] } },
+    '/b': { get: answering({}) },
+  }));
+  assert.equal(expanding('\u6587').drafts.length, 2);
+  // Each character takes three bytes, so this is over 2 MiB with fewer than a million characters.
+  assert.throws(() => expanding('\u6587'.repeat(400_000)), { message: tooLarge });
+});
+
+test('every path that reports a change counts the whole location first', async context => {
+  const long = 'x'.repeat(100_000);
+  const media = (count: number, name: string, schema: unknown = {}) => sharing(count, { responses: { 200: { content: {
+    'application/json': { schema: {} }, [`application/json;v=${name}`]: { schema },
+  } } } });
+  const statuses = (count: number, status: string) => sharing(count, { responses: { 200: {}, [status]: {} } });
+  const cases: [label: string, build: (count: number, name: string) => Json, after: (count: number, name: string) => Json, counts: [number, string]][] = [
+    ['a removed status', statuses, count => sharing(count, { responses: { 200: {} } }), [1_000, `2${long}`]],
+    ['a removed media type', media, count => sharing(count, answering({})), [400, long]],
+    ['a changed media type', (count, name) => media(count, name, { type: 'string' }), (count, name) => media(count, name, { type: 'number' }), [400, long]],
+    // Each part of a location is screened on its own.
+    ['a status with many parts', statuses, count => sharing(count, { responses: { 200: {} } }), [30, `2 ${'/a'.repeat(50_000)}`]],
+  ];
+  for (const [label, build, after, [count, name]] of cases) {
+    await context.test(label, async () => {
+      assert.equal((await diff(build(5, '2a'), after(5, '2a'))).length, 5);
+      const { result } = await outcome(() => diff(build(count, name), after(count, name)));
+      assert.equal(Array.isArray(result) ? result.length : result, tooLarge);
+    });
+  }
+});
+
+test('YAML aliases are counted by what the parser goes through for each', async context => {
+  const head = 'openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {} } } } }\nx:\n';
+  const lines = (count: number, line: (index: number) => string) => many(count, line).join('\n');
+  const cases: [label: string, build: (size: number) => string, small: number, large: number][] = [
+    // The parser looks through every anchor, even when they all have one name.
+    ['repeated anchor names', size => `${head}${lines(size * 100, () => '- &a 1')}\n${lines(size, () => '- &a 1\n- *a')}`, 5, 1_000],
+    // It reads the whole file for each alias inside a part that another alias uses.
+    ['aliases inside an anchored part', size => `${head}${lines(90, index => `- &a${index} 1`)}\n- &list [${many(90, index => `*a${index}`)}]\n- *list\n${lines(size, () => '- 1')}`, 500, 300_000],
+    // A part without a value of its own is read again for each use.
+    ['a part that holds only aliases', size => `${head}- &a []\n- &list [${many(size, () => '*a')}]\n${lines(size, () => '- *list')}`, 20, 400],
+    // A merged map resolves its aliases again for each use.
+    ['aliases inside a merged map',
+      size => `%YAML 1.1\n---\n${head}${lines(size * 220, index => `- &a${index} 1`)}\n- &base\n${
+        lines(300, index => `  k${index}: *a${size * 220 - 1 - index}`)}\n${lines(size, () => '- <<: *base')}`, 2, 45],
+  ];
+  for (const [label, build, small, large] of cases) {
+    await context.test(label, async () => {
+      assert.equal(importOpenApi(build(small)).drafts.length, 1);
+      await refusesOnlyLarge(importOpenApi, build(small), build(large));
+    });
+  }
+});
+
+test('a graph query stops as soon as it reads too much', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-limit-test', version: 1 };
+  const files = many(100, index => ({ kind: 'file' as const, key: `src/${'x'.repeat(1_000)}${index}.ts` }));
+  const endpoints = many(12, index => ({ kind: 'api_endpoint' as const, key: `GET /v1/r${index}` }));
+  await graph.upsertNodes([...files, ...endpoints].map(entity => ({ ...entity, ...fact })));
+  // Few files, but every one of them uses all the others.
+  await graph.upsertEdges([...files, ...endpoints].flatMap(to => (to.kind === 'file' ? files : [files[0]])
+    .map(from => ({ from, to, confidence: 'verified' as const, ...fact }))));
+  const compare = (count: number) =>
+    diffOpenApiContracts(JSON.stringify(sharing(count, answering({}))), JSON.stringify(spec({ '/other': {} })), graph);
+  assert.deepEqual((await compare(2)).map(({ dependents }) => dependents.length), [100, 100]);
+  await assert.rejects(compare(12), { message: tooLarge });
+
+  let reads = 0;
+  const stop = new Error('stop');
+  await assert.rejects(graph.queryDependents(endpoints[0], () => { if (++reads === 10) throw stop; }), stop);
+  assert.equal(reads, 10);
+  // A stopped query leaves nothing behind for the next one.
+  assert.equal((await graph.queryDependents(endpoints[0])).length, 100);
+});
+
+test('the graph store keeps nothing of a query that has ended', async t => {
+  const store = openProjects(':memory:');
+  t.after(() => store.close());
+  const { graph } = store;
+  const fact = { source: 'openapi-memory-test', version: 1 };
+  const [from, to] = [{ kind: 'file', key: 'src/client.ts' }, { kind: 'api_endpoint', key: 'GET /orders' }] as const;
+  await graph.upsertNodes([from, to].map(entity => ({ ...entity, ...fact })));
+  await graph.upsertEdges([{ from, to, confidence: 'verified', ...fact }]);
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  const query = async (fails: boolean) => {
+    const specification = { reads: 0 };
+    const found = graph.queryDependents(to, () => {
+      specification.reads++;
+      if (fails) throw Object.assign(new Error('stop'), { specification });
+    });
+    if (fails) await assert.rejects(found, /stop/);
+    else assert.equal((await found).length, 1);
+    assert.equal(specification.reads, 1);
+    return new WeakRef(specification);
+  };
+  for (const fails of [false, true]) {
+    const specification = await query(fails);
+    // A weak reference holds its target until the current task ends.
+    await setImmediate();
+    collect();
+    assert.equal(specification.deref(), undefined, fails ? 'after an error' : 'after a result');
+  }
+});
+
+test('a field changed to false is compared as one that is gone', async () => {
+  const text = { type: 'string' };
+  const removed = ['response-field-removed high 200 /name'];
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [order({ name: text }), order({ name: false }), removed],
+    [order({ name: {} }), order({ name: { not: {} } }), removed],
+    [order({ name: {} }, ['name']), order({ name: false }, ['name']), removed],
+    [order({ name: false }, ['name']), order({ name: false }, ['name']), []],
+    // The other alternative still describes the field.
+    [order({ name: text }), { anyOf: [order({ id: text, name: text }, ['id']), order({ name: false })] }, []],
+    [order({ name: false }), order({ name: false }), []],
+    [order({ name: false }), order({}), []],
+    [order({ name: false }), order({ name: text }), []],
+    // Nothing is allowed where false stands for a whole value, so that is no widening either.
+    [text, false, ['response-type-changed high 200']],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+  // A request has to include this field and cannot, which still breaks a consumer.
+  assert.deepEqual(summary(await diff(posting({ schema: order({}) }), posting({ schema: order({ name: false }, ['name']) }))),
+    ['request-field-required high body /name']);
+});
+
+test('a request object is open whether or not it says so', async () => {
+  const send = (schema: unknown) => posting({ schema });
+  const customer = (required: string[]) => ({ customer: order({ id: { type: 'string' } }, required) });
+  const nested = (value: Json) => order({ buyer: value });
+  for (const open of [{ type: 'object' }, order({}), { type: 'object', additionalProperties: true }, { type: 'object', additionalProperties: {} }]) {
+    const cases: [after: Json, expected: string[]][] = [
+      [{ ...order(customer(['id'])), additionalProperties: true }, ['request-field-required high body /customer/id']],
+      [{ ...order(customer(['id'])), additionalProperties: false }, ['request-field-required high body /customer/id']],
+      [{ ...order(customer([])), additionalProperties: true }, []],
+      // Naming a new field in an object that does not describe its other fields is an ordinary addition.
+      [order(customer(['id'])), []],
+      [open, []],
+    ];
+    for (const [after, expected] of cases) {
+      assert.deepEqual(summary(await diff(send(open), send(after))), expected, JSON.stringify([open, after]));
+      assert.deepEqual(summary(await diff(send(nested(open)), send(nested(after)))),
+        expected.map(change => change.replace('/customer', '/buyer/customer')), JSON.stringify([open, after]));
+    }
+  }
+});
+
+test('a response that only one version names is validated too', async () => {
+  const get = (responses: Json) => spec({ '/orders': { get: { responses: { 200: jsonBody({}), ...responses } } } });
+  for (const [before, after] of [[get({}), get({ 404: null })], [get({ 404: null }), get({})]])
+    await assert.rejects(diff(before, after), /not a valid OpenAPI/, JSON.stringify([before, after]));
+  assert.deepEqual(await diff(get({}), get({ 404: {} })), []);
+  assert.deepEqual(await diff(get({}), get({ 'x-note': null })), []);
+  // The other version may not have the operation at all.
+  const adding = (responses: Json) => spec({ ...get({}).paths, '/items': { get: { responses } } });
+  await assert.rejects(diff(get({}), adding({ 200: null })), /not a valid OpenAPI/);
+  await assert.rejects(diff(adding({ 200: null }), get({})), /not a valid OpenAPI/);
+  assert.deepEqual(await diff(get({}), adding({ 200: {}, 'x-note': null })), []);
+  assert.deepEqual(summary(await diff(adding({ 200: {} }), get({}))), ['endpoint-removed high']);
+});
+
+test('closing a typed dictionary narrows a response', async () => {
+  const text = { type: 'string' };
+  const dictionary = (additionalProperties: unknown, properties: Json = {}) => ({ ...order(properties), additionalProperties });
+  const narrowed = ['response-type-narrowed medium 200 /*'];
+  const cases: [before: unknown, after: unknown, expected: string[]][] = [
+    [dictionary(text), dictionary(false), narrowed],
+    [dictionary(text), dictionary({ not: {} }), narrowed],
+    [dictionary(text), dictionary(false, { name: text }), narrowed],
+    [{ allOf: [dictionary(text), order({})] }, { allOf: [dictionary(false), order({})] }, narrowed],
+    [order({ names: dictionary(text) }), order({ names: dictionary(false) }), ['response-type-narrowed medium 200 /names/*']],
+    // An open object promised nothing about its other fields.
+    [dictionary(true), dictionary(false), []],
+    [order({ name: text }), dictionary(false, { name: text }), []],
+    [dictionary(false), dictionary(false), []],
+    [dictionary(text), dictionary(text, { name: text }), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding(before), responding(after))), expected, JSON.stringify([before, after]));
+});
+
+test('a named field also follows the dictionary of another allOf clause', async () => {
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const row = (required: string[] = []) => order({ id: text }, required);
+  const clauses = (property: unknown, dictionary: Json) => ({ allOf: [order({ total: property }), { type: 'object', ...dictionary }] });
+  const cases: [before: Json, after: Json, expected: string[]][] = [
+    [responding(order({ total: number })), responding(clauses(number, { additionalProperties: integer })),
+      ['response-type-narrowed medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: number })), responding(clauses(number, { additionalProperties: integer })),
+      // The dictionary already had a limit, so its own change covers the field.
+      ['response-type-narrowed medium 200 /*']],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: integer })),
+      ['response-type-narrowed medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: integer })),
+      responding(clauses(number, { properties: { total: true }, additionalProperties: integer })), ['response-type-widened medium 200 /total']],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: false })),
+      ['response-field-removed high 200 /total']],
+    [posting({ schema: order({ total: row() }) }), posting({ schema: clauses(row(), { additionalProperties: row(['id']) }) }),
+      ['request-field-required high body /total/id', 'request-field-required high body /*/id']],
+    // The clause leaves alone each field that it names itself, and a pattern may describe the field instead.
+    [responding(order({ total: number })), responding(clauses(number, { properties: { total: true }, additionalProperties: true })), []],
+    [responding(clauses(number, { properties: { total: true }, additionalProperties: true })),
+      responding(clauses(number, { properties: { total: true }, additionalProperties: integer })), []],
+    [responding(clauses(number, { additionalProperties: true })),
+      responding(clauses(number, { patternProperties: { '^t': number }, additionalProperties: integer })), []],
+    [responding(clauses(number, { additionalProperties: true })), responding(clauses(number, { additionalProperties: true })), []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(before, after)).sort(), expected.sort(), JSON.stringify([before, after]));
+});
+
+test('a change to a field is left out only when its dictionary has the same change', async () => {
+  const number = { type: 'number' }, integer = { type: 'integer' }, text = { type: 'string' };
+  const dictionary = (additionalProperties: unknown, properties: Json = {}) => ({ ...order(properties), additionalProperties });
+  const total = (property: unknown) => order({ total: property });
+  const both = { type: ['number', 'string'] };
+  const cases: [before: Json[], after: Json[], expected: string[]][] = [
+    // One of two dictionaries starts to limit the field, and the other fields stay the same.
+    [[total(number), dictionary(number), dictionary(integer, { total: true })], [total(number), dictionary(number), dictionary(integer)],
+      ['response-type-narrowed medium 200 /total']],
+    // The dictionary already allowed only integers.
+    [[total(number), dictionary(integer)], [total(integer), dictionary(integer)], []],
+    [[total(number), dictionary(number)], [total(integer), dictionary(number)], ['response-type-narrowed medium 200 /total']],
+    // The field changes in another way than its dictionary, because no number is a text.
+    [[total(number), dictionary(both)], [total(number), dictionary(text)], ['response-type-narrowed medium 200 /*', 'response-field-removed high 200 /total']],
+    // The field changes on its own as well.
+    [[total(number), dictionary(number)], [total(integer), dictionary(integer)],
+      ['response-type-narrowed medium 200 /total', 'response-type-narrowed medium 200 /*']],
+    // The same holds further inside.
+    [[total(order({ id: number })), dictionary(order({ id: number }))], [total(order({ id: number })), dictionary(order({ id: integer }))],
+      ['response-type-narrowed medium 200 /*/id']],
+    [[total(order({ id: number })), dictionary(order({}))], [total(order({ id: number })), dictionary(order({ name: text }))], []],
+  ];
+  for (const [before, after, expected] of cases)
+    assert.deepEqual(summary(await diff(responding({ allOf: before }), responding({ allOf: after }))).sort(), expected.sort(), JSON.stringify([before, after]));
+  const send = (required: string[]) => posting({ schema: { allOf: [total(order({})), dictionary(order({ id: text }, required))] } });
+  assert.deepEqual(summary(await diff(send([]), send(['id']))), ['request-field-required high body /*/id']);
+});
+
+test('the order of keys in a listed object means nothing', async () => {
+  const row = { type: 'object' };
+  const listing = (...values: unknown[]) => responding({ ...row, enum: values });
+  const first = { a: 1, b: { c: [{ d: 1, e: 2 }], f: 3 } };
+  const second = { b: { f: 3, c: [{ e: 2, d: 1 }] }, a: 1 };
+  assert.deepEqual(await diff(listing(first), listing(second)), []);
+  assert.deepEqual(await diff(listing(first, { a: 2 }), listing({ a: 2 }, second)), []);
+  assert.deepEqual(summary(await diff(listing(first), listing({ ...second, a: 2 }))),
+    ['response-type-narrowed medium 200', 'response-type-widened medium 200']);
+  assert.deepEqual(summary(await diff(listing({ a: [1, 2] }), listing({ a: [2, 1] }))),
+    ['response-type-narrowed medium 200', 'response-type-widened medium 200']);
+  // Such a value can also tell variants apart.
+  const variants = (one: unknown, two: unknown, total: string) => responding({ oneOf: [
+    order({ kind: { enum: [one] }, total: { type: total } }, ['kind']), order({ kind: { enum: [two] }, name: {} }, ['kind']),
+  ] });
+  assert.deepEqual(await diff(variants(first, { z: 1 }, 'number'), variants(second, { z: 1 }, 'number')), []);
+  assert.deepEqual(summary(await diff(variants(first, { z: 1 }, 'number'), variants(second, { z: 1 }, 'integer'))),
+    ['response-type-narrowed medium 200 /total']);
+});
+
+test('YAML names that become the same text are refused', () => {
+  const read = (rest: string, start = '') => () =>
+    importOpenApi(`${start}openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {} } } } }\n${rest}`).drafts.length;
+  const invalid = /not valid JSON or YAML/;
+  for (const names of ['1: a, "1": b', 'true: a, "true": b', '0x10: a, "16": b', 'null: a, "": b', '&n one: a, *n : b', '&n 1: a, x: { *n : b, "1": c }'])
+    assert.throws(read(`x: { ${names} }`), invalid, names);
+  for (const names of ['1: a, "01": b', 'true: a, "True": b', 'null: a, "null": b', '&n one: a, two: *n', '&n 1: a, x: { *n : b }'])
+    assert.equal(read(`x: { ${names} }`)(), 1, names);
+  // A field written beside a merged one replaces it.
+  assert.equal(read('x: { <<: { 1: a }, "1": b }', '%YAML 1.1\n---\n')(), 1);
+  assert.throws(() => importOpenApi('openapi: 3.1.0\npaths: { /a: { get: { responses: { 200: {}, "200": {} } } } }'), invalid);
+  // The parser would name a field after the alias itself when it stands for a date or bytes.
+  const version11 = '%YAML 1.1\n---\n';
+  for (const value of ['2020-01-01', '!!binary YQ==']) {
+    assert.throws(read(`x: &n ${value}\ny: { *n : a, "*n": b }`, version11), invalid, value);
+    assert.equal(read(`x: &n ${value}\ny: { a: *n, "*n": b }`, version11)(), 1, value);
+    assert.equal(read(`x: { ${value} : a, other: b }`, version11)(), 1, value);
+  }
+  assert.equal(read('x: &n one\ny: { *n : a, "*n": b }', version11)(), 1);
+});
+
+test('an ordered YAML map is read as a map', () => {
+  const head = 'openapi: 3.1.0\n';
+  const paths = 'paths: { /a: { get: { responses: { 200: {} } } } }\n';
+  const ordered = '\npaths: !!omap\n- /b: { get: { responses: { 200: {} } } }\n- /a: { get: { responses: { 200: {} } } }\n';
+  for (const start of ['', '%YAML 1.1\n---\n']) {
+    const read = (rest: string) => importOpenApi(start + head + rest);
+    assert.deepEqual(read(ordered).drafts.map(({ scenario }) => scenario.payload.title), ['GET /b', 'GET /a']);
+    // A list of servers is not a map, whatever its items look like.
+    assert.throws(() => read(`${paths}servers: !!omap\n- url: http://127.0.0.1:4000`), /not a valid OpenAPI/);
+    assert.equal(read(`${paths}servers:\n- url: http://127.0.0.1:4000`).warnings.length, 0);
+    assert.equal(read(`${paths}x: !!omap []`).drafts.length, 1);
+    for (const items of ['[a: 1, a: 2]', '[1: a, "1": b]', '[a]', '[{ a: 1, b: 2 }]'])
+      assert.throws(() => read(`${paths}x: !!omap ${items}`), /not valid JSON or YAML/, items);
+  }
 });

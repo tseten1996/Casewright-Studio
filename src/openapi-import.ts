@@ -3,10 +3,10 @@ import { type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { checkSecrets } from './blueprint.js';
 import { indexOpenApi } from './graph-indexer.js';
 import type { GraphDependent, GraphStore } from './memory-store.js';
-import { type Branch, Coverage, everySibling, someSibling } from './openapi-coverage.js';
+import { type Branch, Coverage, everySibling, fieldOf, isRefused, someSibling } from './openapi-coverage.js';
 import {
   type Node, type Operation, type Shape, Specification, addTo, allowsTypeIn, comparedPerItem, formats, invalid, isAnnotation, isCount,
-  isImpossible, isNumber, isPrimitive, jsonType, listOf, maxNesting, nodeOf, sizeOf, typesOf,
+  isNode, isNumber, isPrimitive, jsonType, listOf, maxBytes, maxNesting, nodeOf, sizeOf, tooLarge, typesOf,
 } from './openapi-spec.js';
 import { type Scenario, validateScenario } from './scenario.js';
 import { checkSecret } from './sensitive.js';
@@ -81,7 +81,7 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
 
   function isPattern(value: unknown) {
     if (typeof value !== 'string') return false;
-    spec.spendOutput(1, value.length);
+    spec.spendWritten(value);
     const classes = (letters: RegExp) => value.split(letters).length - 1;
     spec.spend(unicodeClassCost * classes(/\\p/i) + plainClassCost * classes(/\\[dsw]/i));
     try {
@@ -102,8 +102,12 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
   function object({ properties, required, constraints }: Shape): Node {
     const { additionalProperties } = constraints;
     // Each use writes the names again.
-    spec.spendOutput(properties.size + required.size);
-    for (const names of [properties.keys(), required]) for (const name of names) spec.spendOutput(0, name.length);
+    for (const name of properties.keys()) spec.spendWritten(name);
+    for (const name of required) {
+      spec.spendWritten(name);
+      // A required field without a schema is also written as a property below.
+      if (!properties.has(name)) spec.spendWritten(name);
+    }
     // Without the omitted patterns, this keyword would refuse the names they allow.
     const others = constraints.patternProperties === undefined ? additionalProperties : undefined;
     // Assertions exempt a named field from additionalProperties, so repeat it for a required field without a schema.
@@ -150,8 +154,10 @@ function toAssertionSchema(spec: Specification, root: unknown): { schema: Node; 
       const { type, enum: _, nullable, format, ...limits } = constraints;
       if (shape.unions.length || formats.includes(format as string) || Object.keys(limits).some(key => checked.has(key))) omit();
       const values = listOf(constraints.enum);
-      spec.spendOutput(values.length);
-      for (const value of values) if (typeof value === 'string') spec.spendOutput(0, value.length);
+      for (const value of values) {
+        if (typeof value === 'string') spec.spendWritten(value);
+        else spec.spendOutput(1);
+      }
       return values.length && values.every(isPrimitive) ? { enum: values } : omit();
     }
     const alternatives = spec.alternatives(shape);
@@ -218,13 +224,22 @@ function serverAddress(spec: Specification, servers: unknown[]): string | undefi
   const { url, variables = {} } = nodeOf(servers[0]);
   if (typeof url !== 'string') invalid();
   const values = nodeOf(variables);
-  spec.spendText(url.length);
-  const address = url.replace(/\{([^{}]+)\}/g, (match, name: string) => {
-    const text = Object.hasOwn(values, name) ? spec.label(nodeOf(values[name]).default) : match;
-    // A short address can repeat a long value, so count each one before they are joined.
+  const variable = /\{([^{}]+)\}/g;
+  const textOf = (match: string, name: string) => Object.hasOwn(values, name) ? spec.label(nodeOf(values[name]).default) : match;
+  // A short address can repeat a long value, so count the whole result before any of it is written.
+  spec.spendOutput(1, url.length);
+  let bytes = Buffer.byteLength(url);
+  // How many bytes each variable adds, measured once because an address can repeat it.
+  const added = new Map<string, number>();
+  for (const [match, name] of url.matchAll(variable)) {
+    const text = textOf(match, name);
     spec.spendOutput(1, text.length);
-    return text;
-  });
+    if (!added.has(name)) added.set(name, Buffer.byteLength(text) - Buffer.byteLength(match));
+    bytes += added.get(name);
+  }
+  // Like the file itself, an address has a limit.
+  if (bytes > maxBytes) tooLarge();
+  const address = url.replace(variable, textOf);
   // The lookbehind keeps a long run of slashes from taking quadratic time.
   return address.replace(/(?<!\/)\/+$/, '');
 }
@@ -254,7 +269,9 @@ function parametersOf(spec: Specification, { item, operation }: Operation): Map<
 /** Count a scenario before its address and title are written. */
 function spendScenario(spec: Specification, route: string, address = '') {
   // A scenario has a fixed number of fields besides the text.
-  spec.spendOutput(8, address.length + 3 * route.length);
+  spec.spendOutput(8);
+  // The title, the address and two warnings can each repeat the route.
+  for (const text of [address, route, route, route, route]) spec.spendWritten(text);
 }
 
 /** Refuses an address that is unsupported or may hold a credential. Drafts and comparisons both rely on this check. */
@@ -327,6 +344,8 @@ type View = {
   // The values that the alternatives list. Those of an open type limit nothing.
   values: Set<string>;
   properties: Map<string, unknown>;
+  // The fields that a dictionary in another allOf clause limits too, without that limit.
+  unlimited: Map<string, unknown>;
   required: Set<string>;
   items: unknown;
   // The schema of the fields without a name of their own, or undefined when there can be none.
@@ -349,6 +368,8 @@ type Variant = {
   named: Set<string>;
   // The documented schema of any other field, or undefined when the variant describes none or hides them.
   dictionary: unknown;
+  // Whether any other field can hold anything. An object is open unless it says otherwise.
+  isOpen: boolean;
 };
 
 const justNull = { type: 'null' };
@@ -365,12 +386,45 @@ function viewOf(spec: Specification, schema: unknown, hidden: 'readOnly' | 'writ
   return view;
 }
 
+const listedTexts = new WeakMap<unknown[], Set<string>>();
+// How a specification writes each listed object, by its text with the names in order.
+const writtenAs = new WeakMap<Specification, Map<string, Set<string>>>();
+
+/** The JSON texts of an enum. The order of names means nothing in an object, so these have them in one order. */
+function listedOf(spec: Specification, values: unknown[]): Set<string> {
+  if (listedTexts.has(values)) return listedTexts.get(values);
+  const texts = spec.listed(values);
+  const listed = new Set<string>();
+  for (const text of texts) {
+    if (text[0] !== '[' && text[0] !== '{') {
+      listed.add(text);
+      continue;
+    }
+    // Reading the text again takes about as long as writing it did.
+    spec.spendText(text.length);
+    const ordered = spec.text(JSON.parse(text, (_, value) =>
+      isNode(value) ? Object.fromEntries(Object.entries(value).sort(([one], [two]) => one < two ? -1 : 1)) : value));
+    if (!writtenAs.has(spec)) writtenAs.set(spec, new Map());
+    const written = writtenAs.get(spec);
+    written.set(ordered, (written.get(ordered) ?? new Set()).add(text));
+    listed.add(ordered);
+  }
+  listedTexts.set(values, listed);
+  return listed;
+}
+
+/** Whether this describes nothing, as true does. */
+const isAnything = ({ properties, required, unions, constraints }: Shape) =>
+  !properties.size && !required.size && !unions.length && Object.keys(constraints).every(isAnnotation);
+
 function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'writeOnly'): View {
   const schemas = new Map<unknown, Branch[]>([[root, []]]);
   const types = new Set<unknown>();
   const open = new Set<unknown>();
   const values = new Set<string>();
   const properties = new Map<string, unknown[]>();
+  const unlimited = new Map<string, unknown[]>();
+  const limited = new Set<string>();
   const items: unknown[] = [];
   const others: unknown[] = [];
   const variants: View['variants'] = [];
@@ -404,12 +458,12 @@ function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'wri
         schemas.set(arm, schemas.has(arm) ? [] : [...outer, { arms, own, exclusive: keyword === 'oneOf' }]);
       continue;
     }
-    if (isImpossible(shape)) continue;
+    if (isRefused(shape)) continue;
     const allowed = constraints.enum && listOf(constraints.enum);
     const own = allowed ? allowed.map(jsonType) : typesOf(shape);
     for (const type of own) types.add(type);
     if (!own.length) anyType = true;
-    if (allowed) for (const value of spec.listed(allowed)) {
+    if (allowed) for (const value of listedOf(spec, allowed)) {
       // A comparison reads the text of each value that both versions list.
       spend(value.length / comparedPerItem);
       values.add(value);
@@ -419,8 +473,13 @@ function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'wri
     if (own.length && !own.includes('object')) continue;
     // A pattern may describe a field instead, so the dictionary says nothing certain about it.
     const dictionary = constraints.patternProperties === undefined ? shape.others || undefined : undefined;
-    const visible = new Map([...shape.required].map((name): [string, unknown] => [name, dictionary ?? true]));
-    for (const [name, property] of shape.properties) visible.set(name, property);
+    const visible = new Map<string, unknown>();
+    for (const name of [...shape.required, ...shape.properties.keys()]) {
+      spend(shape.dictionaries.length);
+      const property = fieldOf(spec, shape, name) ?? true;
+      // No body can hold this field, so the object does not have it. A request that requires it still breaks a consumer.
+      if (!isRefused(spec.shape(property)) || (hidden === 'readOnly' && shape.required.has(name))) visible.set(name, property);
+    }
     const fieldValues = new Map<string, Set<string>>();
     for (const [name, property] of visible) {
       const { [hidden]: isHidden, enum: known } = spec.shape(property).constraints;
@@ -429,18 +488,23 @@ function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'wri
         continue;
       }
       addTo(properties, name, property);
+      const written = shape.properties.get(name) ?? property;
+      addTo(unlimited, name, written);
+      if (property !== written && !isAnything(spec.shape(shape.others))) limited.add(name);
       if (!known) continue;
       // The list is shared, but each comparison of the variants goes through all of them.
       spend(listOf(known).length);
-      fieldValues.set(name, spec.listed(listOf(known)));
+      fieldValues.set(name, listedOf(spec, listOf(known)));
     }
     const other = shape.others ?? true;
-    const isOtherHidden = spec.shape(other).constraints[hidden] === true;
-    if (other !== false && !isOtherHidden) others.push(other);
+    const otherShape = spec.shape(other);
+    const isOtherHidden = otherShape.constraints[hidden] === true;
+    if (!isRefused(otherShape) && !isOtherHidden) others.push(other);
     const needed = new Set([...shape.required].filter(name => visible.has(name)));
     variants.push({
       schema, path, required: needed, values: fieldValues, named: new Set([...shape.properties.keys(), ...shape.required]),
       dictionary: isOtherHidden ? undefined : dictionary,
+      isOpen: constraints.patternProperties === undefined && !isOtherHidden && isAnything(otherShape),
     });
     // A field is guaranteed only when every alternative requires it.
     required = required ? required.intersection(needed) : new Set(needed);
@@ -451,6 +515,7 @@ function buildView(spec: Specification, root: unknown, hidden: 'readOnly' | 'wri
     open: anyType ? undefined : open,
     values,
     properties: new Map(Array.from(properties, ([name, found]) => [name, spec.combine('anyOf', found)])),
+    unlimited: new Map(Array.from(limited, name => [name, spec.combine('anyOf', unlimited.get(name))])),
     required: required ?? new Set(),
     items: items.length ? spec.combine('anyOf', items) : true,
     others: others.length ? spec.combine('anyOf', others) : undefined,
@@ -468,21 +533,28 @@ const allowsValue = ({ open, values }: View, value: string) =>
   !open || allowsTypeIn(open, typeOfText(value)) || values.has(value);
 
 // A place in a schema. Each one keeps only its own name, because a path can repeat a long name in very many places.
-type Place = { parent?: Place; text: string; depth: number; length: number };
+// The length is that of the whole path as JSON writes it.
+// A change is left out when the same one is already reported at the place that covers this one.
+type Place = { parent?: Place; text: string; depth: number; length: number; coveredBy?: Place };
 
-function inside(parent: Place | undefined, text: string): Place {
-  return { parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + text.length };
+function inside(parent: Place | undefined, text: string, length = text.length): Place {
+  return {
+    parent, text, depth: (parent?.depth ?? 0) + 1, length: (parent?.length ?? 0) + length,
+    coveredBy: parent?.coveredBy && inside(parent.coveredBy, text, length),
+  };
 }
 
 function field(spec: Specification, parent: Place | undefined, name: string): Place {
   spec.spendText(name.length);
-  return inside(parent, `/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`);
+  const text = name.replaceAll('~', '~0').replaceAll('/', '~1');
+  return inside(parent, `/${text}`, spec.text(text).length);
 }
 
 /** Write a location, which is counted first. */
 function locationOf(spec: Specification, start: string, at?: Place): string {
+  spec.spendWritten(start);
   if (!at) return start;
-  spec.spendOutput(at.depth, start.length + at.length);
+  spec.spendOutput(at.depth, at.length);
   const texts: string[] = [];
   for (let place = at; place; place = place.parent) texts.push(place.text);
   return `${start} ${texts.reverse().join('')}`;
@@ -490,7 +562,8 @@ function locationOf(spec: Specification, start: string, at?: Place): string {
 
 type Contracts = { before: Specification; after: Specification; coverage: Record<'readOnly' | 'writeOnly', Coverage> };
 type Side = { spec: Specification; schema: unknown; view: View };
-type Report = (kind: ContractBreakingChange['kind'], location?: string) => void;
+// The start of a location is a status, a parameter or "body". The report counts and writes the whole location.
+type Report = (kind: ContractBreakingChange['kind'], start?: string, at?: Place) => void;
 
 /** A field that tells variants apart, because they list different values for it. */
 function tagOf({ variants }: View): string | undefined {
@@ -511,10 +584,19 @@ function onlyField(view: View, name: string): View {
   };
 }
 
-/** The schema of a field across all variants, which can describe it by name or only as a dictionary value. */
-function fieldSchema(spec: Specification, { properties, variants }: View, name: string): unknown {
+/**
+ * The schema of a field across all variants, which can describe it by name or only as a dictionary value. An open
+ * variant counts when it writes additionalProperties, unless countsOpen decides that for all of them.
+ */
+function fieldSchema(spec: Specification, { properties, variants }: View, name: string, countsOpen?: boolean): unknown {
   spec.spend(variants.length);
-  const schemas = variants.filter(({ named, dictionary }) => dictionary !== undefined && !named.has(name)).map(({ dictionary }) => dictionary);
+  const schemas: unknown[] = [];
+  for (const { named, dictionary, isOpen } of variants) {
+    if (named.has(name)) continue;
+    if (isOpen && countsOpen !== undefined) {
+      if (countsOpen) schemas.push(true);
+    } else if (dictionary !== undefined) schemas.push(dictionary);
+  }
   if (properties.has(name)) schemas.unshift(properties.get(name));
   return schemas.length ? spec.combine('anyOf', schemas) : undefined;
 }
@@ -525,11 +607,7 @@ function variantAllows(spec: Specification, { schema, values: lists }: Variant, 
   spec.spendText(value.length);
   const listed = lists.get(name);
   if (listed) return listed.has(value);
-  const { properties, constraints } = spec.shape(schema);
-  // A pattern can allow a name that additionalProperties would refuse.
-  const others = constraints.patternProperties === undefined ? constraints.additionalProperties : true;
-  const property = properties.get(name) ?? others ?? true;
-  if (property === false) return false;
+  const property = fieldOf(spec, spec.shape(schema), name) ?? true;
   // Only the types and values matter here, and neither depends on the hidden fields.
   return allowsValue(viewOf(spec, property, 'readOnly'), value);
 }
@@ -539,7 +617,10 @@ function variantsFor(spec: Specification, { variants }: View, tag: string, tagge
   const matching = variants.filter(variant => tagged ? variantAllows(spec, variant, tag, tagged[0]) : !variant.values.has(tag));
   if (!matching.length) return;
   const schema = anyOfThese(spec, matching);
-  return tagged ? spec.combine('allOf', [schema, spec.tagged(tag, tagged)]) : schema;
+  if (!tagged) return schema;
+  // Merging compares the texts as this specification writes them.
+  const written = tagged.flatMap(value => [...writtenAs.get(spec)?.get(value) ?? [value]]);
+  return spec.combine('allOf', [schema, spec.tagged(tag, written)]);
 }
 
 /** The tag values listed in either version that the old one allows, grouped by the variants that allow them. */
@@ -670,12 +751,11 @@ function matchingVariants({ before, after }: Contracts, coverage: Coverage, old:
   const left: Group = [others.flatMap(([variants]) => variants), others.flatMap(([, variants]) => variants)];
   if (!isShared(left)) return shared;
   const [first, ...rest] = left.flat();
-  const fieldOf = (spec: Specification, { schema, dictionary }: Variant, name: string) =>
-    ({ spec, schema: spec.shape(schema).properties.get(name) ?? dictionary ?? true });
+  const fieldIn = (spec: Specification, { schema }: Variant, name: string) => ({ spec, schema: fieldOf(spec, spec.shape(schema), name) ?? true });
   let best: Group[] = [];
   let unpaired = 0;
   for (const name of rest.reduce((names, { required }) => names.intersection(required), first.required)) {
-    const found = groupsOf(before, left, (one, two) => !coverage.disjoint(fieldOf(before, one, name), fieldOf(after, two, name)));
+    const found = groupsOf(before, left, (one, two) => !coverage.disjoint(fieldIn(before, one, name), fieldIn(after, two, name)));
     const pairs = found.filter(isShared);
     const remaining = found.length - pairs.length;
     // The field that tells the most groups apart is the likeliest to name them.
@@ -748,20 +828,33 @@ function compareSchemas(
       }
     }
     compare(...sides(), at, isTagReported);
+    // An open request object says the same with or without additionalProperties, so only the new version decides whether
+    // naming a field limits it. Beside that keyword it does, and otherwise the field is an ordinary addition.
+    const isLimited = isRequest ? view.variants.some(({ schema }) => after.shape(schema).others !== undefined) : undefined;
+    const others = inside(at, '/*');
+    const covered: typeof queue = [];
     for (const name of new Set([...oldView.properties.keys(), ...view.properties.keys()])) {
       // A response field that lost its name is already reported as removed.
       if (hidden === 'writeOnly' && !view.properties.has(name)) continue;
       // When both versions name the field, a change to the dictionary beside it is reported once, on its own.
       const fields: [unknown, unknown] = oldView.properties.has(name) && view.properties.has(name)
         ? [oldView.properties.get(name), view.properties.get(name)]
-        : [fieldSchema(before, oldView, name), fieldSchema(after, view, name)];
-      if (!fields.includes(undefined)) queue.push({ schemas: fields, at: field(before, at, name), isPart: false });
+        : [fieldSchema(before, oldView, name, isLimited), fieldSchema(after, view, name)];
+      if (fields.includes(undefined)) continue;
+      const place = field(before, at, name);
+      // Only the dictionaries that limit this field can have changed it when its own schema is the same.
+      const isCovered = oldView.unlimited.has(name) && view.unlimited.has(name) && coverage.same(
+        { spec: before, schema: oldView.unlimited.get(name) }, { spec: after, schema: view.unlimited.get(name) });
+      if (isCovered) covered.push({ schemas: fields, at: { ...place, coveredBy: place.coveredBy ?? others }, isPart: false });
+      else queue.push({ schemas: fields, at: place, isPart: false });
     }
     // An old body of any type could also be an array or a dictionary. A new one is reported as a whole.
     const bothAllow = (type: string) => (!oldView.types || oldView.types.has(type)) && view.types?.has(type);
     if (bothAllow('array')) queue.push({ schemas: [oldView.items, view.items], at: inside(at, '/*'), isPart: false });
     if (bothAllow('object') && oldView.others !== undefined && view.others !== undefined)
-      queue.push({ schemas: [oldView.others, view.others], at: inside(at, '/*'), isPart: false });
+      queue.push({ schemas: [oldView.others, view.others], at: others, isPart: false });
+    // The dictionary has to come first, so that its changes are known.
+    for (const item of covered) queue.push(item);
   }
 }
 
@@ -777,17 +870,28 @@ function overlaps({ types: first }: View, { types: second }: View) {
   return [...first].some(type => allowsTypeIn(second, type)) || [...second].some(type => allowsTypeIn(first, type));
 }
 
-function compareTypes(coverage: Coverage, before: Side, after: Side, location: () => string, isTagReported: boolean, report: Report) {
+function compareTypes(
+  coverage: Coverage, before: Side, after: Side, isTagReported: boolean, report: (kind: ContractBreakingChange['kind']) => void,
+) {
   // Without a documented type, a consumer had no guarantee to lose.
   if (!before.view.types?.size) return;
-  if (!overlaps(before.view, after.view)) return report('response-type-changed', location());
-  if (exceeds(before.view, after.view) || refusesOverlap(coverage, before, after, isTagReported)) report('response-type-narrowed', location());
-  if (exceeds(after.view, before.view) || refusesOverlap(coverage, after, before, isTagReported)) report('response-type-widened', location());
+  if (!overlaps(before.view, after.view)) return report('response-type-changed');
+  if (exceeds(before.view, after.view) || refusesOverlap(coverage, before, after, isTagReported)) report('response-type-narrowed');
+  if (exceeds(after.view, before.view) || refusesOverlap(coverage, after, before, isTagReported)) report('response-type-widened');
 }
 
 function responseFor(responses: Node, status: string): unknown {
   const key = [status, `${status[0]}XX`, 'default'].find(name => Object.hasOwn(responses, name));
   return key && responses[key];
+}
+
+/** Refuse a malformed response even when the other version has none to compare it with. */
+function checkResponses(spec: Specification) {
+  for (const { operation } of spec.operations) {
+    const responses = nodeOf(operation.responses);
+    spec.spend(sizeOf(responses));
+    for (const [status, response] of Object.entries(responses)) if (!status.startsWith('x-')) spec.resolve(response);
+  }
 }
 
 function compareResponses(contracts: Contracts, before: Operation, after: Operation, report: Report) {
@@ -815,15 +919,17 @@ function compareResponses(contracts: Contracts, before: Operation, after: Operat
 }
 
 function compareBodies(contracts: Contracts, schemas: [before: unknown, after: unknown], start: string, report: Report) {
-  const location = (at?: Place) => locationOf(contracts.before, start, at);
-  const fieldAt = (at: Place | undefined, name: string) => location(field(contracts.before, at, name));
   compareSchemas(contracts, schemas, 'writeOnly', (before, after, at, isTagReported) => {
-    compareTypes(contracts.coverage.writeOnly, before, after, () => location(at), isTagReported, report);
+    compareTypes(contracts.coverage.writeOnly, before, after, isTagReported, kind => report(kind, start, at));
     const [old, view] = [before.view, after.view];
     if (!view.types?.has('object')) return;
+    // A closed object has no dictionary to compare. One that was open promised nothing about its other fields.
+    if (old.others !== undefined && view.others === undefined && viewOf(before.spec, old.others, 'writeOnly').types?.size)
+      report('response-type-narrowed', start, inside(at, '/*'));
+    const fieldAt = (name: string) => field(contracts.before, at, name);
     for (const name of old.properties.keys()) {
-      if (!view.properties.has(name)) report('response-field-removed', fieldAt(at, name));
-      else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', fieldAt(at, name));
+      if (!view.properties.has(name)) report('response-field-removed', start, fieldAt(name));
+      else if (old.required.has(name) && !view.required.has(name)) report('response-field-optional', start, fieldAt(name));
     }
   });
 }
@@ -833,9 +939,7 @@ function compareRequests(contracts: Contracts, before: Operation, after: Operati
   for (const [key, { in: position, name, required }] of parametersOf(contracts.after, after)) {
     // A path value is part of the address, so its name can change.
     if (position === 'path' || required !== true || known.get(key)?.required === true) continue;
-    const [kind, label] = [contracts.after.label(position), contracts.after.label(name)];
-    contracts.before.spendOutput(1, kind.length + label.length);
-    report('request-field-required', `${kind} parameter ${label}`);
+    report('request-field-required', `${contracts.after.label(position)} parameter ${contracts.after.label(name)}`);
   }
 
   const bodyOf = (spec: Specification, { requestBody = {} }: Node) => spec.resolve(requestBody);
@@ -848,8 +952,8 @@ function compareRequests(contracts: Contracts, before: Operation, after: Operati
     if (!schemas.has(type)) continue;
     const start = oldSchemas.size > 1 ? `body ${type}` : 'body';
     compareSchemas(contracts, [oldSchema, schemas.get(type)], 'readOnly', ({ view: old }, { view }, at) => {
-      for (const name of view.required) if (!old.required.has(name)) 
-        report('request-field-required', locationOf(contracts.before, start, field(contracts.before, at, name)));
+      for (const name of view.required) if (!old.required.has(name))
+        report('request-field-required', start, field(contracts.before, at, name));
     });
   }
 }
@@ -865,7 +969,12 @@ async function dependentsOf(spec: Specification, { method, route }: Operation, g
   const found = new Map<string, GraphDependent>();
   for (const { from } of edges) {
     spec.spend(queryCost);
-    for (const dependent of await graph.queryDependents(from)) {
+    // A few entities can depend on each other in very many ways, so count what the query reads as well as what it returns.
+    const dependents = await graph.queryDependents(from, length => {
+      spec.spend(1);
+      spec.spendText(length);
+    });
+    for (const dependent of dependents) {
       spec.spendOutput(1, dependent.key.length);
       const key = JSON.stringify([dependent.kind, dependent.key]);
       if (dependent.confidence === 'verified' || !found.has(key)) found.set(key, dependent);
@@ -890,10 +999,11 @@ function endpointName(spec: Specification, { method, route }: Operation): string
 }
 
 /** Refuse a location that a draft assertion could not contain either. */
-function checkLocation(location: string) {
+function checkLocation(spec: Specification, location: string) {
   // Some checks only recognize a whole name, so check each one without the text around it.
   const [, parameter, pointer = ''] = /^(?:\S+ parameter (.*)|\S+ (?:[^\s/]\S* )?\/(.*))$/s.exec(location) ?? [];
   const names = parameter === undefined ? pointer.split('/').map(name => name.replaceAll('~1', '/').replaceAll('~0', '~')) : [parameter];
+  spec.spendOutput(names.length);
   for (const text of [location, ...names]) checkSecrets(text, ['Specification']);
 }
 
@@ -908,6 +1018,7 @@ export async function diffOpenApiContracts(
     before: new Specification(before), after: new Specification(after),
     coverage: { readOnly: new Coverage('readOnly'), writeOnly: new Coverage('writeOnly') },
   };
+  for (const spec of [contracts.before, contracts.after]) checkResponses(spec);
   // Renaming a path parameter does not change the address.
   const address = (spec: Specification, { method, route }: Operation) => {
     spec.spendText(route.length);
@@ -919,12 +1030,14 @@ export async function diffOpenApiContracts(
     const reported = new Set<string>();
     const found: Omit<ContractBreakingChange, 'dependents'>[] = [];
     let endpoint: string | undefined;
-    const report: Report = (kind, location) => {
+    const report: Report = (kind, start, at) => {
+      const location = start === undefined ? undefined : locationOf(contracts.before, start, at);
       // Several variants of a body can have the same change.
       const change = `${kind} ${location}`;
       if (reported.has(change)) return;
       reported.add(change);
-      if (location) checkLocation(location);
+      if (at?.coveredBy && reported.has(`${kind} ${locationOf(contracts.before, start, at.coveredBy)}`)) return;
+      if (location) checkLocation(contracts.before, location);
       endpoint ??= endpointName(contracts.before, operation);
       // Each change repeats the address when the list is written out.
       contracts.before.spendOutput(1, endpoint.length);

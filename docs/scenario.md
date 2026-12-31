@@ -93,6 +93,19 @@ The order of assertions does not matter, and neither does the order of database 
 
 An invalid candidate throws an error that does not quote it. The guard treats a changed `url`, `query` or `prompt` as an input, so check that the new one still tests the same thing. Assertions inside a separate API, database or agent specification are not part of the candidate. Changing one needs a new approval of that specification.
 
+### Failure issue drafts
+
+`draftFailureIssue({ scenario, run, commit, history, secrets })` in `src/failure-issue-draft.ts` turns a failed run into a Markdown issue draft. It has no screen or server route yet, and it sends nothing. `commit` is the full SHA of the application commit that was tested, and `history` is the same as for [triage](#triage-and-repair).
+
+The draft states the commit and scenario digest, the triage verdict, the failed assertions, the changed components that the graph links to the scenario, and the steps up to the failure. It shows received values only for an HTTP status or a row count, because the runners leave out other values. For a browser plan with data rows, it describes the first failed row. Typed values are left out too. Run output is scrubbed again and stays inside code blocks. Pass any other values to hide in `secrets`. Text that names a credential, such as `{"apiKey": "x"}`, `?session_id=x` or an `X-Auth-Key: x` header, a URL with a username or password, such as `//user:x@host`, a command argument such as `--password x` or `curl -u user:x`, or a signed download URL, is replaced as a whole, even when the value looks harmless. So is text with an email address, a US social security number or a payment card number.
+
+A person must review the exact text before it leaves Studio. Any edit to the draft needs a new review:
+
+- **Proof Pack:** pass `failureIssue: { draft, approvedDigest }` to `buildProof`. Take `approvedDigest` from a stored human approval of `failureIssueDigest(draft)`. The draft is added to the summary, and its digests to the verdict.
+- **Delivery:** `failureIssueDelivery(integration)` has two steps. `review(draft, destination)` returns the exact text and a `confirmation`. After a person confirms, `send({ draft, destination, confirmation, confirm: true })` posts it as a comment on an [allow-listed issue](../README.md#connected-apps-optional). Each confirmation allows one attempt. Studio never creates an issue.
+
+Both refuse text that may contain a secret or personal data, or that still contains `[REDACTED]`. Edit those lines out of the draft, then review it again. They check for configured keys, but do not know the values passed in `secrets`, so look for those when you review an edit. Keep the first two lines as they are, because they must state the exact commit and scenario digest.
+
 ## CI regression gate
 
 `src/ci-gate.ts` runs a suite of approved scenarios without Studio and compares the results with a committed baseline:
@@ -325,7 +338,7 @@ An API chain needs the `loopback` layer with the same `origin` as the applicatio
 
 `src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet. To run a draft, write an [API specification](#api-chains) for it.
 
-A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and a specification that expands too far. References, server variables, shared schemas and YAML merges can make a small file describe very much, so what a draft contains is counted before it is written. Over the limit, the whole import stops and returns no drafts. YAML must name each field once and with text. Errors do not quote the file. Bundle a specification that is split across files before you import it.
+A specification is untrusted. The importer never opens a file or a network address. It refuses malformed sections such as `paths: null`, a file over 2 MiB, any `$ref` that leaves the file, and a specification that expands too far. References, server variables, shared schemas, and YAML aliases and merges can make a small file describe very much, so what a draft contains is counted before it is written. An address whose variables expand it past 2 MiB is refused too. Over the limit, the whole import stops and returns no drafts. YAML must name each field once and with text, so `200` and `"200"` cannot stand side by side. An `!!omap` is read as a map, and only when each of its items is a single field. Errors do not quote the file. Bundle a specification that is split across files before you import it.
 
 ### Drafting scenarios
 
@@ -354,7 +367,9 @@ An `api` payload has no parameters or request body. A warning names each draft t
 | `response-type-narrowed` | medium | Some types or listed values are no longer returned |
 | `response-type-widened` | medium | New types, `null` or listed values can be returned |
 
-Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON. The values of a dictionary, described by `additionalProperties`, are compared like array items. A field that only one version names is compared with the dictionary values that described it in the other, if that version set `additionalProperties`.
+Every status in either version is compared, using its own entry, then its range such as `2XX`, then `default`. A new specific status can therefore break the promise of an old range or `default`. A JSON body without a schema can hold any JSON. The values of a dictionary, described by `additionalProperties`, are compared like array items. A field that only one version names is compared with the dictionary values that described it in the other, if that version set `additionalProperties`. A request object that allows any other field is the same whether or not it writes `additionalProperties: true`. Naming a field there with new required fields inside it is reported only when the new version sets `additionalProperties` too.
+
+A field whose schema is `false` counts as removed. A dictionary also applies to the fields that only other `allOf` clauses name. When only the dictionary changes, the same change to such a field is reported once, for the dictionary. A response that stops allowing the values of a typed dictionary is narrowed. The order of keys in a listed object means nothing.
 
 JSON bodies are matched by media type. When several alternatives of a body list different values for one field, such as a `kind` tag, each value is compared on its own. A change to one variant is then found, and their order does not matter. This also applies when only the new version has such variants: each value that the old schema allowed is compared with the variant that now describes it. When one variant starts to require the tag itself, the change is reported unless another variant provably accepts every body that could leave the tag out. A variant that accepts only some of them, such as integers where any number was valid, is not enough. Without a tag, a field that one variant newly requires is reported in the same way. Variants that provably share no body, such as one with a numeric `id` and one with a text `id`, are compared separately, so a change to a nested field of one is found even when another still allows the old form. Listed values are compared for each type, so a union with an unrestricted integer still reports a removed string value.
 
@@ -362,7 +377,7 @@ JSON bodies are matched by media type. When several alternatives of a body list 
 
 Each change has the old `endpoint` and, unless the endpoint was removed, a `location` such as `200 /items/*/id`, where `*` stands for any array item or dictionary value. The location also names the media type when the old body has more than one JSON type. A schema used several times in one body is reported where it first appears. An address that an import would skip is replaced by `(address withheld)`, so the change is still listed. A possible secret in a location, or a recognizable one in an address, stops the comparison without being quoted. Renaming a path parameter is not a change.
 
-`dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
+`dependents` lists what the knowledge graph links to the endpoint, each `verified` or `inferred`. It is empty without a graph. What each query reads counts toward the same limit, so a very dense graph can also stop a comparison. Run the comparison before you index the new file, because indexing removes the links to deleted endpoints.
 
 The comparison does not cover server addresses, security requirements, response headers, bodies that are not JSON, removed request media types, other request types, request bodies that only an overlap in `oneOf` refuses when no tag tells the variants apart, or changes to limits such as `maxLength` on their own.
 

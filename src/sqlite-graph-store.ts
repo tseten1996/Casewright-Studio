@@ -109,20 +109,43 @@ export function sqliteGraphStore(
     }
   }
 
-  function dependents(query: DependentsQuery) {
+  // SQLite calls this for each edge of a query, because a limit on the rows would miss the repeated ones that UNION drops.
+  let readEdge: ((length: number) => void) | undefined;
+  let stopped: { error: unknown } | undefined;
+  db.function('graph_read', (length: number) => {
+    try {
+      readEdge?.(length);
+      return '1';
+    } catch (error) {
+      // Node.js 22 ignores an error thrown here, but text that is not JSON ends the query in every version.
+      stopped = { error };
+      return '';
+    }
+  });
+
+  function dependents(query: DependentsQuery, onRead?: (length: number) => void) {
     const { kind, key, source = null, confidence = null } = dependentsQuery.parse(query);
     // UNION drops repeated rows, so a cycle ends the walk. Adding a depth column would break that.
-    return db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
+    const statement = db.prepare(`WITH RECURSIVE dependents (kind, key, verified) AS (
         SELECT ?, ?, 1
         UNION
         SELECT e.from_kind, e.from_key, d.verified AND e.confidence = 'verified'
         FROM dependents AS d JOIN graph_edges AS e ON e.to_kind = d.kind AND e.to_key = d.key
         WHERE e.source = coalesce(?, e.source) AND e.confidence = coalesce(?, e.confidence)
+          AND json(graph_read(length(e.from_key)))
       ) SELECT kind, key, iif(max(verified), 'verified', 'inferred') AS confidence FROM dependents
-      WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`)
-      .all(kind, key, source, confidence, kind, key)
-      // Never expose raw data from a damaged row.
-      .flatMap(row => graphDependent.safeParse(row).data ?? []);
+      WHERE (kind, key) <> (?, ?) GROUP BY kind, key ORDER BY kind, key`);
+    readEdge = onRead;
+    try {
+      return statement.all(kind, key, source, confidence, kind, key)
+        // Never expose raw data from a damaged row.
+        .flatMap(row => graphDependent.safeParse(row).data ?? []);
+    } catch (error) {
+      throw stopped ? stopped.error : error;
+    } finally {
+      // The callback and its error can hold a whole specification.
+      [readEdge, stopped] = [undefined, undefined];
+    }
   }
 
   function addNodes(nodes: GraphNode[]) {
@@ -248,8 +271,8 @@ export function sqliteGraphStore(
       const edges = edgesInput.parse(input);
       transaction(() => addEdges(edges));
     },
-    async queryDependents(query) {
-      return dependents(query);
+    async queryDependents(query, onRead) {
+      return dependents(query, onRead);
     },
     async dependentScenarios(query) {
       return dependents(query).filter(({ kind }) => kind === 'scenario');
