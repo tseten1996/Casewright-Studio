@@ -324,10 +324,10 @@ A call has up to 50 turns and stops at the first one that fails. The last reply 
 
 An adapter connects the runner to an agent, and any `VoiceTurnAdapter` can take its place:
 
-- **`transcriptVoiceAdapter(reply)`** calls a function that returns the reply in chunks of text, without a server or audio. Its `AbortSignal` fires when the caller interrupts or the call ends. A function that stops early for an interruption must yield `{ interrupted: true }` last. Otherwise the reply counts as complete.
+- **`transcriptVoiceAdapter(reply)`** calls a function that returns the reply in chunks of text, without a server or audio. Its `AbortSignal` fires when the caller interrupts or the call ends. A function that stops early for an interruption must yield exactly `{ interrupted: true }` and then finish. Otherwise the reply counts as complete.
 - **`webSocketVoiceAdapter(origin)`** opens the scenario's `url` as a WebSocket. `origin` comes from the server configuration and must be `http://127.0.0.1:PORT`. A scenario on any other origin is refused before it connects.
 
-The WebSocket carries JSON text messages and binary audio. The caller sends `{"type":"start","persona":"..."}` once. For each turn it sends one 640-byte frame of silence for each word, then `{"type":"turn","text":"..."}`. It sends `{"type":"interrupt"}` to speak over the agent. The agent replies with binary audio frames and `{"type":"transcript","text":"..."}` messages in any order, then `{"type":"end","interrupted":false}`. Any other message fails the turn, and so does a message that arrives between turns or straight after the last reply. A message over 32 KiB, or 1 MiB of unread messages, ends the call.
+The WebSocket carries JSON text messages and binary audio. The caller sends `{"type":"start","persona":"..."}` once. For each turn it sends one 640-byte frame of silence for each word, then `{"type":"turn","text":"..."}`. It sends `{"type":"interrupt"}` to speak over the agent. The agent replies with binary audio frames and `{"type":"transcript","text":"..."}` messages in any order, then `{"type":"end","interrupted":false}`. After an interruption it stops and sends `"interrupted":true` instead, which is refused if it arrives before the interruption. Any other message fails the turn, and so does a message that arrives between turns or straight after the last reply. A message over 32 KiB, or 1 MiB of unread messages, ends the call.
 
 ## Load scripts
 

@@ -127,6 +127,23 @@ test('an agent that talks over the caller or finishes too early fails the interr
   }
 });
 
+test('only an exact acknowledgement that ends the reply counts as stopping', async () => {
+  const stopped = { interrupted: true };
+  for (const [chunks, message] of [
+    [[...slots.slice(0, 2), { interrupted: false }, 'still speaking'], 'Turn 1: The agent sent an unsupported frame.'],
+    [[...slots.slice(0, 2), null], 'Turn 1: The agent sent an unsupported frame.'],
+    [[...slots.slice(0, 2), { ...stopped, mystery: 1 }], 'Turn 1: The agent sent an unsupported frame.'],
+    [[...slots.slice(0, 2), stopped, 'still speaking'], 'Turn 1: The agent kept talking after it said that it stopped.'],
+  ] as [any[], string][]) assert.equal((await run(() => chunks, { turns: [barge] })).message, message);
+
+  const { message } = await run(async function* () {
+    yield* slots.slice(0, 2);
+    yield { interrupted: true } as const;
+    await new Promise(() => {});
+  }, { turns: [{ ...barge, interrupt: { afterFrames: 2, maxStopMs: 50 } }] });
+  assert.equal(message, 'Turn 1: The agent did not stop within 50 ms of the interruption.');
+});
+
 test('a slow, silent or endless agent fails its turn', async () => {
   const turns = [{ ...spec.turns[0], maxLatencyMs: 40 }];
   for (const [reply, message] of [
@@ -291,6 +308,19 @@ test('a WebSocket call exchanges audio frames and handles an interruption', asyn
   assert.equal(received[0].persona, 'A hurried caller who gives short answers');
   // One frame for each of the seven spoken words.
   assert.equal(audio.bytes, 7 * 640);
+});
+
+test('a WebSocket agent cannot acknowledge an interruption before it happens', async t => {
+  const { origin } = await voiceServer(t, ({ type }, send, socket) => {
+    if (type !== 'turn') return;
+    socket.cork();
+    for (const slot of slots) send({ type: 'transcript', text: slot });
+    send({ type: 'end', interrupted: true });
+    socket.uncork();
+  });
+  const { passed, message } = await call(origin + '/voice', origin, [barge]);
+  assert.equal(passed, false);
+  assert.equal(message, 'Turn 1: The agent stopped without an interruption.');
 });
 
 test('a broken WebSocket server fails the call', async t => {

@@ -210,7 +210,8 @@ export async function runVoiceScenario(
 // Answers one caller turn with chunks of text. The signal aborts when the caller interrupts or the call ends.
 // A script that stops early for an interruption must yield { interrupted: true } last. Ending normally means it said everything.
 export type VoiceReply = (words: string, signal: AbortSignal) => Iterable<VoiceChunk> | AsyncIterable<VoiceChunk>;
-type VoiceChunk = string | { interrupted: true };
+const stopSchema = z.strictObject({ interrupted: z.literal(true) });
+type VoiceChunk = string | z.infer<typeof stopSchema>;
 
 /** Runs a scripted agent in memory, without a server or audio. */
 export function transcriptVoiceAdapter(reply: VoiceReply): VoiceTurnAdapter {
@@ -222,9 +223,10 @@ export function transcriptVoiceAdapter(reply: VoiceReply): VoiceTurnAdapter {
           interruption = new AbortController();
           let interrupted = false;
           for await (const chunk of reply(words, AbortSignal.any([callSignal, interruption.signal]))) {
-            interrupted = typeof chunk !== 'string';
-            if (interrupted) break;
-            yield { type: 'transcript', text: chunk };
+            if (interrupted) throw new Error('The agent kept talking after it said that it stopped.');
+            if (typeof chunk === 'string') yield { type: 'transcript', text: chunk };
+            else if (stopSchema.safeParse(chunk).success) interrupted = true;
+            else throw new Error('The agent sent an unsupported frame.');
           }
           yield { type: 'end', interrupted };
         },
@@ -269,8 +271,9 @@ export function webSocketVoiceAdapter(origin: string): VoiceTurnAdapter {
 
       // The cost of the messages that no turn has read yet.
       let backlog = 0;
+      let interruptSent = false;
       const opened = Promise.withResolvers<void>();
-      const frames = new ReadableStream<{ cost: number; frame: unknown }>({
+      const frames = new ReadableStream<{ cost: number; frame: unknown; early: boolean }>({
         start(controller) {
           function refuse(problem: string) {
             // Drops the waiting messages.
@@ -285,7 +288,7 @@ export function webSocketVoiceAdapter(origin: string): VoiceTurnAdapter {
             backlog += cost;
             if (bytes > maxMessageBytes) return refuse('The agent sent a message that is too large.');
             if (backlog > maxBacklog) return refuse('The agent sent more than the caller could take in.');
-            controller.enqueue({ cost, frame: readFrame(data) });
+            controller.enqueue({ cost, frame: readFrame(data), early: !interruptSent });
           };
           socket.onclose = () => {
             opened.reject(new Error('The voice connection could not open.'));
@@ -304,16 +307,24 @@ export function webSocketVoiceAdapter(origin: string): VoiceTurnAdapter {
       return {
         async *speak(words) {
           checkSilence();
+          interruptSent = false;
           for (const _ of words.trim().split(/\s+/)) socket.send(syntheticFrame);
           send({ type: 'turn', text: words });
           while (true) {
             const { done, value } = await frames.read();
             if (done) return;
-            backlog -= value.cost;
-            yield value.frame;
+            const { cost, frame, early } = value;
+            backlog -= cost;
+            // Judged by when it arrived, because it can wait here until after the caller interrupts.
+            if (early && (frame as { interrupted?: unknown })?.interrupted === true)
+              throw new Error('The agent stopped without an interruption.');
+            yield frame;
           }
         },
-        interrupt: () => send({ type: 'interrupt' }),
+        interrupt() {
+          interruptSent = true;
+          send({ type: 'interrupt' });
+        },
         finish: checkSilence,
       };
     },
