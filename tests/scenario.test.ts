@@ -14,6 +14,7 @@ const stubs = [
   { format, kind: 'eval', payload: { title: 'Tone', prompt: 'Greet the driver', rubric: 'Polite', minScore: 0.8 } },
   { format, kind: 'load', payload: { title: 'Peak', url, users: 50, seconds: 30, maxMs: 500 } },
   { format, kind: 'resilience', payload: { title: 'Slow orders', url, fault: 'latency', expected: 'Shows a retry' } },
+  { format, kind: 'voice', payload: { title: 'Booking', url, persona: 'A hurried caller', expected: 'You are booked' } },
 ];
 
 // Loose so cases can build malformed documents.
