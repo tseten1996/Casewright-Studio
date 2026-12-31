@@ -297,6 +297,46 @@ The first step must have the method, path and status of the scenario. `headers`,
 
 `compileApiSpec(scenario, spec, { origin, approved })` in `src/api-runner.ts` exports the chain as a Playwright test. It needs the same two approvals and refuses a scenario outside the configured local `origin`. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` is read from that environment variable before the first request, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
 
+## Load scripts
+
+`generateK6Script(scenario, spec, profile, { origin, approved })` in `src/load-k6.ts` writes an approved [API chain](#api-chains) as a script for [Grafana k6](https://grafana.com/docs/k6/latest/). It has no screen or server route yet. Studio does not include k6 and never starts it. The same input always gives the same text.
+
+```json
+{
+  "format": "casewright-load-profile/v1",
+  "kind": "baseline",
+  "vus": 10,
+  "durationSeconds": 60,
+  "maxRequests": 1000,
+  "thresholds": { "p50Ms": 100, "p95Ms": 250, "p99Ms": 500, "errorRate": 0.01 }
+}
+```
+
+Every field is required. Durations start at 10 seconds.
+
+| Kind | Load | Most virtual users | Most seconds |
+| --- | --- | --- | --- |
+| `smoke` | Constant | 5 | 60 |
+| `baseline` | Rises, holds, falls | 20 | 600 |
+| `stress` | Rises in four steps, then falls | 100 | 600 |
+| `spike` | A tenth of the users, a short jump to all of them, then a tenth again | 100 | 300 |
+| `soak` | Holds for most of a long run | 20 | 3,600 |
+
+- **Approval:** `approved` holds the stored human approvals of `scenarioDigest(scenario)`, `apiSpecDigest(spec)` and `loadProfileDigest(profile)`. A missing or different digest stops the export. An edited script is no longer the approved version, so review it again before running it.
+- **Target:** only the configured `origin`, which must be a `http://127.0.0.1` address with a port. The script does not follow redirects.
+- **Budget:** `maxRequests` is 100,000 or fewer. The script stops with k6 exit code 108 before an iteration that could pass it. Each virtual user waits one second after each iteration. Requests still running when the duration ends are cut off and not counted.
+- **Checks:** each step checks its status and the values it extracts, and a failed step ends the iteration. Other assertions and the repeat of an `idempotent` step are left out, so run the chain itself for those.
+- **Writes:** every iteration sends the write requests again. Use an application with disposable data.
+- **Credentials:** each `{{env.NAME}}` is read from that environment variable when k6 starts, so no credential is written to the script.
+
+### Comparing with a baseline
+
+The script writes `k6-summary.json` to the folder where k6 runs, replacing an earlier one. `importK6Summary` takes its parsed JSON and keeps only `p50Ms`, `p95Ms`, `p99Ms`, `errorRate` and `requests`. A run without requests is refused.
+
+`compareK6Summary(baseline, current, { latency, errorRate })` returns `passed` and one row in `metrics` for each percentile and the error rate, with its `limit` and whether it `regressed`. `latency` is the share by which a percentile may rise, where 0.1 is ten percent. `errorRate` is the amount by which the error rate may rise.
+
+`recordK6(summary, scriptDigest)` saves a summary in the [metrics store](dashboard.md#metrics-store) with the SHA-256 digest of the script that ran, and `k6Series` reads them back. Compare only summaries with the same digest from the same computer.
+
 ## Fault injection
 
 A fault profile makes one run of an [API chain](#api-chains) or [agent](#agent-trajectories) meet failures on purpose, to show that it retries, falls back and handles a repeated event. It has no screen, server route or CI gate support yet. `src/resilience.ts` applies faults inside the runner, either in front of the configured local application or in front of the mocked tools and agents. It opens no port and changes no network settings.
