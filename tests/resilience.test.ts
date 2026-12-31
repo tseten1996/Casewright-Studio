@@ -9,7 +9,7 @@ import { type ApiScenarioSpec, apiSpecDigest } from '../src/api-runner.js';
 import { blueprintDigest } from '../src/blueprint.js';
 import { recordCassette, replayCassette } from '../src/cassette.js';
 import { failureCause } from '../src/failure.js';
-import { faultProfileDigest, InjectedFault, validateFaultProfile, withFaultInjection, type FaultProfile } from '../src/resilience.js';
+import { faultProfileDigest, InjectedFault, validateFaultProfile, withFaultInjection, type FaultProfile, type FaultScope } from '../src/resilience.js';
 import { type Scenario, scenarioDigest } from '../src/scenario.js';
 import { agentRunner, apiRunner, RunnerRegistry, runScenario, type ScenarioRunner } from '../src/scenario-runner.js';
 
@@ -88,6 +88,34 @@ test('each fault applies only to its own kind of call and target', async () => {
   await assert.rejects(faults.call('llm', 'triage', live), { fault: 'provider-outage' });
   await assert.rejects(faults.call('llm', 'triage', live), { fault: 'token-budget' });
   assert.equal(await faults.call('llm', 'triage', live), 'live');
+});
+
+test('a call outside the approved layer or scope is refused before anything is delivered', async () => {
+  const profile = mockProfile([{ fault: 'duplicate-delivery', maxInjected: 1 }]);
+  const loopback = { ...profile, layer: 'loopback', origin } as FaultProfile;
+  let deliveries = 0;
+  const live = async () => ++deliveries;
+  const cases: Array<[FaultProfile, FaultScope, Array<['http' | 'tool' | 'llm', string]>, ['http' | 'tool', string]]> = [
+    [profile, { targets: { tool: ['find-order'] } },
+      [['http', 'elsewhere'], ['http', 'find-order'], ['tool', 'elsewhere'], ['llm', 'triage']], ['tool', 'find-order']],
+    // Naming a target for a kind that the layer cannot reach does not make it reachable.
+    [profile, { targets: { tool: ['find-order'], http: ['First'] } }, [['http', 'First']], ['tool', 'find-order']],
+    [loopback, { origin, targets: { http: ['First'], tool: ['find-order'], llm: ['triage'] } },
+      [['http', 'elsewhere'], ['tool', 'find-order'], ['llm', 'triage']], ['http', 'First']],
+  ];
+  for (const [approved, limits, outside, [kind, target]] of cases) {
+    deliveries = 0;
+    const faults = withFaultInjection(approve(approved), limits);
+    for (const [kind, target] of outside) await assert.rejects(faults.call(kind, target, live), /outside the scope/);
+    assert.equal(deliveries, 0);
+    assert.deepEqual(faults.injected, []);
+    // The refused calls left the one permitted fault for a call that is in scope.
+    await faults.call(kind, target, live);
+    assert.equal(deliveries, 2);
+    assert.equal(faults.injected.length, 1);
+  }
+  const unreachable = approve(mockProfile([{ fault: 'http-500', maxInjected: 1, target: 'First' }]));
+  assert.throws(() => withFaultInjection(unreachable, { targets: { http: ['First'] } }), /unknown target/);
 });
 
 test('faults stop at the maximum count and at the deadline', async () => {
@@ -285,6 +313,27 @@ test('an agent retries a tool that returns HTTP 429 and falls back when it times
   }
 });
 
+test('the injected times tell an agent that honors Retry-After from one that retries at once', async () => {
+  const spec = agentSpec({ expectedTools: ['find-order', 'find-order', 'find-order'] });
+  const gap = async (honors: boolean) => {
+    const lookup = lookupAgent(2);
+    const { passed, faults } = await runAgentScenario(agentScenario, spec, {
+      decide: async request => {
+        const last = request.history.at(-1)?.result;
+        const seconds = last && 'error' in last && /Retry after (\d+) s/.exec(last.error)?.[1];
+        if (honors && seconds) await delay(Number(seconds) * 1000);
+        return lookup(request);
+      },
+      tools, faults: approve(mockProfile([{ fault: 'http-429', maxInjected: 2, retryAfter: 1 }])),
+    });
+    assert.equal(passed, true);
+    assert.equal(faults.length, 2);
+    return faults[1].atMs - faults[0].atMs;
+  };
+  assert.ok(await gap(true) >= 990);
+  assert.ok(await gap(false) < 990);
+});
+
 test('a provider outage or spent token budget needs a fallback response', async () => {
   for (const fault of ['provider-outage', 'token-budget'] as const) {
     const faults = approve(mockProfile([{ fault, maxInjected: 1 }]));
@@ -354,6 +403,26 @@ test('a repeated write needs its own grant and an unused idempotency key', async
   }
 });
 
+test('a session wrapper that forwards only four arguments cannot skip the repeat checks', async () => {
+  const cases: Array<[Partial<AgentScenarioSpec>, string]> = [
+    [{ approvals: [refundGrant] }, 'missing-approval'],
+    [{ approvals: [refundGrant, refundGrant], idempotencyKeys: [{ tool: 'refund-order', arguments: ['order'] }] }, 'duplicate-action'],
+  ];
+  for (const [change, rule] of cases) {
+    const spec = agentSpec({ expectedTools: ['refund-order'], ...change });
+    const recorder = recordCassette();
+    const { result, refunds, cassette } = await recordRepeatedRefund(spec, {
+      ...recorder, call: (kind, name, request, live) => recorder.call(kind, name, request, live),
+    });
+    assert.equal(refunds, 1);
+    assert.equal(result.passed, false);
+    assert.equal(result.violation.rule, rule);
+    assert.deepEqual(result.faults, []);
+    // The refused attempt is still marked, so a replay refuses it too.
+    assert.deepEqual((await replayRefund(spec, cassette)).violation, result.violation);
+  }
+});
+
 test('a repeated delivery cannot change the first result', async () => {
   const shared: { status: unknown } = { status: undefined };
   let calls = 0;
@@ -378,11 +447,10 @@ test('a recording keeps its faults, and a replay refuses new ones', async () => 
 });
 
 // Records a refund that is delivered twice, after which the agent asks for the same approval again.
-async function recordRepeatedRefund(spec: AgentScenarioSpec) {
+async function recordRepeatedRefund(spec: AgentScenarioSpec, session = recordCassette()) {
   let refunds = 0;
   const ask = { decision: { ...find, action: 'approval', tool: 'refund-order' }, usage };
   const script = [ask, { decision: { ...find, tool: 'refund-order' }, usage }, ask, finish('Refunded')];
-  const session = recordCassette();
   const result = await runAgentScenario(agentScenario, spec, {
     decide: async () => script.shift(), tools: { 'refund-order': () => { refunds++; return { status: 'refunded' }; } },
     session, faults: approve(mockProfile([{ fault: 'duplicate-delivery', maxInjected: 1 }])),

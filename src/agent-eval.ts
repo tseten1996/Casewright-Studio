@@ -202,9 +202,9 @@ export async function runAgentScenario(
   }
 
   async function call(
-    kind: 'llm' | 'tool', name: string, request: unknown, live: (repeat?: () => void) => Promise<unknown>, checkRepeat?: () => void,
+    kind: 'llm' | 'tool', name: string, request: unknown, live: (markRepeat: () => void) => Promise<unknown>, checkRepeat?: () => void,
   ): Promise<unknown> {
-    return session ? session.call(kind, name, request, live, checkRepeat) : live(checkRepeat);
+    return session ? session.call(kind, name, request, live, checkRepeat) : live(() => {});
   }
 
   async function askAgent(request: AgentRequest) {
@@ -293,11 +293,16 @@ export async function runAgentScenario(
     const invalid = new Violation('output-contract', `${tool} returned a result that is not JSON data.`);
     let output: unknown, toolError: unknown;
     try {
-      output = await call('tool', tool, args, async repeat => {
+      output = await call('tool', tool, args, async markRepeat => {
         // Copied at once, so a repeated delivery cannot change the first result.
         const mock = async () => snapshot(await tools[tool](structuredClone(args), signal), invalid);
+        const repeatLive = () => {
+          // Marked before the check, so a replay also repeats a refusal.
+          markRepeat();
+          checkRepeat();
+        };
         try {
-          return await (faults ? faults.call('tool', tool, mock, repeat) : mock());
+          return await (faults ? faults.call('tool', tool, mock, repeatLive) : mock());
         } catch (error) {
           toolError = error;
           throw error;

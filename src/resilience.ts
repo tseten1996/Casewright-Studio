@@ -101,20 +101,25 @@ function checkApproved({ profile: input, approvedDigest }: ApprovedFaults, { ori
   if (profile.layer !== (origin === undefined ? 'mock' : 'loopback'))
     throw new Error('The fault profile is for another layer than this scenario.');
   if (profile.layer === 'loopback') checkLocalUrl(profile.origin, origin);
+  // Each layer reaches only its own kinds of call, whatever else the scope names.
+  const serviceKind = profile.layer === 'loopback' ? 'http' : 'tool';
+  const reachable = new Map<CallKind, Set<string>>([[serviceKind, new Set(targets[serviceKind])]]);
+  if (profile.layer === 'mock') reachable.set('llm', new Set(targets.llm));
   for (const policy of profile.faults) {
-    const names = isProviderFault(policy) ? targets.llm : [...targets.http ?? [], ...targets.tool ?? []];
-    if (policy.target !== undefined && !names?.includes(policy.target))
+    const names = reachable.get(isProviderFault(policy) ? 'llm' : serviceKind);
+    if (policy.target !== undefined && !names?.has(policy.target))
       throw new Error(`The fault profile has an unknown target for ${policy.fault}.`);
   }
-  return profile;
+  return { ...profile, reachable };
 }
 
 /**
  * Wraps the calls of one run. Faults apply in the order of the profile, one to a call, until each reaches
- * its maximum or the deadline passes. After that every call goes straight through.
+ * its maximum or the deadline passes. After that every call goes straight through. A call outside the scope is
+ * refused before it uses a fault or is delivered.
  */
 export function withFaultInjection(approved: ApprovedFaults, scope: FaultScope, signal?: AbortSignal) {
-  const { faults, deadlineMs } = checkApproved(approved, scope);
+  const { faults, deadlineMs, reachable } = checkApproved(approved, scope);
   const remaining = faults.map(policy => policy.maxInjected);
   const injected: InjectedRecord[] = [];
   const start = performance.now();
@@ -133,6 +138,7 @@ export function withFaultInjection(approved: ApprovedFaults, scope: FaultScope, 
 
   // checkRepeat runs before a second delivery, and an error from it stops the call.
   async function call<T>(kind: CallKind, target: string, live: () => Promise<T>, checkRepeat?: () => void): Promise<T> {
+    if (!reachable.get(kind)?.has(target)) throw new Error(`The ${kind} call is outside the scope of the fault profile.`);
     const policy = take(kind, target);
     if (!policy) return live();
     const record = () => injected.push({ fault: policy.fault, kind, target, atMs: Math.round(elapsed()) });

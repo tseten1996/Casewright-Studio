@@ -60,10 +60,10 @@ export type CassetteEntry = Cassette['entries'][number];
 // Recording and replay share this middleware, so callers wrap each LLM turn or tool call once.
 export interface CassetteSession {
   replaying: boolean;
-  // A live call that is delivered again calls `repeat` first. Replay runs checkRepeat at the same point, and an
-  // error from it stops the call either way.
+  // A live call that is about to be delivered again calls `markRepeat`, then checks the repeat itself, so a session
+  // that forwards less cannot skip that check. Only replay uses checkRepeat, and an error from it stops the call.
   call<T>(
-    kind: CassetteEntry['kind'], name: string, request: unknown, live: (repeat: () => void) => Promise<T>, checkRepeat?: () => void,
+    kind: CassetteEntry['kind'], name: string, request: unknown, live: (markRepeat: () => void) => Promise<T>, checkRepeat?: () => void,
   ): Promise<T>;
 }
 
@@ -820,7 +820,7 @@ export function recordCassette(options: ScrubOptions = {}): CassetteSession & { 
   }
   return {
     replaying: false,
-    async call(kind, name, request, live, checkRepeat) {
+    async call(kind, name, request, live) {
       // Reserve the slot before awaiting so concurrent calls keep the order they started in.
       const entry: Record<string, unknown> = { kind };
       entries.push(entry);
@@ -829,9 +829,7 @@ export function recordCassette(options: ScrubOptions = {}): CassetteSession & { 
       let response: Awaited<ReturnType<typeof live>>;
       try {
         response = await live(() => {
-          // Marked before the check, so replay also repeats a refusal.
           entry.repeated = true;
-          checkRepeat?.();
         });
       } catch (error) {
         entry.error = clean(error instanceof Error ? error.message : String(error));
