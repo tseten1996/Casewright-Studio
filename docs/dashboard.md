@@ -178,8 +178,8 @@ that reach them. Links come from the last workspace index and do not prove cover
 
 ## Metrics store
 
-Studio writes two local tables in `projects.sqlite` after approved actions. A third holds
-[classification reports](scenario.md#classification-datasets) that a caller saves.
+Studio writes two local tables in `projects.sqlite` after approved actions. The others hold
+reports that a caller saves, such as [classification reports](scenario.md#classification-datasets).
 Each insert and its retention cleanup commit together. If storage fails, Studio
 still returns the original result. Reads skip invalid rows and show newest first.
 
@@ -203,6 +203,9 @@ still returns the original result. Reads skip invalid rows and show newest first
 - `rag_runs` keeps 500 summaries. Each row records the timestamp, the dataset name,
   version and digest, `k`, the judge status and token count, and the name and scores of
   each variant. `ragSeries` reads the latest 200. The dashboard does not show them yet.
+- `k6_runs` keeps 500 [load summaries](scenario.md#comparing-with-a-baseline). Each row records the
+  timestamp, script digest, p50, p95 and p99 latency in milliseconds, error rate and request count.
+  `k6Series` reads the latest 200. The dashboard does not show them yet.
 
 No table stores titles, URLs, steps, selectors, requirements, notes,
 proposals, traces, file paths, Proof Pack IDs, approval tokens, confirmations or

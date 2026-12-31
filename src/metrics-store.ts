@@ -22,14 +22,26 @@ export function metricsTables(db: DatabaseSync) {
   ) STRICT;
   CREATE TABLE IF NOT EXISTS rag_runs (
     id INTEGER PRIMARY KEY, created TEXT NOT NULL, summary TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS k6_runs (
+    id INTEGER PRIMARY KEY, created TEXT NOT NULL, script_digest TEXT NOT NULL,
+    p50_ms REAL NOT NULL, p95_ms REAL NOT NULL, p99_ms REAL NOT NULL, error_rate REAL NOT NULL, requests INTEGER NOT NULL
   ) STRICT`);
 }
 
 const created = z.iso.datetime({ precision: 3 });
 const target = z.enum(['demo', 'local']);
 const planDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const scriptDigest = planDigest;
 const count = z.int().min(0).max(10);
 const bit = z.union([z.literal(0), z.literal(1)]).transform(Boolean);
+
+const latencyMs = z.number().nonnegative();
+// Defined here because src/load-k6.ts also loads Playwright, which readers of the store do not need.
+export const k6SummarySchema = z.strictObject({
+  p50Ms: latencyMs, p95Ms: latencyMs, p99Ms: latencyMs, errorRate: z.number().min(0).max(1), requests: z.int().min(1),
+}).refine(({ p50Ms, p95Ms, p99Ms }) => p50Ms <= p95Ms && p95Ms <= p99Ms);
+export type K6Summary = z.infer<typeof k6SummarySchema>;
 
 function validRows<T>(rows: Record<string, unknown>[], decode: (row: Record<string, unknown>) => T): T[] {
   return rows.flatMap(row => {
@@ -82,11 +94,19 @@ export function metricsStore(db: DatabaseSync) {
     created: created.parse(r.created), summary: validateRagSummary(JSON.parse(String(r.summary))),
   });
 
+  const decodeK6 = (r: Record<string, unknown>) => ({
+    created: created.parse(r.created), scriptDigest: scriptDigest.parse(r.script_digest),
+    summary: k6SummarySchema.parse({
+      p50Ms: r.p50_ms, p95Ms: r.p95_ms, p99Ms: r.p99_ms, errorRate: r.error_rate, requests: r.requests,
+    }),
+  });
+
   function prune() {
     db.exec(`DELETE FROM eval_runs WHERE id < (SELECT id FROM eval_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
       DELETE FROM run_events WHERE id < (SELECT id FROM run_events ORDER BY id DESC LIMIT 1 OFFSET 1999);
       DELETE FROM classification_runs WHERE id < (SELECT id FROM classification_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
-      DELETE FROM rag_runs WHERE id < (SELECT id FROM rag_runs ORDER BY id DESC LIMIT 1 OFFSET 499);`);
+      DELETE FROM rag_runs WHERE id < (SELECT id FROM rag_runs ORDER BY id DESC LIMIT 1 OFFSET 499);
+      DELETE FROM k6_runs WHERE id < (SELECT id FROM k6_runs ORDER BY id DESC LIMIT 1 OFFSET 499);`);
   }
 
   function insert(write: () => void) {
@@ -155,6 +175,16 @@ export function metricsStore(db: DatabaseSync) {
     },
     ragSeries(limit = 200) {
       return validRows(rows('SELECT * FROM rag_runs ORDER BY id DESC LIMIT ?', limit), decodeRag);
+    },
+    // The digest of the script that ran shows which summaries can be compared.
+    recordK6(summary: K6Summary, digest: string) {
+      const { p50Ms, p95Ms, p99Ms, errorRate, requests } = k6SummarySchema.parse(summary);
+      const script = scriptDigest.parse(digest);
+      insert(() => db.prepare(`INSERT INTO k6_runs (created,script_digest,p50_ms,p95_ms,p99_ms,error_rate,requests)
+        VALUES (?,?,?,?,?,?,?)`).run(new Date().toISOString(), script, p50Ms, p95Ms, p99Ms, errorRate, requests));
+    },
+    k6Series(limit = 200) {
+      return validRows(rows('SELECT * FROM k6_runs ORDER BY id DESC LIMIT ?', limit), decodeK6);
     },
     // Runs with identical plans share a digest, so they share these results.
     planResults(digest: string) {
