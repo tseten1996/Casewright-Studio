@@ -87,9 +87,11 @@ const shortPassword = /\b(?:docker|podman|nerdctl|buildah|skopeo|oras|crane|regi
 function holdsUserOption(text: string) {
   return [...text.matchAll(userOption)].some(({ 0: match, index }) => {
     const value = argumentAt(text, index + match.length, /[,:]/.test(match));
-    if (!value.includes(':') || /^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
+    if (!value.includes(':')) return false;
     const command = text.slice(Math.max(0, index - 500), index);
+    // For curl, "qa://x" is a user and a password that starts with slashes. Elsewhere it is a URL.
     if (/\bcurl\b/i.test(command)) return true;
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(value)) return false;
     // "-update:all" is not "-u pdate:all".
     if (/^-[a-z]+:/i.test(match + value)) return false;
     // Without curl, this can be a user and group ID, a container user, or a file and line.

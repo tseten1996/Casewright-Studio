@@ -546,6 +546,18 @@ test('a quoted option without a value stays in the draft and can be shared', asy
   ]) await assertShareable(line);
 });
 
+test('a curl password that starts with slashes never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'curl --user "qa://plainw" https://shop.example/orders', 'curl -u qa://plainw https://shop.example/orders', `curl --proxy-user 'qa://plainw' shop.example`,
+    'curl --user="qa://plainw" shop.example', 'curl "--user" "qa://plainw" shop.example', '["curl","-u","qa://plainw"]',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+  for (const line of ['open -u https://shop.example/orders', 'open -u "https://shop.example/orders"', 'curl -u qa "https://shop.example/orders"'])
+    await assertShareable(line);
+});
+
 test('a password that is an ordinary word is hidden after its option', async () => {
   for (const word of ['flag', 'option', 'is', 'must', 'to', 'and', 'for', 'has']) {
     const line = `docker login --password ${word} registry.example`;
