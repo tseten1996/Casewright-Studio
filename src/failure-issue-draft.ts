@@ -89,23 +89,37 @@ function holdsCredential(text: string) {
   return holdsPrivateValue(text, holdsSharedCredential) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
+// Stands for a character reference whose name the cassette rules do not know.
+const unknownCharacter = '\ufffd';
+
 // Markdown shows a character reference outside code, such as "&#119;", as its character.
 function decodeReferences(text: string) {
   return text.replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi, reference => {
     let decoded = reference;
-    // The cassette rules know the names. They pass each level of decoding to the check, so the last one is the character.
+    // The cassette rules know the names for ASCII and Latin-1. They pass each level of decoding to the check and end
+    // with the character. They drop a hidden character after decoding it, but an unknown name at once.
     holdsPrivateValue(reference, layer => {
-      decoded = layer;
+      decoded = layer || (decoded === reference ? unknownCharacter : '');
       return false;
     });
-    return decoded;
+    // They also read "&gtdot;" as ">dot;", because old names do not need the semicolon.
+    return decoded.length > 1 && decoded.endsWith(';') ? unknownCharacter : decoded;
   });
+}
+
+// Finds known values in decoded text. An unknown name can stand for symbols outside ASCII, with or without "<", "=" or ">"
+// before them, or for nothing visible. The cassette rules ignore case, so they read "&Lt;" or "&Colon;" as ASCII, as they do wide spaces.
+function holdsDecoded(decoded: string, values: string[]) {
+  return values.some(value => value && new RegExp(value.replace(/([<=>]?[^\0-\x7f]+)|[^]/g, (character, symbols) =>
+    symbols ? '(?:[^\\0-\\x7f]|[ <=>:|])+' : character.replace(/[.*+?^${}()|[\]\\]/, '\\$&') + unknownCharacter + '*')).test(decoded));
 }
 
 function cleaner(secrets: string[], typed: string[]): Clean {
   // Remove hidden characters first, because one inside a secret would stop it from being recognized.
   const visible = (text: string) => text.replace(terminalCodes, '').replace(hiddenCharacters, '');
   const [knownSecrets, knownTyped] = [secrets, typed].map(values => values.map(visible));
+  // A short typed value counts only as a whole word, which replaceKnown checks.
+  const longKnown = [...knownSecrets, ...knownTyped.filter(value => value.length >= 4)];
   function clean(input: string, max: number, format = (text: string) => text) {
     // Removing a line break or a known value can change the name before a credential, so also check the text as it came.
     if (holdsCredential(input.replace(terminalCodes, '').replace(lineEnds, '\n'))) return marker;
@@ -114,7 +128,8 @@ function cleaner(secrets: string[], typed: string[]): Clean {
     // Formatting can split a known value or put one together, so replace them before and after it.
     const text = scrubText(replaceKnown(format(replaceKnown(visible(input)))), report);
     const decoded = decodeReferences(text);
-    if (sensitiveWorkflowValue(text) || holdsCredential(text) || replaceKnown(decoded) !== decoded) return marker;
+    if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
+    if (decoded !== text && (replaceKnown(decoded) !== decoded || holdsDecoded(decoded, longKnown))) return marker;
     // Shorten last, so that a cut cannot hide part of a secret from the checks above.
     return text.length > max ? text.slice(0, max - 1).toWellFormed() + '…' : text;
   }
@@ -282,11 +297,15 @@ export function failureIssueDigest(draft: unknown): string {
 }
 
 // Markdown leaves these marks and, outside code, tags out of the text that a reader sees.
-const withoutMarks = (text: string) => text.replace(/[`*_~\\]/g, '');
+const withoutMarks = (text: string) => text.replace(/[`*_~\\]|\p{Cf}/gu, '');
 
 function holdsConfiguredSecret(text: string) {
-  const shown = [text, text.replace(/<[^<>]*>/g, '')].flatMap(form => [form, decodeReferences(form)]).map(withoutMarks);
-  return configuredSecrets().map(withoutMarks).some(secret => secret && shown.some(form => form.includes(secret)));
+  const secrets = configuredSecrets().map(withoutMarks);
+  return [text, text.replace(/<[^<>]*>/g, '')].some(form => {
+    const decoded = decodeReferences(form);
+    return secrets.some(secret => secret && withoutMarks(form).includes(secret)) ||
+      (decoded !== form && holdsDecoded(withoutMarks(decoded), secrets));
+  });
 }
 
 // Refuses text that may hold a secret, personal data or a redaction.

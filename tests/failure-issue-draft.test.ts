@@ -387,7 +387,7 @@ test('a credential in a command argument never reaches a draft, a delivery or a 
 });
 
 test('long run output is checked in a short time', async () => {
-  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"', '&#119;', '"--token" ', '\\"-p"', '&%73']) {
+  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ', '-u "', `-u 'a"`, '-u "a"', '"-u","', `Location: //a'`, '<', '&"', '&#119;', '"--token" ', '\\"-p"', '&%73', '&alpha;', 'curl ', 'curl -u "', "docker -a '", 'docker login -', ',\n"']) {
     const started = performance.now();
     await draftFailureIssue({ scenario: orders, commit, run: { ...await runOf(orders, serverError), message: part.repeat(5000) } });
     assert.ok(performance.now() - started < 5000, part);
@@ -539,6 +539,23 @@ test('a credential after a quoted option never reaches a draft, a delivery or a 
   }
 });
 
+test('a password that looks like an option never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'docker login "--password" "--plainw" registry.example', 'docker login --password --plainw registry.example', `docker login --username tester '--password' '-plainw'`,
+    'docker login \\\n  "--password" \\\n  "--plainw" registry.example', 'docker --config /tmp/demo login --password "--plainw"', '["docker","login","--password","--plainw"]',
+    '["docker",\n "login",\n "--password",\n "--plainw"]', 'oc login --token "--plainw"', 'docker login "--password" "is required plainw"',
+    'docker login -p --plainw registry.example', 'docker login "-p" -plainw registry.example', 'docker login \\\n  -p plainw registry.example', '["docker","login","-p","plainw"]',
+    'mysql -u root -p-plainw shop',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+  for (const line of [
+    '"--password" "--verbose"', 'The "--password" flag is required', 'docker login failed.\n"--password" is required', '`docker login --password` is deprecated',
+    'docker login --password < password.txt', 'docker login --username tester "--password-stdin" registry.example',
+  ]) await assertShareable(line);
+});
+
 test('a quoted option without a value stays in the draft and can be shared', async () => {
   for (const line of [
     `error: unknown option '--password' (Did you mean --user?)`, `'--token' is required`, '"--password" --verbose', '"--password" "--verbose"',
@@ -554,6 +571,18 @@ test('a curl password that starts with slashes never reaches a draft, a delivery
     await assertNeverShared(line);
     await assertEditRefused(line);
   }
+  const header = `-H "X-Request-Id: ${'0'.repeat(500)}"`;
+  for (const line of [
+    'curl "--user" \\\n  qa://plainw https://shop.example/orders', 'curl "--user" \\\n \\\n  qa://plainw shop.example',
+    `curl ${header} --user "qa://plainw" https://shop.example/orders`, `curl ${header} \\\n  "--user" \\\n  "qa://plainw" shop.example`,
+    `curl -d '{\n${' "page": 2,\n'.repeat(60)}}' -u qa://plainw shop.example`,
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+  // An edited draft cannot hold a carriage return.
+  await assertNeverShared('curl --user \\\r\n  "qa://plainw" shop.example');
+  await assertShareable(`curl -s https://shop.example/orders\n${'Waiting. '.repeat(60)}\nopen -u https://shop.example/orders`);
   for (const line of ['open -u https://shop.example/orders', 'open -u "https://shop.example/orders"', 'curl -u qa "https://shop.example/orders"'])
     await assertShareable(line);
 });
@@ -595,6 +624,26 @@ test('a configured secret written with character references never reaches a draf
   }
   for (const line of [String.raw`**plain**&#95;<b>&#119;ord</b>/n\\x`, String.raw`plain_<b title="&gt;">&#119;ord</b>/n\x`]) await assertEditRefused(`\n${line}`);
   for (const line of ['Orders &#119;ere not saved &amp; the page &lt;main&gt; stayed empty', 'plain_&#120;ord &unknown; R&D;']) await assertShareable(line);
+});
+
+test('a configured secret with other symbols cannot hide behind any named character reference', async t => {
+  const before = process.env.MODEL_API_KEY;
+  t.after(() => {
+    if (before === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = before;
+  });
+  // Includes a name for two characters, one that differs from "&colon;" only in its case, and one that starts like "&gt".
+  for (const [secret, line] of [
+    ['plainαord', 'plain&alpha;ord'], ['plainαord', 'plain&alpha;&NoBreak;ord'], ['plainαβord', 'plain&alpha;&beta;ord'], ['plainαβord', 'plainα&beta;ord'],
+    ['plainword', 'plain&NoBreak;word'], ['plain<\u20d2ord', 'plain&nvlt;ord'], ['plain∷ord', 'plain&Colon;ord'], ['plain⋗ord', 'plain&gtdot;ord'],
+  ]) {
+    process.env.MODEL_API_KEY = secret;
+    const { draft, markdown, comment } = await shared(`Request failed.\n${line}\nRetried once.`);
+    assert.match(draft.body, /\[REDACTED\]/, line);
+    for (const text of [draft.body, markdown, comment]) assert.ok(!text.includes(line), line);
+    await assertEditRefused(`\n${line}`);
+    await assertShareable('Plain &alpha; and &Colon; near an &unknown; word');
+  }
 });
 
 test('a value to hide that is written with character references never reaches a draft', async () => {
