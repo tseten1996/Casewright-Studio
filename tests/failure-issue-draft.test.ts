@@ -258,6 +258,99 @@ test('a URL password or session ID never reaches a draft, a delivery or a Proof 
   }
 });
 
+const proofInput = {
+  title: 'Checkout', planDigest: 'a'.repeat(64), target: 'http://127.0.0.1:4387/demo',
+  createdAt: '2026-01-01T00:00:00.000Z', run: { passed: false, browser: 'Chromium' },
+  scrub: { redactions: {}, flagged: [] }, files: ['verdict.json'],
+};
+
+// Every way that a run message can leave Studio, after a person reviews the generated draft.
+async function shared(message: string) {
+  const draft = await draftFailureIssue({ scenario: orders, commit, run: await runOf(orders, { ...serverError, message }) });
+  // The generated draft holds a redaction, which a person must edit out before it can be shared.
+  const reviewed = { ...draft, body: draft.body.replaceAll('[REDACTED]', 'removed') };
+  const { markdown } = buildProof({ ...proofInput, failureIssue: { draft: reviewed, approvedDigest: failureIssueDigest(reviewed) } });
+  const { adapter, review, send } = delivery();
+  await send({ draft: reviewed, destination, confirmation: review(reviewed, destination).confirmation, confirm: true });
+  assert.equal(adapter.sent.length, 1);
+  return { draft, markdown, comment: adapter.sent[0].body };
+}
+
+async function assertNeverShared(line: string) {
+  for (const message of [line, `Request failed.\n${line}\nRetried once.`]) {
+    const { draft, markdown, comment } = await shared(message);
+    assert.match(draft.body, /\[REDACTED\]/, line);
+    for (const text of [draft.title, draft.body, markdown, comment]) assert.doesNotMatch(text, /plainw/, line);
+  }
+}
+
+async function assertEditRefused(line: string) {
+  const refused = /may contain secrets or redacted data/;
+  const draft = await ordersDraft();
+  const edited = { ...draft, body: `${draft.body}\n${line}` };
+  const approvedDigest = failureIssueDigest(edited);
+  assert.throws(() => approvedFailureIssue(edited, approvedDigest), refused, line);
+  assert.throws(() => buildProof({ ...proofInput, failureIssue: { draft: edited, approvedDigest } }), refused, line);
+  const { adapter, review, send } = delivery();
+  assert.throws(() => review(edited, destination), refused, line);
+  // The confirmation of the clean draft does not cover the edit.
+  const { confirmation } = review(draft, destination);
+  await assert.rejects(send({ draft: edited, destination, confirmation, confirm: true }), { status: 403 }, line);
+  assert.equal(adapter.sent.length, 0);
+}
+
+test('the user part of a protocol-relative URL never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'Redirected to //qa:plainw@shop.example/orders', '//qa:plainw@shop.example', 'Location: //qa:plainw@intranet:8443/orders?page=2',
+    '//plainw@intranet/orders', '//plainw:@intranet', '//:plainw@intranet', '<a href="//qa:plainw@shop.example">Orders</a>',
+    '[Orders](//qa:plainw@shop.example)', String.raw`{"url":"\/\/qa:plainw@shop.example"}`, String.raw`\\qa:plainw@shop.example\orders`,
+    '/login?next=//qa:plainw@shop.example', '/login?next=%2F%2Fqa%3Aplainw%40shop.example', '/login?next=%252F%252Fqa%253Aplainw%2540shop.example',
+    '&#47;&#47;qa&#58;plainw&#64;shop.example', 'https:/qa:plainw@shop.example',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a credential header never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const name of ['X-Auth-Key', 'X-Auth', 'X-Session', 'x-auth-key', 'X-Shop-Auth', 'X-Shop-Session-Id', 'X-Credentials', 'X-Access-Key', 'Set-Cookie2', 'SessionCookie', 'HTTP_X_AUTH_KEY'])
+    for (const line of [
+      `${name}: plainw`, `> ${name}:plainw`, `${name}=plainw`, `${name}:\n plainw`, `curl -H '${name}: plainw' shop.example`,
+      `{"${name}":"plainw"}`, String.raw`{\"${name}\":\"plainw\"}`, `headers["${name}"] = plainw`, `req.headers.${name}: plainw`,
+      `**${name}**: plainw`, `curl -H${name}:plainw shop.example`, String.raw`HTTP/1.1 302\r\n${name}: plainw`,
+    ]) {
+      await assertNeverShared(line);
+      await assertEditRefused(line);
+    }
+  for (const line of ['{"headers":[["X-Auth-Key","plainw"]]}', '{"rawHeaders":["X-Session","plainw"]}', '{"name":"X-Auth","value":"plainw"}', String.raw`page=2\nkey=plainw`]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('characters that a draft drops cannot join a header to the text before it', async () => {
+  for (const line of ['ok\rX-Auth-Key: plainw', 'ok\0X-Session: plainw', 'ok\u2028X-Auth: plainw', '\x1b[32mX-Auth-Key\x1b[0m: plainw', '\x1b[2KX-Auth: plainw'])
+    await assertNeverShared(line);
+  const { draft } = await shared('\x1b[31mExpected 200\x1b[0m, received 500.');
+  assert.match(draft.body, /\nExpected 200, received 500\.\n/);
+});
+
+test('ordinary paths, package versions and headers stay in the draft and can be shared', async () => {
+  for (const line of [
+    '//intranet/report', '//cdn.example.org/npm/zod@4', 'lib//demo@1', '//zod@4.1.2 is pinned', '//@playwright/test', '(//zod@4.1.2)',
+    '@playwright/test@1.50.0', 'node_modules/@scope/pkg/index.js:12:5', 'node_modules//@scope/pkg@1.2.3', 'Redirected to //shop.example:8443/orders?page=2',
+    'See https://example.org//demo@1/readme', 'http://localhost:4387 runs @scope/name', 'X-Request-Id: 42', 'X-Author: Ada', 'X-Total-Count: 12',
+    'Content-Type: text/html', '{"X-Request-Id":"42"}', 'Session: expired', 'Auth: failed',
+  ]) {
+    const { draft, markdown, comment } = await shared(`Failed.\n${line}\nRetried once.`);
+    for (const text of [draft.body, markdown, comment]) assert.ok(text.includes(`\n${line}\n`), line);
+    const clean = await ordersDraft();
+    const edited = { ...clean, body: `${clean.body}\n${line}` };
+    assert.ok(delivery().review(edited, destination).text.endsWith(line), line);
+    assert.ok(approvedFailureIssue(edited, failureIssueDigest(edited)).text.endsWith(line), line);
+  }
+});
+
 test('an ordinary URL and prose stay in the draft and can be delivered', async () => {
   const message = 'Reset: failed at http://127.0.0.1:4000/@team/orders?page=2&sort=up (100%).';
   const draft = await draftFailureIssue({ scenario: orders, commit, run: await runOf(orders, { ...serverError, message }) });

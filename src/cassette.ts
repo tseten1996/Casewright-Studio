@@ -292,7 +292,7 @@ function plainName(name: string) {
 const credentialHeaderName = /^(?:(?:[\w-]+-)?(?:authorization|cookie2?)|x-(?:[\w-]+-)?(?:auth(?:-key)?|session(?:-?id)?|credentials?))$/i;
 
 // The one policy for names of fields, headers, pairs, labels and query parameters.
-function privateName(name: string) {
+export function privateName(name: string) {
   const plain = plainName(name);
   return sensitiveSegment(plain) || credentialName.test(plain) || credentialHeaderName.test(plain);
 }
@@ -675,6 +675,22 @@ function redactFragments(text: string, options: ScrubOptions, report: ScrubRepor
     end = Math.max(end, stop);
   }
   return scrubText(output + text.slice(end), report, options);
+}
+
+// Whether text that need not be JSON holds a credential, by the rules above for headers, pairs and URLs.
+// A value that is already a marker is not one. Text that cannot be read counts, because it could hide anything.
+export function holdsPrivateValue(text: string): boolean {
+  try {
+    return [undecoded(text), ...decodeLayers(text)].some(layer => {
+      const values = boundedValues(layer, text);
+      return [
+        ...labeledSpans(layer.text), ...headerSpans(layer, text), ...embeddedSpans(layer.text), ...querySpans(layer.text),
+        ...boundedQuerySpans(layer.text, values), ...userSpans(layer.text, values),
+      ].some(([start, end]) => layer.text.slice(start, end) !== marker);
+    });
+  } catch {
+    return true;
+  }
 }
 
 function scrubShared(body: unknown, report: ScrubReport, options?: ScrubOptions) {

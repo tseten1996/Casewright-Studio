@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { urlCredentials } from './blueprint.js';
+import { holdsPrivateValue, privateName } from './cassette.js';
 import { deliver, deliveryText, type Integration, integrationErrors } from './integrations.js';
 import { scenarioDigest, type Scenario, validateScenario } from './scenario.js';
 import { replaceValues, type ScenarioRunResult, typedValues } from './scenario-runner.js';
@@ -24,6 +25,8 @@ export type FailureIssueInput = {
 const commitSha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const marker = '[REDACTED]';
 const hiddenCharacters = /[^\P{Cc}\n\t]|[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
+const terminalCodes = /\x1b\[[\d;?]*[ -/]*[@-~]/g;
+const lineEnds = /[^\P{Cc}\t]|[\p{Zl}\p{Zp}]/gu;
 
 const causes: Record<ScenarioVerdict, string> = {
   'app-defect': 'Application defect',
@@ -53,28 +56,37 @@ const evidenceSchema = z.object({
 type Evidence = z.infer<typeof evidenceSchema>;
 type Clean = (text: string, max?: number) => string;
 
-// The shared checks miss a quoted name and skip weak values, because plans and traces may use such words.
-// An issue does not need them. Before a colon, names such as "Reset" are usually prose, so check only the others strictly.
+// The cassette rules skip weak values, because plans and traces may use such words. An issue does not need them.
+// Before a colon, these names are usually prose, such as "Reset: failed", so there only the cassette rules apply.
+const proseName = /^(?:session|auth|magic[-_]?link|reset|key|bearer|credentials?)$/i;
+
+function credentialName(name: string) {
+  // Logs can write a header as headers.X-Auth-Key, as curl's -HX-Auth-Key or, as CGI does, HTTP_X_AUTH_KEY.
+  const header = name.slice(name.lastIndexOf('.') + 1).replaceAll('_', '-').replace(/^(?:-H)?(?:http-)?/i, '');
+  return privateName(name) || privateName(header) || /(?:cookie|authorization|sess(?:ion)?[-_]?id)$/i.test(name);
+}
+
 function namesCredential(text: string) {
-  const quoted = text.matchAll(/["'`”’]([^"'`“”‘’\\\n]{1,100})\\*["'`”’]\s*[:=]\s*(?!null\b|\\*["']\[REDACTED\]\\*["'])(?=\S)/g);
-  // Includes query parameters, such as "session_id=x" and "user[session_id]=x".
-  const plain = text.matchAll(/(?<![\w.-])([\w.-]+)\]?(=|\s*[:=])\s*(?=\S)/g);
-  return [...quoted].some(([, name]) => sensitiveSegment(name.trim())) ||
-    [...plain].some(([, name, separator]) => sensitive(name, '') || /(?:cookie|authorization|sess(?:ion)?[-_]?id)$/i.test(name) ||
-      (separator === '=' && sensitiveSegment(name)));
+  const quoted = text.matchAll(/["'`”’]([^"'`“”‘’\\\n]{1,100})\\*["'`”’]\]?\s*[:=]\s*(?!null\b|\\*["']\[REDACTED\]\\*["'])(?=\S)/g);
+  // Includes query parameters, such as "session_id=x" and "user[session_id]=x", and names in Markdown bold.
+  const plain = text.matchAll(/(?<![\w.-])([\w.-]+)[\]*]*(=|\s*[:=])\s*(?=\S)/g);
+  return [...quoted].some(([, name]) => credentialName(name.trim())) ||
+    [...plain].some(([, name, separator]) => credentialName(name) && (separator === '=' || !proseName.test(name)));
 }
 
 function holdsCredential(text: string) {
-  // URLs in logs can have escaped slashes or percent encoding.
-  const decoded = text.replaceAll('\\/', '/').replace(/%([2-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
-  return [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
+  // Logs can escape line breaks and slashes, or percent encode a URL.
+  const decoded = text.replace(/\\+[nrt]/g, '\n').replaceAll('\\/', '/').replace(/%([2-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+  return holdsPrivateValue(text) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
 function cleaner(secrets: string[], typed: string[]): Clean {
   // Remove hidden characters first, because one inside a secret would stop it from being recognized.
-  const visible = (text: string) => text.replace(hiddenCharacters, '');
+  const visible = (text: string) => text.replace(terminalCodes, '').replace(hiddenCharacters, '');
   const [knownSecrets, knownTyped] = [secrets, typed].map(values => values.map(visible));
   return (input, max = 160) => {
+    // Removing a line break or a known value can change the name before a credential, so also check the text as it came.
+    if (holdsCredential(input.replace(terminalCodes, '').replace(lineEnds, '\n'))) return marker;
     const report = emptyReport();
     const text = scrubText(replaceValues(visible(input), knownSecrets, knownTyped, report) as string, report);
     if (sensitiveWorkflowValue(text) || holdsCredential(text)) return marker;
