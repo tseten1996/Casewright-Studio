@@ -45,15 +45,18 @@ type Reply = { status: number; headers?: Record<string, string>; body?: string |
 function load(script: string, replies: Reply[] = [], env: Record<string, string> = { DESK_CREDENTIAL: 'synthetic-value' }) {
   const requests: Request[] = [];
   const checks: boolean[] = [];
+  const sleeps: number[] = [];
   const scenario = { iterationInTest: 0 };
   const modules = {
     __ENV: env,
     check: (value: unknown, tests: Record<string, (value: unknown) => boolean>) => {
+      // k6 keeps this separator for its own groups.
+      if (Object.keys(tests).some(name => name.includes('::'))) throw new Error('group and check names may not contain \'::\'');
       const passed = Object.values(tests).every(run => run(value));
       checks.push(passed);
       return passed;
     },
-    sleep: () => {},
+    sleep: (seconds: number) => { sleeps.push(seconds); },
     exec: { scenario, test: { abort: (reason: string) => { throw new Error(reason); } } },
     http: {
       expectedStatuses: (status: number) => status,
@@ -66,7 +69,7 @@ function load(script: string, replies: Reply[] = [], env: Record<string, string>
   const source = script.replace(/^import .*$/gm, '').replace('export default function ', 'function iterate').replace(/^export /gm, '');
   const { options, iterate, handleSummary } = new Function(...Object.keys(modules),
     source + '\nreturn { options, iterate, handleSummary };')(...Object.values(modules));
-  return { options, iterate, handleSummary, requests, checks, scenario };
+  return { options, iterate, handleSummary, requests, checks, sleeps, scenario };
 }
 
 const opened = { status: 201, headers: { 'Content-Type': 'application/json', 'X-Desk': 'north/1' }, body: '{"token":"synthetic-session"}' };
@@ -123,6 +126,16 @@ test('a failed step ends its iteration and fails its check', () => {
   }
 });
 
+test('a step name that k6 refuses as a check name does not interrupt the chain', () => {
+  const [first, second] = spec.steps;
+  const apiSpec = { ...spec, steps: [{ ...first, name: 'Orders::open' }, second] };
+  const { iterate, requests, checks, sleeps } = load(generate({ apiSpec }), [opened, { status: 201 }]);
+  iterate();
+  assert.deepEqual(checks, [true, true]);
+  assert.deepEqual(requests.map(({ params }) => params.tags.name), ['Orders::open', 'Create an order']);
+  assert.deepEqual(sleeps, [1]);
+});
+
 test('the script stops before it can pass the request budget', () => {
   // 1001 requests hold 500 chains of two.
   const { iterate, requests, scenario } = load(generate(), [opened, { status: 201 }]);
@@ -137,6 +150,15 @@ test('the script stops before it can pass the request budget', () => {
 
 test('a script holds no credential and refuses to start without one', () => {
   assert.throws(() => load(generate(), [], {}), /Set DESK_CREDENTIAL/);
+});
+
+test('placeholder text outside a request needs no credential', () => {
+  const apiSpec: ApiScenarioSpec = { ...spec, steps: [
+    { name: 'Check {{env.LABEL}}', method: 'POST', path: '/desks', status: 201, extract: { desk: '/body/{{env.POINTER}}' } },
+  ] };
+  const { iterate, checks } = load(generate({ apiSpec }), [{ ...opened, body: '{"{{env.POINTER}}":"north"}' }], {});
+  iterate();
+  assert.deepEqual(checks, [true]);
 });
 
 test('a target outside the configured loopback application is refused', () => {
