@@ -8,6 +8,7 @@ import { scenarioDigest, type Scenario, validateScenario } from './scenario.js';
 import { replaceValues, type ScenarioRunResult, typedValues } from './scenario-runner.js';
 import { emptyReport, scrubText, secretsFromEnv } from './scrubber.js';
 import { isFieldValueAction, sensitive, sensitiveSegment, sensitiveWorkflowValue } from './sensitive.js';
+import { holdsSharedCredential } from './shared-credentials.js';
 import { triageScenarioFailure, type ScenarioHistory, type ScenarioTriage, type ScenarioVerdict } from './triage.js';
 
 export type FailureIssueDraft = { title: string; body: string; commit: string; scenarioDigest: string };
@@ -77,7 +78,7 @@ function namesCredential(text: string) {
 function holdsCredential(text: string) {
   // Logs can escape line breaks and slashes, or percent encode a URL.
   const decoded = text.replace(/\\+[nrt]/g, '\n').replaceAll('\\/', '/').replace(/%([2-7][\da-f])/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
-  return holdsPrivateValue(text) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
+  return holdsPrivateValue(text, holdsSharedCredential) || [text, decoded].some(form => urlCredentials.test(form) || namesCredential(form));
 }
 
 function cleaner(secrets: string[], typed: string[]): Clean {

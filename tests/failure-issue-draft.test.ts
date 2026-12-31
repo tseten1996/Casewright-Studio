@@ -335,12 +335,87 @@ test('characters that a draft drops cannot join a header to the text before it',
   assert.match(draft.body, /\nExpected 200, received 500\.\n/);
 });
 
+test('a URL password that holds quotes or brackets never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const user of [`qa:plainw')`, 'qa:plainw(', 'qa:plainw")', `qa:"plainw'`, 'qa:plainw>', 'qa:<plainw>', 'qa:plainw`)', "qa:plainw',", 'qa:plainw]}', "plainw')"])
+    for (const line of [
+      `Location: //${user}@shop.example/orders`, `Location: https://${user}@shop.example/orders`, `< location:https:/${user}@intranet`,
+      `Redirected to //${user}@shop.example/orders`,
+    ]) {
+      await assertNeverShared(line);
+      await assertEditRefused(line);
+    }
+  for (const line of [
+    'Location: //qa:plainw two@shop.example/orders', 'Location: https://qa:"plainw two"@shop.example', "Location: //qa.team:1234')plainw@intranet",
+    `{"Location":"//qa:plainw')@shop.example/orders"}`, String.raw`{"Location":"//qa:plainw\")@shop.example/orders"}`,
+    `'//qa:plainw')@shop.example/orders'`, 'Location: %2F%2Fqa%3Aplainw%27%29%40shop.example', 'Location: //qa&#58;plainw&#39;)&#64;shop.example',
+    String.raw`HTTP/1.1 302\r\nLocation: //qa:plainw')@shop.example`,
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('a credential in a command argument never reaches a draft, a delivery or a Proof Pack', async () => {
+  const flags = ['--password', '--passwd', '--pass', '--token', '--access-token', '--refresh-token', '--api-key', '--apikey', '--secret',
+    '--client-secret', '--private-key', '--auth', '--bearer', '--cookie', '--session', '--session-id', '--oauth2-bearer', '-Password'];
+  const lines = flags.flatMap(flag => [
+    `shop login ${flag} plainw registry.example`, `shop login ${flag} 'plainw'`, `shop login ${flag} "two plainw"`, `shop ${flag}=plainw`,
+    `["shop","${flag}","plainw"]`,
+  ]);
+  const users = ['-u', '--user', '--proxy-user', '-U', '-sSu'].flatMap(flag => [
+    `curl ${flag} qa:plainw https://shop.example/orders`, `curl ${flag} 'qa:plainw' https://shop.example/orders`,
+    `curl https://shop.example/orders ${flag} "qa:two plainw"`, `curl ${flag} plainw: https://shop.example/orders`,
+  ]);
+  for (const line of [
+    ...lines, ...users, 'docker login --username tester --password plainw registry.example', 'docker login -u tester -p plainw registry.example',
+    'docker login --password \\\n  plainw registry.example', `spawn('curl', ['-u', 'qa:plainw'])`, 'curl --user=qa:plainw shop.example', 'curl -uqa:plainw shop.example',
+    'curl -u qa:1234plainw shop.example', 'Retried with --user qa:plainw', String.raw`{"cmd":"shop --password \"plainw\""}`, 'shop --password -plainw',
+    'sshpass -p plainw ssh shop.example', 'mysql -u root -pplainw shop',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
+test('long run output is checked in a short time', async () => {
+  for (const part of ['/', '\\', 'https:', "'),", '--token ', '-u ', 'docker login ', 'mysql ']) {
+    const started = performance.now();
+    await draftFailureIssue({ scenario: orders, commit, run: { ...await runOf(orders, serverError), message: part.repeat(5000) } });
+    assert.ok(performance.now() - started < 5000, part);
+  }
+});
+
+test('a signed URL never reaches a draft, a delivery or a Proof Pack', async () => {
+  for (const line of [
+    'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r&se=2026-01-01T00%3A00%3A00Z&sr=b&sig=plainw%2Babc%3D',
+    '"https://demo.blob.example/a.csv?sig=plainw%3D&sv=2024-01-01&ss=b&srt=o"', 'https://demo.blob.example/a?sv=2024-01-01&amp;sr=b&amp;sig=plainw',
+    String.raw`{"url":"https://demo.blob.example/a?sv=2024-01-01\u0026sr=b\u0026sig=plainw"}`, 'sv=2024-01-01&st=2026-01-01&sig=plainw',
+    'https://s3.example/a?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=plainw', 'https://s3.example/a?X-Amz-Credential=plainw%2F20260101',
+    'https://s3.example/a?X-Amz-Security-Token=plainw', 'https://s3.example/a?AWSAccessKeyId=demo&Expires=1767225600&Signature=plainw',
+    'https://storage.example/a?X-Goog-Algorithm=GOOG4&X-Goog-Signature=plainw', 'https://storage.example/a?GoogleAccessId=demo&Expires=1767225600&Signature=plainw',
+    'https://cdn.example/a?Policy=eyJTdGF0&Signature=plainw&Key-Pair-Id=DEMO', 'https://cdn.example/a?Expires=1767225600&Signature=plainw&Key-Pair-Id=DEMO',
+    '[Orders](https://demo.blob.example/a?sv=1&sr=b&sig=plainw)', '/login?next=https%3A%2F%2Fdemo.blob.example%2Fa%3Fsv%3D1%26sr%3Db%26sig%3Dplainw',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+});
+
 test('ordinary paths, package versions and headers stay in the draft and can be shared', async () => {
   for (const line of [
     '//intranet/report', '//cdn.example.org/npm/zod@4', 'lib//demo@1', '//zod@4.1.2 is pinned', '//@playwright/test', '(//zod@4.1.2)',
     '@playwright/test@1.50.0', 'node_modules/@scope/pkg/index.js:12:5', 'node_modules//@scope/pkg@1.2.3', 'Redirected to //shop.example:8443/orders?page=2',
     'See https://example.org//demo@1/readme', 'http://localhost:4387 runs @scope/name', 'X-Request-Id: 42', 'X-Author: Ada', 'X-Total-Count: 12',
     'Content-Type: text/html', '{"X-Request-Id":"42"}', 'Session: expired', 'Auth: failed',
+    'Location: //shop.example/orders', 'Location: https://shop.example:8443/@team/orders', 'Location: https://shop.example, owned by @team',
+    `{"url":"//shop.example","owner":"@team"}`, `{'url':'//shop.example','owner':'@team'}`, '<a href="//shop.example">@team</a>',
+    '//"@playwright/test"', `'//zod'@4.1.2`,
+    'docker login --username tester --password-stdin registry.example', 'Missing --token', 'The --token flag is required', '`--token` is required',
+    `error: unknown option '--token' (Did you mean --user?)`, 'shop --password --verbose', 'shop --max-tokens 100', 'shop --no-session run', 'shop --author Ada',
+    'docker run --user 1000:1000 -p 8080:80 shop', 'docker run -u node:node shop', 'curl -u qa https://shop.example/orders', 'sort -u orders.txt',
+    'playwright test -u tests/orders.spec.js:12', 'curl -s https://shop.example/orders', 'open -u https://shop.example/orders', 'mkdir -p dist/build', 'Open the login page -p 3000',
+    'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r', 'https://shop.example/orders?sp=2&se=up&page=2', 'https://shop.example/signature?policy=returns&page=2',
+    'https://s3.example/a?X-Amz-Expires=60&versionId=3',
   ]) {
     const { draft, markdown, comment } = await shared(`Failed.\n${line}\nRetried once.`);
     for (const text of [draft.body, markdown, comment]) assert.ok(text.includes(`\n${line}\n`), line);

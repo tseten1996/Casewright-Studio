@@ -679,9 +679,11 @@ function redactFragments(text: string, options: ScrubOptions, report: ScrubRepor
 
 // Whether text that need not be JSON holds a credential, by the rules above for headers, pairs and URLs.
 // A value that is already a marker is not one. Text that cannot be read counts, because it could hide anything.
-export function holdsPrivateValue(text: string): boolean {
+// The extra check also reads the text at each level of decoding.
+export function holdsPrivateValue(text: string, extraCheck: (text: string) => boolean): boolean {
   try {
     return [undecoded(text), ...decodeLayers(text)].some(layer => {
+      if (extraCheck(layer.text)) return true;
       const values = boundedValues(layer, text);
       return [
         ...labeledSpans(layer.text), ...headerSpans(layer, text), ...embeddedSpans(layer.text), ...querySpans(layer.text),
