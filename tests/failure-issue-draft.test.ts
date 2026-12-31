@@ -558,6 +558,24 @@ test('a curl password that starts with slashes never reaches a draft, a delivery
     await assertShareable(line);
 });
 
+test('a signed URL with an encoded parameter name never reaches a draft, a delivery or a Proof Pack', async () => {
+  const signed = 'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r&se=2026-01-01T00%3A00%3A00Z&sr=b' +
+    '&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27orders.csv&%73ig=plainw%2Babc%3D';
+  for (const line of [
+    signed, signed.replace('%73ig', '%73%69%67'), signed.replace('%73ig', 's%49g'), signed.replaceAll('&', '&amp;'), `[Orders](${signed})`,
+    `/login?next=${encodeURIComponent(signed)}`,
+    'https://s3.example/a?response-content-disposition=attachment%3B%20a.csv&X-Amz-Signatur%65=plainw',
+    'https://s3.example/a?AWSAccessKeyId=demo&response-content-disposition=attachment%3B%20a.csv&%53ignature=plainw',
+  ]) {
+    await assertNeverShared(line);
+    await assertEditRefused(line);
+  }
+  for (const line of [
+    'https://demo.blob.example/orders/a.csv?sv=2024-01-01&sp=r&rscd=attachment%3B%20filename%2A%3DUTF-8%27%27orders.csv',
+    'https://shop.example/orders?%70age=2&s%6Frt=up&note=100%25%20sig',
+  ]) await assertShareable(line);
+});
+
 test('a password that is an ordinary word is hidden after its option', async () => {
   for (const word of ['flag', 'option', 'is', 'must', 'to', 'and', 'for', 'has']) {
     const line = `docker login --password ${word} registry.example`;

@@ -112,10 +112,14 @@ function holdsSecretOption(text: string) {
 const azure = ['sv', 'sp', 'se', 'sr', 'st', 'ss', 'srt', 'si', 'spr', 'skoid'];
 const signers = ['awsaccesskeyid', 'googleaccessid', 'ossaccesskeyid', 'key-pair-id', 'policy', 'expires'];
 
+// Decodes a parameter name on its own, because a decoded space in another value would split the URL.
+const percentDecoded = (name: string) => name.replace(/%([\da-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+
 function holdsSignedUrl(text: string) {
   // A file name in the query can hold apostrophes, and quotes after "=" or before "&", so they do not end the URL.
   return text.split(/[\s<>]+|(?<!=)["`](?!&)/).some(chunk => {
-    const names = new Set([...chunk.matchAll(/(?:^|[?&;("'`])([\w-]+)=(?!\[REDACTED\])[^&;]/g)].map(([, name]) => name.toLowerCase()));
+    const names = new Set([...chunk.matchAll(/(?:^|[?&;("'`])((?:[\w-]|%[\da-f]{2})+)=(?!\[REDACTED\])[^&;]/gi)]
+      .map(([, name]) => percentDecoded(name).toLowerCase()));
     return (names.has('sig') && azure.some(name => names.has(name))) ||
       (names.has('signature') && signers.some(name => names.has(name))) ||
       [...names].some(name => /^x-(?:amz|goog)-(?:signature|credential|security-token)$/.test(name));
