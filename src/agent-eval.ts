@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { evaluateAssertions, type ScenarioAssertion, validateAssertions } from './assertions.js';
 import { type Blueprint, blueprintDigest, checkSecrets, reviewBlueprint, validateBlueprint } from './blueprint.js';
 import type { CassetteSession } from './cassette.js';
+import { type ApprovedFaults, InjectedFault, type InjectedRecord, withFaultInjection } from './resilience.js';
 import { validateScenario } from './scenario.js';
 import { sensitiveSegment } from './sensitive.js';
 import { checkIdempotency, evaluateSupportPolicy, idempotencyKeysSchema, policyChecksSchema } from './support-eval.js';
@@ -60,6 +61,10 @@ export type AgentSource = {
   session?: CassetteSession & { finish?(): void };
   // The state that the mocked tools leave behind. Read once, after the last decision.
   state?: () => unknown;
+  // Faults to apply to the mocks. A recording keeps their effects, so a replay takes none.
+  faults?: ApprovedFaults;
+  // Decides instead of the agent when an injected fault stops its AI provider.
+  fallback?: (request: AgentRequest, fault: InjectedFault, signal?: AbortSignal) => Promise<unknown>;
 };
 
 // Holds agent and tool output as received, so scrub it before showing or saving it.
@@ -79,7 +84,7 @@ export type AgentRule =
   | 'agent-error' | 'invalid-turn' | 'forbidden-tool' | 'input-contract' | 'missing-approval' | 'missing-mock' | 'output-contract'
   | 'unknown-agent' | 'delegation-cycle' | 'max-hops' | 'max-steps' | 'max-tokens' | 'tool-selection' | 'duplicate-action' | 'policy' | 'cassette' | 'cancelled';
 export type AgentViolation = { rule: AgentRule; message: string };
-export type AgentScenarioResult = { passed: boolean; violation?: AgentViolation; graph: TrajectoryGraph };
+export type AgentScenarioResult = { passed: boolean; violation?: AgentViolation; graph: TrajectoryGraph; faults?: InjectedRecord[] };
 
 class Violation extends Error {
   constructor(readonly rule: AgentRule, message: string) {
@@ -168,7 +173,7 @@ export function agentSpecDigest(input: unknown): string {
 }
 
 export async function runAgentScenario(
-  scenarioInput: unknown, specInput: unknown, { decide, tools = {}, session, state }: AgentSource, signal?: AbortSignal,
+  scenarioInput: unknown, specInput: unknown, { decide, tools = {}, session, state, faults: approvedFaults, fallback }: AgentSource, signal?: AbortSignal,
 ): Promise<AgentScenarioResult> {
   const scenario = validateScenario(scenarioInput);
   if (scenario.kind !== 'agent') throw new Error('Only an agent scenario has a trajectory to evaluate.');
@@ -177,9 +182,13 @@ export async function runAgentScenario(
   if (scenario.blueprint?.digest !== blueprintDigest(blueprint))
     throw new Error('Link the scenario to the exact blueprint in its agent specification.');
   if (!decide && !session?.replaying) throw new Error('Provide a mocked agent or a replay cassette.');
+  if (approvedFaults && session?.replaying) throw new Error('A replay cannot inject faults. Record the run with its fault profile instead.');
 
   const agentsById = new Map(blueprint.agents.map(agent => [agent.id, agent]));
   const toolsById = new Map(blueprint.servers.flatMap(server => server.tools).map(tool => [tool.id, tool]));
+  const faults = approvedFaults &&
+    withFaultInjection(approvedFaults, { targets: { tool: [...toolsById.keys()], llm: [...agentsById.keys()] } }, signal);
+  const injected = faults && { faults: faults.injected };
   const outputs = new Map(contracts.map(({ tool, schema }) => [tool, schema]));
   // These agents have a write tool but no human-approval guardrail, so none of their writes can be allowed.
   const ungated = new Set(reviewBlueprint(blueprint)
@@ -192,8 +201,21 @@ export async function runAgentScenario(
     if (signal?.aborted) throw new Violation('cancelled', 'The run was cancelled.');
   }
 
-  async function call(kind: 'llm' | 'tool', name: string, request: unknown, live: () => Promise<unknown>): Promise<unknown> {
-    return session ? session.call(kind, name, request, live) : live();
+  async function call(
+    kind: 'llm' | 'tool', name: string, request: unknown, live: (markRepeat: () => void) => Promise<unknown>, checkRepeat?: () => void,
+  ): Promise<unknown> {
+    return session ? session.call(kind, name, request, live, checkRepeat) : live(() => {});
+  }
+
+  async function askAgent(request: AgentRequest) {
+    const ask = () => decide(structuredClone(request), signal);
+    if (!faults) return ask();
+    try {
+      return await faults.call('llm', request.agent, ask);
+    } catch (error) {
+      if (!fallback || !(error instanceof InjectedFault)) throw error;
+      return fallback(structuredClone(request), error, signal);
+    }
   }
 
   async function nextTurn(request: AgentRequest): Promise<AgentTurn> {
@@ -202,7 +224,7 @@ export async function runAgentScenario(
     const invalid = new Violation('invalid-turn', `${request.agent} returned an unsupported decision or no token counts.`);
     let turn: unknown;
     try {
-      turn = await call('llm', request.agent, request, async () => snapshot(await decide(structuredClone(request), signal), invalid));
+      turn = await call('llm', request.agent, request, async () => snapshot(await askAgent(request), invalid));
     } catch (error) {
       checkCancelled();
       if (error === invalid) throw invalid;
@@ -258,22 +280,36 @@ export async function runAgentScenario(
     if (node.effect === 'write' && !take(granted, request, item => item.run === run))
       throw new Violation('missing-approval', `${agent} called the write tool ${tool} without human approval.`);
 
+    // A repeated delivery reaches the tool again, so it meets the same rules as another call. A replay runs this too,
+    // because a cassette can say that a repeat happened but not that it was allowed.
+    function checkRepeat() {
+      const repeated = checkIdempotency(idempotencyKeys, graph.toolCalls, request);
+      if (repeated) throw new Violation('duplicate-action', repeated);
+      if (node.effect === 'write' && !take(available, request, item => item.agent === agent))
+        throw new Violation('missing-approval', `A repeated delivery of the write tool ${tool} has no human approval of its own.`);
+    }
+
     node.status = 'failed';
     const invalid = new Violation('output-contract', `${tool} returned a result that is not JSON data.`);
     let output: unknown, toolError: unknown;
     try {
-      output = await call('tool', tool, args, async () => {
-        let result: unknown;
+      output = await call('tool', tool, args, async markRepeat => {
+        // Copied at once, so a repeated delivery cannot change the first result.
+        const mock = async () => snapshot(await tools[tool](structuredClone(args), signal), invalid);
+        const repeatLive = () => {
+          // Marked before the check, so a replay also repeats a refusal.
+          markRepeat();
+          checkRepeat();
+        };
         try {
-          result = await tools[tool](structuredClone(args), signal);
+          return await (faults ? faults.call('tool', tool, mock, repeatLive) : mock());
         } catch (error) {
           toolError = error;
           throw error;
         }
-        return snapshot(result, invalid);
-      });
+      }, checkRepeat);
     } catch (error) {
-      if (error === invalid) throw invalid;
+      if (error instanceof Violation) throw error;
       node.error = errorText(error);
       // Anything else came from the recorder, whose cassette is now incomplete.
       if (!session?.replaying && error !== toolError) throw new Violation('cassette', node.error);
@@ -352,7 +388,7 @@ export async function runAgentScenario(
       throw new Violation('tool-selection', `Expected tools ${expectedTools.join(', ') || 'none'}, but the run used ${used.join(', ') || 'none'}.`);
   } catch (error) {
     if (!(error instanceof Violation)) throw error;
-    return { passed: false, violation: { rule: error.rule, message: error.message }, graph };
+    return { passed: false, violation: { rule: error.rule, message: error.message }, graph, ...injected };
   }
-  return { passed: true, graph };
+  return { passed: true, graph, ...injected };
 }

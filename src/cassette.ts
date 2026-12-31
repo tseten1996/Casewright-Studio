@@ -45,11 +45,13 @@ import { emptyReport, scrubHar, scrubText, type ScrubOptions, type ScrubReport }
 import { configuredSecrets, credentialValue, sensitiveSegment } from './sensitive.js';
 
 const call = { kind: z.enum(['llm', 'tool']), name: z.string().min(1), request: z.json() };
+// Marks a call that was delivered again, or refused when that was tried. Replay checks it again.
+const repeated = z.literal(true).optional();
 const cassetteSchema = z.strictObject({
   format: z.literal('casewright-cassette/v1'),
   entries: z.array(z.union([
-    z.strictObject({ ...call, response: z.json() }),
-    z.strictObject({ ...call, error: z.string() }),
+    z.strictObject({ ...call, repeated, response: z.json() }),
+    z.strictObject({ ...call, repeated, error: z.string() }),
   ])),
 });
 export type Cassette = z.infer<typeof cassetteSchema>;
@@ -58,7 +60,11 @@ export type CassetteEntry = Cassette['entries'][number];
 // Recording and replay share this middleware, so callers wrap each LLM turn or tool call once.
 export interface CassetteSession {
   replaying: boolean;
-  call<T>(kind: CassetteEntry['kind'], name: string, request: unknown, live: () => Promise<T>): Promise<T>;
+  // A live call that is about to be delivered again calls `markRepeat`, then checks the repeat itself, so a session
+  // that forwards less cannot skip that check. Only replay uses checkRepeat, and an error from it stops the call.
+  call<T>(
+    kind: CassetteEntry['kind'], name: string, request: unknown, live: (markRepeat: () => void) => Promise<T>, checkRepeat?: () => void,
+  ): Promise<T>;
 }
 
 // Different private arguments all redact to the same marker, so strict replay refuses to compare
@@ -822,7 +828,9 @@ export function recordCassette(options: ScrubOptions = {}): CassetteSession & { 
       entry.request = clean(request);
       let response: Awaited<ReturnType<typeof live>>;
       try {
-        response = await live();
+        response = await live(() => {
+          entry.repeated = true;
+        });
       } catch (error) {
         entry.error = clean(error instanceof Error ? error.message : String(error));
         throw error;
@@ -861,11 +869,15 @@ export function replayCassette(input: unknown, options: ReplayOptions = {}): Cas
   }
   return {
     replaying: true,
-    async call<T>(kind, name, request) {
+    async call<T>(kind, name, request, _live, checkRepeat) {
       if (failure) throw failure;
       let entry: CassetteEntry;
       try {
         entry = nextEntry(kind, name, request);
+        if (entry.repeated) {
+          if (!checkRepeat) throw new Error(`Cassette mismatch at call ${played}: this call cannot be repeated.`);
+          checkRepeat();
+        }
       } catch (error) {
         // Keep every rejection, so catching it cannot turn a failed replay into a pass.
         failure = error;

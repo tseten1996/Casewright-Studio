@@ -297,6 +297,43 @@ The first step must have the method, path and status of the scenario. `headers`,
 
 `compileApiSpec(scenario, spec, { origin, approved })` in `src/api-runner.ts` exports the chain as a Playwright test. It needs the same two approvals and refuses a scenario outside the configured local `origin`. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` is read from that environment variable before the first request, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
 
+## Fault injection
+
+A fault profile makes one run of an [API chain](#api-chains) or [agent](#agent-trajectories) meet failures on purpose, to show that it retries, falls back and handles a repeated event. It has no screen, server route or CI gate support yet. `src/resilience.ts` applies faults inside the runner, either in front of the configured local application or in front of the mocked tools and agents. It opens no port and changes no network settings.
+
+```json
+{
+  "format": "casewright-fault-profile/v1",
+  "layer": "loopback",
+  "origin": "http://127.0.0.1:3000",
+  "deadlineMs": 30000,
+  "faults": [
+    { "fault": "http-429", "maxInjected": 2, "retryAfter": 1, "target": "Create an order" },
+    { "fault": "duplicate-delivery", "maxInjected": 1 }
+  ]
+}
+```
+
+An API chain needs the `loopback` layer with the same `origin` as the application. An agent needs the `mock` layer, which has no `origin`.
+
+| Fault | Effect |
+| --- | --- |
+| `http-429` | Refuses the call. `retryAfter` is optional, in seconds up to 30 |
+| `http-500` | Refuses the call |
+| `latency` | Waits `ms`, up to 30,000, then makes the call |
+| `timeout` | Waits `ms`, then fails without making the call. An API step receives status 504 |
+| `duplicate-delivery` | Makes the call twice and returns the first result. An error from the second is ignored, so check the effect in a later step or a `final-state` policy |
+| `provider-outage`, `token-budget` | `mock` only. Stops an agent turn before `decide` is called |
+
+- **Approval:** pass `faults: { profile, approvedDigest }` to `apiRunner`, or return it from `source` for `agentRunner`. Take the digest from its own stored human approval of `faultProfileDigest(profile)`. A missing or different digest stops the run before the first call.
+- **Stop conditions:** every fault needs `maxInjected`, up to 100, and every profile needs `deadlineMs`, up to 600,000 from the start of the run. A profile without them is refused. Once a limit is reached, calls go straight through. A delay also ends at the deadline.
+- **Order:** each call takes the first fault in the list that still applies, so one call never meets two. `target` is an API step name, a tool id, or for the last two faults an agent id. Without it, a fault applies to any call of its kind. An unknown target is refused, and so is a call to a step, tool or agent outside the run's scope.
+- **API chains:** the runner does not retry. Write one step for each expected reply, such as a step that expects 429 followed by the same request with status 201.
+- **Agents:** a failed tool call returns its error to the agent, which may retry or finish with a fallback. Each attempt counts in `expectedTools`, and a repeated write needs its own approval. When a fault stops the provider, `fallback(request, fault)` in `source` decides instead. Without one the run fails with `agent-error`.
+- **Repeated writes:** a second delivery to a tool meets the same rules as another call. A write needs one more matching entry in `approvals`, or the run fails with `missing-approval` before the tool runs again. A tool with a matching key in `idempotencyKeys` fails with `duplicate-action`. To test that a tool itself ignores a repeated event, leave out its key, grant the write twice and check the `final-state`.
+- **Cassettes:** record a run with its faults, then replay it without the profile. A replay refuses a profile. A repeated delivery is marked `repeated` in the cassette. A replay does not run the tool again, but it checks the repeat against the current specification, so the repeat uses up its approval and fails if the approval is gone or an idempotency key now forbids it. While recording, the runner makes this check itself, whatever a custom `session` forwards.
+- **Evidence:** `faults` lists each injected `fault`, its `target` and `atMs` since the start. An empty list means that the run met no faults and proves nothing about them.
+
 ## OpenAPI specifications
 
 `src/openapi-import.ts` reads the text of a local OpenAPI 3.x file in JSON or YAML. `importSource` in `src/importer.ts` recognizes a specification and sends anything else to the [recording importer](recording.md). Neither has a screen or server route yet. To run a draft, write an [API specification](#api-chains) for it.
