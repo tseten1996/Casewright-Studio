@@ -14,6 +14,7 @@ import { emptyReport, mergeReports, scrubHar, scrubText, secretsFromEnv, type Sc
 import { type Scenario, scenarioDigest, toPlan, validateScenario } from './scenario.js';
 import { browserEnvironment, sensitiveSegment } from './sensitive.js';
 import type { traceStore } from './traces.js';
+import { runVoiceScenario, type VoiceRunOptions } from './voice-eval.js';
 
 export type ScenarioRunContext = { signal: AbortSignal };
 
@@ -164,6 +165,17 @@ export function apiRunner({ appOrigin, spec, approved, credentials, faults }: {
       const { passed, message, steps, faults: injected } = await runApiScenario(
         scenario, spec, { origin: appOrigin, approved, credentials, faults }, signal);
       return { passed, message, evidence: { steps, ...(injected && { faults: injected }) } };
+    },
+  };
+}
+
+// The specification holds the caller's words, so it needs its own stored human approval beside the scenario's.
+export function voiceRunner({ spec, ...options }: { spec: unknown } & VoiceRunOptions): ScenarioRunner {
+  return {
+    kind: 'voice',
+    async run(scenario, { signal }) {
+      const { passed, message, ...evidence } = await runVoiceScenario(scenario, spec, options, signal);
+      return { passed, message, evidence };
     },
   };
 }

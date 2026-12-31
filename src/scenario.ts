@@ -5,7 +5,7 @@ import { type Plan, validatePlan, validateUrl } from './plan.js';
 import { sensitiveSegment } from './sensitive.js';
 
 // Hidden and reordering characters could make approved text differ from what a person read.
-const text = z.string().max(4000)
+export const text = z.string().max(4000)
   .refine(value => value.trim() !== '' && !/[^\P{Cc}\n\t]|[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value));
 const title = text.max(160);
 const count = (max: number) => z.int().min(1).max(max);
@@ -36,6 +36,10 @@ const schema = z.discriminatedUnion('kind', [
   }) }),
   z.strictObject({ ...envelope, kind: z.literal('resilience'), payload: z.strictObject({
     title, url: text, fault: z.enum(['latency', 'error', 'disconnect']), expected: text,
+  }) }),
+  // The persona describes the caller. The last reply must speak the expected text.
+  z.strictObject({ ...envelope, kind: z.literal('voice'), payload: z.strictObject({
+    title, url: text, persona: text, expected: text,
   }) }),
 ]);
 

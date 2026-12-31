@@ -1,6 +1,6 @@
 # Scenario format
 
-A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser, agent and API kinds have a [runner](#running-a-scenario).
+A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) or a typed draft of another kind of check. `src/scenario.ts` validates it. Studio has no screen for scenarios yet, and only the browser, agent, API and voice kinds have a [runner](#running-a-scenario).
 
 ```json
 {
@@ -19,6 +19,7 @@ A scenario is a versioned JSON envelope that can hold a browser [plan](plan.md) 
 | `eval` | `title`, `prompt`, `rubric`, `minScore` from 0 to 1 |
 | `load` | `title`, `url`, `users` up to 1,000, `seconds` up to 3,600, `maxMs` up to 60,000 |
 | `resilience` | `title`, `url`, `fault` (`latency`, `error` or `disconnect`), `expected` |
+| `voice` | `title`, `url`, `persona`, which describes the caller, and `expected`, the confirmation that the agent must speak |
 
 Add `"blueprint": { "digest": "..." }` to link the scenario to one exact version of a [blueprint](blueprint.md). The value is that version's 64-character lowercase digest. Studio checks its form, not whether the blueprint exists.
 
@@ -91,7 +92,7 @@ The order of assertions does not matter, and neither does the order of database 
 - **`rejected`:** [`guardScenario`](#assertions) found a weakening, or the candidate changes the blueprint link or nothing at all. Removing or changing a `schema` assertion is always a weakening. If a contract changed on purpose, a person must edit the expected result.
 - **`unavailable`:** the run is not a failure of this version, or the verdict is `app-defect`, `dependency-failure` or `flaky`. Browser scenarios use [locator repair](model.md#agent-adapters-and-self-healing) instead.
 
-An invalid candidate throws an error that does not quote it. The guard treats a changed `url`, `query` or `prompt` as an input, so check that the new one still tests the same thing. Assertions inside a separate API, database or agent specification are not part of the candidate. Changing one needs a new approval of that specification.
+An invalid candidate throws an error that does not quote it. The guard treats a changed `url`, `query`, `prompt` or `persona` as an input, so check that the new one still tests the same thing. Assertions inside a separate API, database, agent or voice specification are not part of the candidate. Changing one needs a new approval of that specification.
 
 ### Failure issue drafts
 
@@ -296,6 +297,37 @@ The first step must have the method, path and status of the scenario. `headers`,
 - **Evidence:** `steps` holds each path as written, the received status, and each approved assertion with whether it passed. It never holds request headers, bodies or extracted values, so it does not show what differed. A failed request gives only a fixed message or a known connection code.
 
 `compileApiSpec(scenario, spec, { origin, approved })` in `src/api-runner.ts` exports the chain as a Playwright test. It needs the same two approvals and refuses a scenario outside the configured local `origin`. The file needs only `@playwright/test`, and the same input always gives the same text. Each `{{env.NAME}}` is read from that environment variable before the first request, so no credential is written to the file. When a request cannot connect, Playwright can print its headers, so treat the output of a failed exported test as private.
+
+## Voice calls
+
+`voiceRunner` plays the caller in a `voice` scenario and checks what a local voice agent says. It uses synthetic text and silent audio frames, so it makes no phone calls and contacts no speech service. It has no screen, server route or CI gate support yet. A separate voice specification, `casewright-voice-eval/v1`, holds the caller's turns:
+
+```json
+{
+  "format": "casewright-voice-eval/v1",
+  "persona": [{ "check": "matches", "path": "/transcript", "pattern": "^(?!.*human)", "flags": "is" }],
+  "turns": [
+    { "say": "Read me every slot", "maxLatencyMs": 800, "interrupt": { "afterFrames": 3, "maxStopMs": 300 } },
+    { "say": "Tuesday at nine", "maxLatencyMs": 800, "assertions": [{ "check": "threshold", "path": "/audioBytes", "op": ">", "value": 0 }] }
+  ]
+}
+```
+
+A call has up to 50 turns and stops at the first one that fails. The last reply must contain the scenario's `expected` text. Case and spacing do not matter.
+
+- **Approval:** the scenario digest does not cover the specification. Pass both digests as `approved: { scenario, spec }`, each from its own stored human approval. `voiceSpecDigest(spec)` gives the second one. A missing or different digest stops the run before the call.
+- **Checks:** [assertions](#assertions) read `transcript`, `latencyMs`, `stopMs`, `audioBytes` and `interrupted`. Those in `persona` apply to every reply, including an interrupted one, and describe how the agent must behave.
+- **Latency:** `latencyMs` runs from the end of the caller's words to the first frame of the reply. A silent audio frame counts as a reply. A turn fails when nothing arrives within `maxLatencyMs`, or after ten seconds of silence inside a reply.
+- **Interruption:** the caller speaks over the agent after `afterFrames` frames. The agent must report within `maxStopMs` that it stopped early. The turn fails if the agent finishes its reply instead.
+- **Saved records:** pass `api: { scenario, spec, origin, approved }` to run an [API chain](#api-chains) after the call passes, and `postDbAssertions` to `runScenario` for [database checks](#database-checks). Both need their own approvals, which are checked before the call. So are the first API step and its credentials. The connection closes before these checks start.
+- **Evidence:** `turns` holds the transcripts, measurements and approved assertions, and `steps` holds the API requests. Transcripts are scrubbed like other evidence, so use synthetic names and details.
+
+An adapter connects the runner to an agent, and any `VoiceTurnAdapter` can take its place:
+
+- **`transcriptVoiceAdapter(reply)`** calls a function that returns the reply in chunks of text, without a server or audio. Its `AbortSignal` fires when the caller interrupts or the call ends. A function that stops early for an interruption must yield exactly `{ interrupted: true }` and then finish. Otherwise the reply counts as complete.
+- **`webSocketVoiceAdapter(origin)`** opens the scenario's `url` as a WebSocket. `origin` comes from the server configuration and must be `http://127.0.0.1:PORT`. A scenario on any other origin is refused before it connects.
+
+The WebSocket carries JSON text messages and binary audio. The caller sends `{"type":"start","persona":"..."}` once. For each turn it sends one 640-byte frame of silence for each word, then `{"type":"turn","text":"..."}`. It sends `{"type":"interrupt"}` to speak over the agent. The agent replies with binary audio frames and `{"type":"transcript","text":"..."}` messages in any order, then `{"type":"end","interrupted":false}`. After an interruption it stops and sends `"interrupted":true` instead, which is refused if it arrives before the interruption. Any other message fails the turn, and so does a message that arrives between turns or straight after the last reply. A message over 32 KiB, or 1 MiB of unread messages, ends the call.
 
 ## Load scripts
 
